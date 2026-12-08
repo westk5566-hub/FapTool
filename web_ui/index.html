@@ -1,0 +1,865 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>RPG Maker MV/MZ 高速翻譯工具 v2.5 (Gemini R18 Web UI)</title>
+<style>
+  :root {
+    --bg: #0f172a; --panel: #1e293b; --border: #334155;
+    --text: #f1f5f9; --muted: #94a3b8; --accent: #ec4899;
+    --accent2: #6366f1; --ok: #10b981; --warn: #f59e0b; --err: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+    background: var(--bg); color: var(--text); font-size: 14px;
+  }
+  header {
+    background: #0b1120; border-bottom: 1px solid var(--border);
+    padding: 12px 24px; display: flex; justify-content: space-between; align-items: center;
+  }
+  header h1 { margin: 0; font-size: 18px; background: linear-gradient(90deg, #ec4899, #8b5cf6); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+  .tabs { display: flex; gap: 8px; padding: 12px 24px 0; border-bottom: 1px solid var(--border); background: #111827; }
+  .tab-btn {
+    background: transparent; color: var(--muted); border: none; padding: 10px 18px;
+    cursor: pointer; font-size: 14px; font-weight: 600; border-bottom: 2px solid transparent;
+  }
+  .tab-btn.active { color: var(--text); border-bottom-color: var(--accent); }
+  .container { max-width: 1120px; margin: 18px auto; padding: 0 20px; }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 16px; margin-bottom: 16px;
+  }
+  .card h2 { margin: 0 0 12px; font-size: 15px; color: #e2e8f0; border-left: 3px solid var(--accent); padding-left: 8px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+  label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+  input[type="text"], input[type="number"], select, textarea {
+    width: 100%; background: #0f172a; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 8px 10px; font-family: inherit; font-size: 13px;
+  }
+  textarea { resize: vertical; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .btn {
+    background: var(--accent2); color: #fff; border: none; border-radius: 6px;
+    padding: 8px 14px; cursor: pointer; font-weight: 600; font-size: 13px; transition: opacity .15s;
+  }
+  .btn:hover { opacity: 0.9; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-pink { background: var(--accent); }
+  .btn-ok { background: var(--ok); }
+  .btn-warn { background: var(--warn); color: #111; }
+  .btn-err { background: var(--err); }
+  .btn-ghost { background: #334155; }
+  .progress-wrap { background: #0f172a; border-radius: 99px; height: 14px; overflow: hidden; border: 1px solid var(--border); margin: 8px 0; }
+  .progress-bar { height: 100%; width: 0%; background: linear-gradient(90deg, #6366f1, #ec4899); transition: width .25s; }
+  .log-box {
+    background: #0b1120; border: 1px solid var(--border); border-radius: 6px;
+    padding: 10px; height: 220px; overflow-y: auto; font-family: ui-monospace, monospace;
+    font-size: 12px; line-height: 1.5; color: #cbd5e1; white-space: pre-wrap;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { border-bottom: 1px solid var(--border); padding: 8px; text-align: left; vertical-align: top; }
+  th { color: var(--muted); background: #0f172a; position: sticky; top: 0; }
+  tr:hover { background: rgba(99,102,241,0.12); cursor: pointer; }
+  .table-wrap { max-height: 320px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; background: #334155; }
+  .modal-bg {
+    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.65);
+    align-items: center; justify-content: center; z-index: 100;
+  }
+  .modal-bg.open { display: flex; }
+  .modal {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    max-width: 680px; width: 92%; max-height: 85vh; overflow-y: auto; padding: 20px;
+  }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>RPG Maker MV/MZ 高速翻譯工具 v2.5 · Gemini R18 Web UI</h1>
+  <div class="row" style="gap:8px">
+    <button class="btn btn-ghost" style="padding:5px 10px;font-size:12px" onclick="hideToTray()">🫥 縮小至系統匣 (背景隱藏)</button>
+    <span class="badge" id="hdr-status">就緒 (設定自動儲存)</span>
+  </div>
+</header>
+
+<div class="tabs">
+  <button class="tab-btn active" onclick="switchTab('main', this)">1. 主控台 & API 設定</button>
+  <button class="tab-btn" onclick="switchTab('editor', this); loadEditor();">2. 雙欄對照編輯器</button>
+  <button class="tab-btn" onclick="switchTab('prompts', this)">3. 術語表 & R18 Prompt</button>
+  <button class="tab-btn" onclick="switchTab('library', this); refreshLibrary(); refreshLanStatus();">4. 遊戲書庫 & 手機區網/Tailscale遊玩</button>
+</div>
+
+<div class="container">
+  <!-- TAB 1 -->
+  <div id="tab-main" class="tab-panel active">
+    <div class="card">
+      <h2>遊戲目錄與字型設定</h2>
+      <div class="row">
+        <div style="flex:1">
+          <label>RPG Maker MV/MZ 遊戲根目錄 (例如 E:\Fapetool\GAME\RJ01047530\危ぶまれる変化)</label>
+          <input type="text" id="game_dir" placeholder="請貼上遊戲資料夾完整路徑（留空直接按掃描將開啟資料夾瀏覽視窗）" />
+        </div>
+        <button class="btn btn-ghost" style="margin-top:16px" onclick="browseGameDir()">📁 瀏覽</button>
+        <button class="btn" style="margin-top:16px" onclick="scanGame()">1. 掃描文本</button>
+        <button class="btn btn-ghost" style="margin-top:16px" onclick="launchGame()">啟動遊戲測試</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);cursor:pointer">
+          <input type="checkbox" id="auto_replace_font" checked />
+          寫回時自動替換為繁體字型（思源黑體 Noto Sans TC，自動備份原字型）
+        </label>
+        <input type="text" id="custom_font_path" placeholder="選填：自訂本機 .ttf/.otf 字型路徑（留空則自動下載思源黑體）" style="flex:1" />
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);cursor:pointer">
+          <input type="checkbox" id="auto_glossary_on_translate" checked />
+          開始翻譯前若無術語表，自動 AI 提取生成術語表
+        </label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);cursor:pointer">
+          <input type="checkbox" id="install_qol_plugin" checked />
+          寫回時安裝便利外掛（顯示於遊戲標題列，手機版自動顯示觸控選單）：<b>[Ins] 穿牆</b> ｜ <b>[F6] 1x~3x 倍速</b> ｜ <b>[F7] 回想房</b> ｜ <b>[F8] 全開關</b> ｜ <b>[F9] 無敵</b> ｜ <b>[F10] 秒勝</b> ｜ <b>[F11] 加錢滿狀態</b>
+        </label>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--muted);cursor:pointer">
+          <input type="checkbox" id="scan_plugins_js" />
+          進階：同時掃描並翻譯 js/plugins/*.js 內的硬編碼日文選單字串
+        </label>
+      </div>
+      <div id="scan-summary" class="hint" style="margin-top:8px"></div>
+      <div id="existing-banner" style="display:none;margin-top:8px;padding:8px 12px;border-radius:6px;background:rgba(16,185,129,0.12);border:1px solid #10b981;color:#a7f3d0;font-size:13px"></div>
+    </div>
+
+    <div class="card">
+      <h2>Gemini API 與高速多工設定</h2>
+      <div class="grid2">
+        <div>
+          <label>API Base URL</label>
+          <input type="text" id="api_base" />
+        </div>
+        <div>
+          <label>目標語言</label>
+          <input type="text" id="target_lang" />
+        </div>
+      </div>
+      <div style="margin-top:10px">
+        <label>API Key（支援多組 Key 換行或逗號分隔，自動輪詢突破限速）</label>
+        <textarea id="api_keys_raw" rows="2" placeholder="AIzaSy..."></textarea>
+      </div>
+      <div class="grid3" style="margin-top:10px">
+        <div>
+          <label>主力模型 (Pass 1)</label>
+          <select id="model" onchange="onModelChange()"></select>
+          <div id="model-note" class="hint"></div>
+        </div>
+        <div>
+          <label>思考強度 (reasoning_effort)</label>
+          <select id="reasoning_effort">
+            <option value="default">default (模型預設)</option>
+            <option value="none">none (關閉思考 - 最省最快)</option>
+            <option value="low">low (低思考 - 翻譯推薦)</option>
+            <option value="medium">medium (中思考)</option>
+            <option value="high">high (高思考 - 較貴較慢)</option>
+          </select>
+        </div>
+        <div>
+          <label>單行折行字數 (建議 24，0=不折行)</label>
+          <input type="number" id="wrap_width" min="0" max="50" />
+        </div>
+      </div>
+      <div class="grid3" style="margin-top:10px">
+        <div>
+          <label>每批打包句數 (Batch Size)</label>
+          <input type="number" id="batch_size" min="1" max="50" />
+        </div>
+        <div>
+          <label>併發連線數 (Concurrency)</label>
+          <input type="number" id="concurrency" min="1" max="50" />
+        </div>
+        <div>
+          <label style="display:flex;align-items:center;gap:6px;color:var(--text);margin-top:18px;cursor:pointer">
+            <input type="checkbox" id="two_pass" />
+            啟用 Pass 2 R18 色氣潤色
+          </label>
+          <select id="polish_model" style="margin-top:4px"></select>
+        </div>
+      </div>
+      <div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border)">
+        <div class="hint" style="margin-bottom:6px;color:#38bdf8"><b>DeepSeek 免費救援備援設定（選填：當 Gemini 拒答時自動切換救援，並於編輯器標記）</b></div>
+        <div class="grid3">
+          <div>
+            <label>救援 API Base URL (預設 OpenRouter)</label>
+            <input type="text" id="fallback_api_base" />
+          </div>
+          <div>
+            <label>救援 API Key (留空則不啟用)</label>
+            <input type="text" id="fallback_api_key" placeholder="sk-or-v1-... 或 DeepSeek Key" />
+          </div>
+          <div>
+            <label>救援模型 (建議 :free 免費版)</label>
+            <input type="text" id="fallback_model" list="ds-models" />
+            <datalist id="ds-models">
+              <option value="deepseek/deepseek-chat-v3-0324:free"></option>
+              <option value="deepseek/deepseek-r1:free"></option>
+              <option value="deepseek-chat"></option>
+            </datalist>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>執行控制</h2>
+      <div class="row">
+        <button class="btn btn-ghost" onclick="estimateCost()">預估成本與時間</button>
+        <button class="btn btn-ghost" onclick="previewR18()">試譯 3 句 R18 預覽</button>
+        <button class="btn btn-pink" id="btn-start" onclick="startTranslate()">2. 開始 / 繼續翻譯</button>
+        <button class="btn" id="btn-polish-all" onclick="polishExisting()">批量潤色已翻譯文本</button>
+        <button class="btn btn-warn" id="btn-retranslate" onclick="retranslateAll()">全部重新翻譯</button>
+        <button class="btn btn-warn" id="btn-stop" onclick="stopTranslate()" disabled>暫停</button>
+        <button class="btn btn-err" id="btn-retry" onclick="retryFailed()" style="display:none">重試失敗句 (<span id="fail-cnt">0</span>)</button>
+        <button class="btn btn-ok" onclick="patchGame()">3. 寫回遊戲 (含折行+字型+備份)</button>
+        <button class="btn btn-ghost" onclick="restoreGame()">還原備份</button>
+        <a class="btn btn-ghost" href="/api/export_patch_zip" style="text-decoration:none">匯出補丁包 (patch.zip)</a>
+        <a class="btn btn-ghost" href="/api/export_json" style="text-decoration:none">匯出 JSON</a>
+      </div>
+      <div class="progress-wrap" style="margin-top:12px"><div class="progress-bar" id="prog-bar"></div></div>
+      <div class="row" style="justify-content:space-between;font-size:12px;color:var(--muted)">
+        <span id="prog-text">進度：0 / 0</span>
+        <span id="run-state">待命</span>
+      </div>
+      <div class="log-box" id="log-box" style="margin-top:8px"></div>
+    </div>
+  </div>
+
+  <!-- TAB 2 -->
+  <div id="tab-editor" class="tab-panel">
+    <div class="card">
+      <h2>雙欄對照編輯器</h2>
+      <div class="row" style="margin-bottom:10px">
+        <input type="text" id="search-q" placeholder="搜尋原文或譯文關鍵字..." style="flex:1" onkeydown="if(event.key==='Enter') loadEditor()" />
+        <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);cursor:pointer">
+          <input type="checkbox" id="only-failed" onchange="loadEditor()" />
+          只顯示翻譯失敗句 (<span id="editor-fail-cnt" style="color:#f87171;font-weight:bold">0</span>)
+        </label>
+        <button class="btn" onclick="loadEditor()">搜尋 / 重新載入</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:48%">原文 (Source)</th><th>譯文 (Translated)</th></tr></thead>
+          <tbody id="editor-tbody"></tbody>
+        </table>
+      </div>
+      <div style="margin-top:12px">
+        <label>選取原文</label>
+        <textarea id="edit-src" rows="2" readonly></textarea>
+        <label style="margin-top:8px">譯文修改</label>
+        <textarea id="edit-dst" rows="3"></textarea>
+        <div class="row" style="justify-content:flex-end;margin-top:8px">
+          <button class="btn btn-pink" id="btn-ai-polish" onclick="aiPolishRow()">AI 一鍵色氣潤色</button>
+          <button class="btn btn-ok" onclick="saveEditorRow()">儲存修改至快取</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 3 -->
+  <div id="tab-prompts" class="tab-panel">
+    <div class="card">
+      <h2>專有名詞術語表 (原文=譯文)</h2>
+      <textarea id="glossary_raw" rows="7"></textarea>
+      <div class="row" style="justify-content:flex-end;margin-top:8px">
+        <button class="btn btn-pink" id="btn-auto-gloss" onclick="autoGlossary()">AI 自動提取並生成術語表 (免手動)</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>R18 / 劇情高色度 Prompt (已針對 Gemini 強化呻吟與狀聲詞)</h2>
+      <textarea id="r18_prompt" rows="16"></textarea>
+      <div class="row" style="justify-content:flex-end;margin-top:8px">
+        <button class="btn btn-ghost" onclick="saveConfig()">儲存設定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 4 -->
+  <div id="tab-library" class="tab-panel">
+    <div class="card">
+      <h2>📱 一鍵手機區網遊玩伺服器 (HTML5 免安裝 App)</h2>
+      <p class="hint" style="margin-bottom:10px">
+        啟動後，手機瀏覽器打開下方網址即可選遊戲遊玩，並支援<b>自動讀取與同步本機電腦存檔</b>！<br>
+        手機畫面左上角會出現大圓形 <b>「Q」</b> 按鈕（雙欄選單：穿牆、倍速、回想房、全CG、無敵、秒勝、加錢滿血、同步存檔、選單/返回）。
+      </p>
+      <div class="row" style="align-items:flex-end">
+        <div style="width:130px">
+          <label>區網連接埠 (Port)</label>
+          <input type="number" id="lan-port" value="8888" min="1024" max="65535" />
+        </div>
+        <button class="btn btn-ok" id="btn-lan-start" onclick="startLanServer()">▶ 一鍵啟動手機區網遊玩</button>
+        <button class="btn btn-warn" id="btn-lan-stop" onclick="stopLanServer()" disabled>停止伺服器</button>
+        <button class="btn btn-ghost" onclick="refreshLanStatus()">重新整理狀態</button>
+        <button class="btn btn-ghost" onclick="allowFirewall()">🔓 放行 Windows 防火牆</button>
+        <button class="btn btn-pink" onclick="enableTailscaleServe()">🌐 啟用 Tailscale Serve (HTTPS外網)</button>
+      </div>
+      <div id="lan-status-box" style="margin-top:12px;padding:10px 12px;border-radius:8px;background:#0f172a;border:1px solid var(--border);font-size:13px">
+        狀態：未啟動
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>📚 多遊戲管理書庫 (電腦 / 手機共用)</h2>
+      <div class="row" style="margin-bottom:10px">
+        <input type="text" id="lib-add-dir" placeholder="貼上其他已翻譯的 RPG Maker 遊戲資料夾路徑，手動加入書庫..." style="flex:1" />
+        <button class="btn" onclick="addLibraryGame()">加入書庫</button>
+        <button class="btn btn-ghost" onclick="refreshLibrary()">重新整理</button>
+      </div>
+      <input type="file" id="lib-cover-file" accept="image/*" style="display:none" />
+      <div class="table-wrap" style="max-height:460px">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:96px">封面</th>
+              <th>遊戲名稱</th>
+              <th style="width:70px">引擎</th>
+              <th style="width:90px">已翻譯</th>
+              <th>目錄路徑</th>
+              <th style="width:310px">操作</th>
+            </tr>
+          </thead>
+          <tbody id="library-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Modal -->
+<div class="modal-bg" id="modal-bg" onclick="if(event.target===this) closeModal()">
+  <div class="modal">
+    <h2 id="modal-title" style="margin-top:0"></h2>
+    <div id="modal-body" style="line-height:1.6"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:16px">
+      <button class="btn" onclick="closeModal()">關閉</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let MODELS = [];
+const FIELDS = [
+  "game_dir","api_base","api_keys_raw","model","reasoning_effort","target_lang",
+  "batch_size","concurrency","wrap_width","two_pass","polish_model",
+  "fallback_api_base","fallback_api_key","fallback_model",
+  "auto_replace_font","custom_font_path","install_qol_plugin","scan_plugins_js","auto_glossary_on_translate",
+  "glossary_raw","r18_prompt"
+];
+
+function collectConfig() {
+  const obj = {};
+  for (const id of FIELDS) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    obj[id] = el.type === "checkbox" ? el.checked : (el.type === "number" ? Number(el.value) : el.value);
+  }
+  return obj;
+}
+
+function applyConfig(cfg) {
+  for (const id of FIELDS) {
+    const el = document.getElementById(id);
+    if (!el || cfg[id] === undefined) continue;
+    if (el.type === "checkbox") el.checked = Boolean(cfg[id]);
+    else el.value = cfg[id];
+  }
+  onModelChange();
+}
+
+async function api(url, method="GET", body=null) {
+  const opts = { method, headers: {} };
+  if (body !== null) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(url, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "請求失敗");
+  return data;
+}
+
+async function saveConfig() {
+  await api("/api/config", "POST", collectConfig());
+}
+
+function onModelChange() {
+  const m = MODELS.find(x => x.model_id === document.getElementById("model").value);
+  const note = document.getElementById("model-note");
+  if (m) note.textContent = `推薦思考強度：${m.recommended_reasoning} ｜ ${m.note}`;
+  else note.textContent = "";
+}
+
+function switchTab(name, btn) {
+  document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+  document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+  document.getElementById("tab-" + name).classList.add("active");
+  btn.classList.add("active");
+}
+
+function showModal(title, html) {
+  document.getElementById("modal-title").textContent = title;
+  document.getElementById("modal-body").innerHTML = html;
+  document.getElementById("modal-bg").classList.add("open");
+}
+function closeModal() { document.getElementById("modal-bg").classList.remove("open"); }
+
+async function browseGameDir() {
+  try {
+    const res = await api("/api/browse_dir", "POST", {});
+    if (res.path) {
+      document.getElementById("game_dir").value = res.path;
+      await saveConfig();
+      return res.path;
+    }
+    return "";
+  } catch (e) {
+    alert(e.message);
+    return "";
+  }
+}
+
+async function hideToTray() {
+  try {
+    const res = await api("/api/app/hide_to_tray", "POST", {});
+    alert(res.message || (res.ok ? "已縮小至系統匣背景運行" : "無法縮小至系統匣"));
+  } catch (e) { alert(e.message); }
+}
+
+async function scanGame() {
+  try {
+    const inp = document.getElementById("game_dir");
+    if (!inp.value.trim()) {
+      const picked = await browseGameDir();
+      if (!picked) return;
+    }
+    const d = await api("/api/scan", "POST", collectConfig());
+    if (d.game_profile && Object.keys(d.game_profile).length > 0) {
+      applyConfig(d.game_profile);
+    }
+    await saveConfig();
+    document.getElementById("scan-summary").textContent =
+      `偵測目錄：${d.data_dir} ｜ 總計 ${d.total} 句 (${d.total_chars.toLocaleString()} 字) ｜ 介面 ${d.ui_count} 句、對話 ${d.dialogue_count} 句、R18 偵測 ${d.r18_count} 句`;
+    const banner = document.getElementById("existing-banner");
+    if (d.has_cache_db || d.has_backup) {
+      banner.style.display = "block";
+      banner.innerHTML = `已偵測到此遊戲的翻譯紀錄：已翻譯 <b>${d.cached_count}</b> 句（失敗 <b>${d.failed_in_db}</b> 句），原檔備份：<b>${d.has_backup ? "有" : "無"}</b>。可直接前往「雙欄對照編輯器」微調，或按「繼續翻譯 / 批量潤色 / 全部重新翻譯」。`;
+      loadEditor();
+    } else {
+      banner.style.display = "none";
+    }
+  } catch (e) { alert(e.message); }
+}
+
+async function estimateCost() {
+  try {
+    const est = await api("/api/estimate", "POST", collectConfig());
+    const mins = (est.est_seconds / 60).toFixed(1);
+    showModal("預估翻譯成本與時間", `
+      <p>總不重複句數：<b>${est.total_entries}</b> 句（已快取 <b>${est.cached_count}</b> 句，待翻譯 <b>${est.pending_count}</b> 句）</p>
+      <p>預估 Input Tokens：<b>${est.est_input_tokens.toLocaleString()}</b> ｜ Output Tokens：<b>${est.est_output_tokens.toLocaleString()}</b></p>
+      <p>預估 API 花費：<b style="color:#ec4899;font-size:18px">$${est.est_usd} USD</b>（約合台幣 <b>NT$ ${est.est_twd}</b>）</p>
+      <p>預估耗時：約 <b>${est.est_seconds} 秒</b>（約 ${mins} 分鐘）</p>
+      <p class="hint">目前模型建議思考強度：<b>${est.recommended_reasoning}</b>（將思考強度設為 none 或 low 可避免額外思考 Token 費用）</p>
+    `);
+  } catch (e) { alert(e.message); }
+}
+
+async function previewR18() {
+  try {
+    showModal("正在試譯 3 句 R18 預覽...", "<p>請稍候，正在呼叫 Gemini 模型...</p>");
+    const res = await api("/api/preview_r18", "POST", collectConfig());
+    const html = res.samples.map((s, i) => `
+      <div style="border:1px solid var(--border);border-radius:6px;padding:10px;margin-bottom:10px;background:#0f172a">
+        <div class="badge">${s.category} #${i+1}</div>
+        <div style="color:var(--muted);margin-top:6px"><b>原文：</b>${escapeHtml(s.source)}</div>
+        <div style="color:#fbcfe8;margin-top:6px"><b>譯文：</b>${escapeHtml(s.translated)}</div>
+      </div>
+    `).join("") || "<p>找不到對話範例。</p>";
+    showModal("R18 試譯預覽結果（尚未寫入快取）", html);
+  } catch (e) { closeModal(); alert(e.message); }
+}
+
+async function startTranslate() {
+  try { await api("/api/translate/start", "POST", collectConfig()); }
+  catch (e) { alert(e.message); }
+}
+async function polishExisting() {
+  try { await api("/api/translate/polish_existing", "POST", collectConfig()); }
+  catch (e) { alert(e.message); }
+}
+async function retranslateAll() {
+  if (!confirm("確定要清空目前的翻譯快取，並從原始日文文本「全部重新翻譯」嗎？")) return;
+  try { await api("/api/translate/retranslate_all", "POST", collectConfig()); }
+  catch (e) { alert(e.message); }
+}
+async function stopTranslate() {
+  try { await api("/api/translate/stop", "POST", {}); }
+  catch (e) { alert(e.message); }
+}
+async function retryFailed() {
+  try { await api("/api/translate/retry_failed", "POST", collectConfig()); }
+  catch (e) { alert(e.message); }
+}
+
+async function patchGame() {
+  try {
+    const res = await api("/api/patch", "POST", collectConfig());
+    const fmsg = res.font && res.font.replaced_files ? `\n已替換字型：${res.font.replaced_files.join(", ")}` : "";
+    alert(`寫回完成！修改檔案 ${res.stats.files_modified} 個，替換字串 ${res.stats.strings_replaced} 處。${fmsg}`);
+  } catch (e) { alert(e.message); }
+}
+
+async function restoreGame() {
+  try {
+    const res = await api("/api/restore", "POST", collectConfig());
+    alert(res.ok ? `已還原原始遊戲檔案（含 ${res.fonts_restored} 個字型備份）！` : "找不到 data_backup 備份目錄。");
+  } catch (e) { alert(e.message); }
+}
+
+async function launchGame() {
+  try { await api("/api/launch_game", "POST", collectConfig()); }
+  catch (e) { alert(e.message); }
+}
+
+async function loadEditor() {
+  try {
+    const q = encodeURIComponent(document.getElementById("search-q").value);
+    const onlyFailed = document.getElementById("only-failed").checked ? "1" : "0";
+    const res = await api(`/api/editor/search?q=${q}&only_failed=${onlyFailed}`);
+    document.getElementById("editor-fail-cnt").textContent = res.failed_in_db || 0;
+    const tbody = document.getElementById("editor-tbody");
+    tbody.innerHTML = "";
+    for (const r of res.rows) {
+      const tr = document.createElement("tr");
+      let badge = "";
+      if (r.is_failed) {
+        badge = '<span class="badge" style="background:#dc2626;color:#fff;margin-right:6px">失敗</span>';
+      } else if (r.is_deepseek) {
+        badge = '<span class="badge" style="background:#0284c7;color:#fff;margin-right:6px">DeepSeek補救</span>';
+      }
+      tr.innerHTML = `<td>${escapeHtml(r.src)}</td><td>${badge}${escapeHtml(r.dst)}</td>`;
+      tr.onclick = () => {
+        document.getElementById("edit-src").value = r.src;
+        document.getElementById("edit-dst").value = r.dst;
+      };
+      tbody.appendChild(tr);
+    }
+  } catch (e) { console.error(e); }
+}
+
+async function saveEditorRow() {
+  const src = document.getElementById("edit-src").value;
+  const dst = document.getElementById("edit-dst").value;
+  if (!src) return;
+  try {
+    await api("/api/editor/save", "POST", { src, dst });
+    await loadEditor();
+  } catch (e) { alert(e.message); }
+}
+
+async function aiPolishRow() {
+  const src = document.getElementById("edit-src").value;
+  const dst = document.getElementById("edit-dst").value;
+  if (!src) return alert("請先選取一筆翻譯");
+  const btn = document.getElementById("btn-ai-polish");
+  btn.disabled = true;
+  try {
+    await saveConfig();
+    const res = await api("/api/editor/ai_polish", "POST", { src, dst });
+    document.getElementById("edit-dst").value = res.polished;
+    await loadEditor();
+  } catch (e) { alert(e.message); }
+  finally { btn.disabled = false; }
+}
+
+async function autoGlossary() {
+  const btn = document.getElementById("btn-auto-gloss");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/glossary/auto_generate", "POST", collectConfig());
+    document.getElementById("glossary_raw").value = res.glossary;
+    await saveConfig();
+    alert("AI 術語表已生成並自動儲存！");
+  } catch (e) { alert(e.message); }
+  finally { btn.disabled = false; }
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
+
+async function pollStatus() {
+  try {
+    const st = await api("/api/translate/status");
+    const pct = st.total > 0 ? Math.min(100, Math.round((st.done / st.total) * 100)) : 0;
+    document.getElementById("prog-bar").style.width = pct + "%";
+    document.getElementById("prog-text").textContent = `進度：${st.done} / ${st.total} (${pct}%)`;
+    document.getElementById("run-state").textContent = st.running ? "翻譯中..." : "待命";
+    document.getElementById("btn-start").disabled = st.running;
+    document.getElementById("btn-polish-all").disabled = st.running;
+    document.getElementById("btn-retranslate").disabled = st.running;
+    document.getElementById("btn-stop").disabled = !st.running;
+    const retryBtn = document.getElementById("btn-retry");
+    if (st.failed_count > 0 && !st.running) {
+      retryBtn.style.display = "inline-block";
+      document.getElementById("fail-cnt").textContent = st.failed_count;
+    } else {
+      retryBtn.style.display = "none";
+    }
+    const logBox = document.getElementById("log-box");
+    const newLogs = st.logs.join("\n");
+    if (logBox.textContent !== newLogs) {
+      logBox.textContent = newLogs;
+      logBox.scrollTop = logBox.scrollHeight;
+    }
+  } catch (_) {}
+}
+
+let LAN_STATUS = { running: false, url: "" };
+
+function renderLanStatus(st) {
+  LAN_STATUS = st || { running: false, url: "" };
+  const box = document.getElementById("lan-status-box");
+  const startBtn = document.getElementById("btn-lan-start");
+  const stopBtn = document.getElementById("btn-lan-stop");
+  if (!box) return;
+  startBtn.disabled = !!st.running;
+  stopBtn.disabled = !st.running;
+
+  const port = st.port || Number(document.getElementById("lan-port").value || 8888);
+  const allLanIps = Array.isArray(st.lan_ips) && st.lan_ips.length ? st.lan_ips : [st.lan_ip || "127.0.0.1"];
+  const lanLinks = st.running
+    ? allLanIps.map(ip => `<a href="http://${escapeHtml(ip)}:${port}/" target="_blank" style="color:#38bdf8;font-weight:bold;margin-right:10px">http://${escapeHtml(ip)}:${port}/</a>`).join(" ")
+    : allLanIps.map(ip => `<b style="margin-right:8px">${escapeHtml(ip)}</b>`).join(" ");
+
+  const tsLine = st.tailscale_ip
+    ? (st.running
+        ? `<div style="margin-top:6px">🌐 <b>Tailscale 外網網址</b>：<a href="${escapeHtml(st.tailscale_url)}" target="_blank" style="color:#f472b6;font-weight:bold;font-size:15px">${escapeHtml(st.tailscale_url)}</a>${st.tailscale_dns_url ? ` ｜ MagicDNS：<a href="${escapeHtml(st.tailscale_dns_url)}" target="_blank" style="color:#c084fc">${escapeHtml(st.tailscale_dns_url)}</a>` : ""} <span style="color:var(--muted);font-size:12px">(若外網連不上請點上方「放行 Windows 防火牆」或「啟用 Tailscale Serve」)</span></div>`
+        : `<div style="margin-top:4px;color:var(--muted)">🌐 Tailscale IP 偵測為：<b>${escapeHtml(st.tailscale_ip)}</b>${st.tailscale_dns ? ` (${escapeHtml(st.tailscale_dns)})` : ""}</div>`)
+    : `<div style="margin-top:4px;color:var(--muted);font-size:12px">🌐 未偵測到 Tailscale（電腦與手機安裝並登入同一個 Tailscale 帳號後，點「重新整理狀態」即可取得外網連線網址）</div>`;
+
+  if (st.running) {
+    box.innerHTML = `狀態：<b style="color:#4ade80">運行中</b> ｜ 📱 區網手機請開啟：${lanLinks}${tsLine}`;
+  } else {
+    box.innerHTML = `狀態：<span style="color:var(--muted)">未啟動</span>（偵測到區網 IP：${lanLinks}）${tsLine}`;
+  }
+}
+
+async function allowFirewall() {
+  try {
+    const port = Number(document.getElementById("lan-port").value || 8888);
+    const res = await api("/api/lan/firewall", "POST", { port });
+    alert(res.message || "完成");
+  } catch (e) { alert(e.message); }
+}
+
+async function enableTailscaleServe() {
+  try {
+    if (!LAN_STATUS.running) {
+      await startLanServer();
+    }
+    const port = LAN_STATUS.port || Number(document.getElementById("lan-port").value || 8888);
+    const res = await api("/api/lan/tailscale_serve", "POST", { port });
+    if (res.ok) {
+      showModal("Tailscale Serve HTTPS 外網已啟用", `請在手機或外部電腦使用此加密網址連線（免設定防火牆）：<br><br><a href="${escapeHtml(res.message)}" target="_blank" style="color:#f472b6;font-weight:bold;font-size:15px">${escapeHtml(res.message)}</a>`);
+    } else {
+      alert(res.message || "啟用失敗");
+    }
+  } catch (e) { alert(e.message); }
+}
+
+async function refreshLanStatus() {
+  try {
+    const st = await api("/api/lan/status");
+    renderLanStatus(st);
+  } catch (_) {}
+}
+
+async function startLanServer() {
+  try {
+    const port = Number(document.getElementById("lan-port").value || 8888);
+    const st = await api("/api/lan/start", "POST", { port });
+    renderLanStatus(st);
+  } catch (e) { alert(e.message); }
+}
+
+async function stopLanServer() {
+  try {
+    const st = await api("/api/lan/stop", "POST", {});
+    renderLanStatus(st);
+  } catch (e) { alert(e.message); }
+}
+
+async function refreshLibrary() {
+  try {
+    const res = await api("/api/library");
+    const tbody = document.getElementById("library-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    const games = res.games || [];
+    if (games.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px">書庫尚無遊戲。掃描或寫回遊戲後會自動加入，或於上方貼上路徑手動加入。</td></tr>';
+      return;
+    }
+    for (const g of games) {
+      const tr = document.createElement("tr");
+      const titleHtml = g.exists
+        ? `<b>${escapeHtml(g.title)}</b>`
+        : `<b style="color:#f87171">${escapeHtml(g.title)} (目錄不存在)</b>`;
+      const rjHtml = g.rj_code
+        ? `<div style="margin-top:4px"><span class="badge" style="background:rgba(236,72,153,0.18);color:#f9a8d4">${escapeHtml(g.rj_code)}</span></div>`
+        : "";
+      const coverHtml = g.has_cover
+        ? `<img src="/api/library/cover/${encodeURIComponent(g.id)}?v=${g.cover_ver || 0}" alt="cover" style="width:84px;height:63px;object-fit:cover;border-radius:6px;border:1px solid var(--border);display:block" />`
+        : `<div style="width:84px;height:63px;border-radius:6px;border:1px dashed var(--border);display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--muted)">無封面</div>`;
+      const dlBtn = g.rj_code
+        ? `<button class="btn btn-ghost" style="padding:4px 8px;font-size:12px" onclick='fetchLibraryCover(${JSON.stringify(g.id)})'>抓DLsite封面</button>`
+        : "";
+      tr.innerHTML = `
+        <td>${coverHtml}</td>
+        <td>${titleHtml}${rjHtml}</td>
+        <td><span class="badge">${escapeHtml(g.engine || "MV/MZ")}</span></td>
+        <td>${g.cached_count || 0} 句</td>
+        <td style="font-size:12px;color:var(--muted);word-break:break-all">${escapeHtml(g.game_dir)}</td>
+        <td>
+          <div class="row" style="gap:4px">
+            <button class="btn" style="padding:4px 8px;font-size:12px" onclick='loadLibraryGame(${JSON.stringify(g.game_dir)})'>載入翻譯</button>
+            <button class="btn btn-ok" style="padding:4px 8px;font-size:12px" onclick='launchLibraryGame(${JSON.stringify(g.game_dir)})'>電腦啟動</button>
+            <button class="btn btn-pink" style="padding:4px 8px;font-size:12px" onclick='playInBrowser(${JSON.stringify(g.id)})'>網頁試玩</button>
+            ${dlBtn}
+            <button class="btn btn-ghost" style="padding:4px 8px;font-size:12px" onclick='pickLocalCover(${JSON.stringify(g.id)})'>本地封面</button>
+            <button class="btn btn-ghost" style="padding:4px 8px;font-size:12px" onclick='removeLibraryGame(${JSON.stringify(g.id)})'>移除</button>
+          </div>
+        </td>
+      `;
+      tbody.appendChild(tr);
+    }
+  } catch (e) { console.error(e); }
+}
+
+async function fetchLibraryCover(gameId) {
+  try {
+    await api("/api/library/fetch_cover", "POST", { id: gameId });
+    await refreshLibrary();
+  } catch (e) { alert(e.message); }
+}
+
+function pickLocalCover(gameId) {
+  const fileInp = document.getElementById("lib-cover-file");
+  fileInp.value = "";
+  fileInp.onchange = () => {
+    const file = fileInp.files && fileInp.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        await api("/api/library/upload_cover", "POST", {
+          id: gameId,
+          filename: file.name,
+          data_base64: reader.result,
+        });
+        await refreshLibrary();
+      } catch (e) { alert(e.message); }
+    };
+    reader.readAsDataURL(file);
+  };
+  fileInp.click();
+}
+
+async function addLibraryGame() {
+  const inp = document.getElementById("lib-add-dir");
+  const gdir = inp.value.trim();
+  if (!gdir) return alert("請輸入遊戲目錄路徑");
+  try {
+    await api("/api/library/add", "POST", { game_dir: gdir });
+    inp.value = "";
+    await refreshLibrary();
+  } catch (e) { alert(e.message); }
+}
+
+async function removeLibraryGame(id) {
+  try {
+    await api("/api/library/remove", "POST", { id });
+    await refreshLibrary();
+  } catch (e) { alert(e.message); }
+}
+
+async function loadLibraryGame(gameDir) {
+  document.getElementById("game_dir").value = gameDir;
+  const firstTabBtn = document.querySelector(".tab-btn");
+  switchTab("main", firstTabBtn);
+  await scanGame();
+}
+
+async function launchLibraryGame(gameDir) {
+  try {
+    await api("/api/launch_game", "POST", { game_dir: gameDir });
+  } catch (e) { alert(e.message); }
+}
+
+async function playInBrowser(gameId) {
+  const win = window.open("about:blank", "_blank");
+  try {
+    let st = LAN_STATUS;
+    if (!st.running) {
+      const port = Number(document.getElementById("lan-port").value || 8888);
+      st = await api("/api/lan/start", "POST", { port });
+      renderLanStatus(st);
+    }
+    const activePort = st.port || Number(document.getElementById("lan-port").value || 8888);
+    const host = window.location.hostname || "127.0.0.1";
+    const localUrl = `http://${host}:${activePort}/play/${gameId}/`;
+    if (win && !win.closed) {
+      win.location.href = localUrl;
+    } else {
+      openModal("網頁試玩連結", `瀏覽器封鎖了自動彈窗，請直接點擊下方連結開啟遊戲：<br><br><a href="${escapeHtml(localUrl)}" target="_blank" style="color:#38bdf8;font-weight:bold">${escapeHtml(localUrl)}</a>`);
+    }
+  } catch (e) {
+    if (win && !win.closed) win.close();
+    alert(e.message);
+  }
+}
+
+async function init() {
+  MODELS = await api("/api/models");
+  for (const selId of ["model", "polish_model"]) {
+    const sel = document.getElementById(selId);
+    for (const m of MODELS) {
+      const opt = document.createElement("option");
+      opt.value = m.model_id;
+      opt.textContent = m.label;
+      sel.appendChild(opt);
+    }
+  }
+  const cfg = await api("/api/config");
+  applyConfig(cfg);
+  for (const id of FIELDS) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("change", () => saveConfig().catch(() => {}));
+  }
+  if (cfg.game_dir && cfg.game_dir.trim()) {
+    scanGame().catch(() => {});
+  }
+  refreshLanStatus();
+  refreshLibrary();
+  setInterval(pollStatus, 900);
+}
+init();
+</script>
+</body>
+</html>
