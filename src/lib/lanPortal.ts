@@ -557,6 +557,11 @@ export function renderPlayShellHtml(
       text-align: center;
     }
     .qol-btn:active { background: #2d374e; }
+    .qol-btn.active {
+      border-color: #e11d48;
+      background: rgba(225, 29, 72, 0.28);
+      color: #fff;
+    }
     .qol-span2 { grid-column: span 2; }
     .sync-card {
       grid-column: span 2;
@@ -717,6 +722,7 @@ export function renderPlayShellHtml(
   <div id="outer-qol">
     <div class="dock-row">
       <button id="qol-toggle" class="dock-btn" type="button" aria-label="展開外掛與存檔選單" title="展開 FapTool 外掛、存檔同步與快捷鍵選單">Q</button>
+      <button id="speed-toggle" class="dock-btn" type="button" aria-label="切換遊戲倍速 (F6)" title="一鍵切換遊戲倍速 1x / 1.5x / 2x / 3x (F6)">1x</button>
       <button id="vpad-toggle" class="dock-btn" type="button" aria-label="切換虛擬手把" title="顯示或隱藏觸控虛擬手把">手把</button>
     </div>
     <div id="qol-panel">
@@ -725,11 +731,11 @@ export function renderPlayShellHtml(
         <div id="sync-detail-label" style="margin-top:2px;color:#94a3b8">主機 ↔ 目前裝置自動雙向同步</div>
       </div>
       <button class="qol-btn qol-span2" type="button" id="btn-sync-now">立即同步主機存檔</button>
-      <button class="qol-btn" type="button" data-act="toggleWalkThrough" title="切換穿牆移動 (Ins)">穿牆開關</button>
-      <button class="qol-btn" type="button" data-act="cycleSpeed" title="切換 1x~3x 倍速與快顯對話 (F6)">遊戲倍速</button>
+      <button class="qol-btn" type="button" id="btn-qol-walk" data-act="toggleWalkThrough" title="切換穿牆移動 (Ins)">穿牆開關</button>
+      <button class="qol-btn" type="button" id="btn-qol-speed" data-act="cycleSpeed" title="切換 1x~3x 倍速與快顯對話 (F6)">倍速 1x (F6)</button>
       <button class="qol-btn" type="button" data-act="warpRecollection" title="智慧傳送回想房內部安全點，再按返回原地圖 (F7)">回想傳送</button>
       <button class="qol-btn" type="button" data-act="unlockAllSwitches" title="安全解鎖回想開關，排除自動事件防卡死，再按可還原 (F8)">安全全CG</button>
-      <button class="qol-btn" type="button" data-act="toggleGodMode" title="切換主角無敵不扣血 (F9)">主角無敵</button>
+      <button class="qol-btn" type="button" id="btn-qol-god" data-act="toggleGodMode" title="切換主角無敵不扣血 (F9)">主角無敵</button>
       <button class="qol-btn" type="button" data-act="instantWinBattle" title="戰鬥中直接勝利 (F10)">戰鬥秒勝</button>
       <button class="qol-btn" type="button" data-act="giveGoldAndHeal" title="金幣 +999,999 與全隊滿狀態 (F11)">滿血加錢</button>
       <button class="qol-btn" type="button" data-act="triggerMenu" title="模擬按下 ESC 鍵開啟選單或取消">選單 (ESC)</button>
@@ -768,10 +774,14 @@ export function renderPlayShellHtml(
     window.__R18_QOL_OUTER__ = true;
     var frame = document.getElementById("game-frame");
     var toggleBtn = document.getElementById("qol-toggle");
+    var speedToggleBtn = document.getElementById("speed-toggle");
     var vpadToggleBtn = document.getElementById("vpad-toggle");
     var vpadLayer = document.getElementById("vpad-layer");
     var opacitySlider = document.getElementById("vpad-opacity");
     var panel = document.getElementById("qol-panel");
+    var qolSpeedBtn = document.getElementById("btn-qol-speed");
+    var qolWalkBtn = document.getElementById("btn-qol-walk");
+    var qolGodBtn = document.getElementById("btn-qol-god");
     var toastEl = document.getElementById("outer-toast");
     var syncBox = document.getElementById("sync-status-box");
     var syncStateEl = document.getElementById("sync-state-label");
@@ -783,6 +793,38 @@ export function renderPlayShellHtml(
       toastEl.style.opacity = "1";
       clearTimeout(toastTimer);
       toastTimer = setTimeout(function () { toastEl.style.opacity = "0"; }, 2400);
+    }
+    window.__R18_SHOW_OUTER_TOAST__ = showOuterToast;
+
+    function applyQolUiState(st) {
+      if (!st) return;
+      var spd = Number(st.speed || 1);
+      if (speedToggleBtn) {
+        speedToggleBtn.textContent = spd + "x";
+        speedToggleBtn.classList.toggle("active", spd > 1);
+      }
+      if (qolSpeedBtn) {
+        qolSpeedBtn.textContent = "倍速 " + spd + "x (F6)";
+        qolSpeedBtn.classList.toggle("active", spd > 1);
+      }
+      if (qolWalkBtn && typeof st.walkThrough === "boolean") {
+        qolWalkBtn.classList.toggle("active", st.walkThrough);
+        qolWalkBtn.textContent = st.walkThrough ? "穿牆：開" : "穿牆開關";
+      }
+      if (qolGodBtn && typeof st.godMode === "boolean") {
+        qolGodBtn.classList.toggle("active", st.godMode);
+        qolGodBtn.textContent = st.godMode ? "無敵：開" : "主角無敵";
+      }
+    }
+
+    function syncQolStateFromFrame() {
+      try {
+        var cw = frame.contentWindow;
+        var api = cw && cw.__R18_QOL_API__;
+        if (api && typeof api.getState === "function") {
+          applyQolUiState(api.getState());
+        }
+      } catch (_) {}
     }
 
     // Unlock WebAudio on iOS Safari / Android Chrome on first user interaction
@@ -811,6 +853,8 @@ export function renderPlayShellHtml(
 
     frame.addEventListener("load", function () {
       setTimeout(focusGameFrame, 80);
+      setTimeout(syncQolStateFromFrame, 200);
+      setTimeout(syncQolStateFromFrame, 1200);
     });
     document.addEventListener("fullscreenchange", function () {
       setTimeout(focusGameFrame, 60);
@@ -916,11 +960,16 @@ export function renderPlayShellHtml(
       focusGameFrame();
     });
 
-    // Listen to Host <-> Client save sync status messages from iframe
+    // Listen to Host <-> Client save sync & QoL state messages from iframe
     window.addEventListener("message", function (ev) {
       if (ev.origin !== window.location.origin) return;
       var msg = ev.data;
-      if (!msg || msg.type !== "faptool-save-sync") return;
+      if (!msg) return;
+      if (msg.type === "faptool-qol-state") {
+        applyQolUiState(msg);
+        return;
+      }
+      if (msg.type !== "faptool-save-sync") return;
       if (msg.state === "revoked") {
         syncBox.classList.add("warn");
         syncStateEl.textContent = "裝置授權已移除";
@@ -966,23 +1015,41 @@ export function renderPlayShellHtml(
       }
     });
 
+    function runQolAction(act) {
+      try {
+        var cw = frame.contentWindow;
+        var api = cw && cw.__R18_QOL_API__;
+        if (!api || typeof api[act] !== "function") {
+          showOuterToast("遊戲尚在載入引擎，請稍候再試");
+          focusGameFrame();
+          return;
+        }
+        if (typeof api.ensureHooks === "function") {
+          api.ensureHooks();
+        }
+        api[act]();
+        if (typeof api.getState === "function") {
+          applyQolUiState(api.getState());
+        }
+        focusGameFrame();
+      } catch (err) {
+        showOuterToast("操作失敗：" + err);
+        focusGameFrame();
+      }
+    }
+
+    if (speedToggleBtn) {
+      speedToggleBtn.addEventListener("click", function () {
+        unlockMobileAudio();
+        runQolAction("cycleSpeed");
+      });
+    }
+
     // QoL panel buttons (always return focus back to game for remote PC keyboard players)
     document.querySelectorAll(".qol-btn[data-act]").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        try {
-          var cw = frame.contentWindow;
-          var api = cw && cw.__R18_QOL_API__;
-          if (!api || typeof api[btn.dataset.act] !== "function") {
-            showOuterToast("遊戲尚在載入引擎，請稍候再試");
-            focusGameFrame();
-            return;
-          }
-          api[btn.dataset.act]();
-          focusGameFrame();
-        } catch (err) {
-          showOuterToast("操作失敗：" + err);
-          focusGameFrame();
-        }
+        unlockMobileAudio();
+        runQolAction(btn.dataset.act);
       });
     });
 

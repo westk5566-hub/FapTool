@@ -2456,7 +2456,7 @@ app.use('/game/:gid', requireMobileAuth('json'), requireLanEnabled('json'), (req
   if (relRaw === '__r18_qol_auto.js' || relRaw === 'js/plugins/R18Translator_QoL.js') {
     const { code } = renderQolPluginJs(game.game_dir);
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', 'no-store');
     res.send(code);
     return;
   }

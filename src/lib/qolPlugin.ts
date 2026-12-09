@@ -295,15 +295,42 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
     var SPEEDS = [1, 1.5, 2, 3];
     var speedIdx = 0;
     var speedAcc = 0;
+    var inSpeedStep = false;
     var godMode = false;
     var walkThrough = false;
     var hooksInstalled = false;
+    var hookedTitle = false;
+    var hookedMapLoaded = false;
+    var hookedMessage = false;
+    var hookedPlayer = false;
+    var hookedActor = false;
+    var hookedBattler = false;
     var pendingRecollectionVerify = false;
     var prevLocation = null;
     var recollectionCursor = 0;
     var switchSnapshot = null;
 
+    function notifyParentState() {
+        try {
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage({
+                    type: "faptool-qol-state",
+                    speed: SPEEDS[speedIdx],
+                    walkThrough: walkThrough,
+                    godMode: godMode,
+                    hooksInstalled: hooksInstalled
+                }, window.location.origin);
+            }
+        } catch (e) {}
+    }
+
     function showToast(text) {
+        try {
+            if (window.parent && window.parent !== window && window.parent.__R18_QOL_OUTER__ && typeof window.parent.__R18_SHOW_OUTER_TOAST__ === "function") {
+                window.parent.__R18_SHOW_OUTER_TOAST__(text);
+                return;
+            }
+        } catch (e) {}
         var host = document.body || document.documentElement;
         if (!host) return;
         var el = document.getElementById("r18_qol_toast");
@@ -377,15 +404,64 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
         }
         // Last resort: enable walkThrough temporarily so player is never trapped
         walkThrough = true;
+        notifyParentState();
         showToast("地圖碰撞特殊，已自動開啟穿牆防卡點 (按 Ins 可關閉)");
     }
 
-    function installEngineHooks() {
-        if (hooksInstalled) return;
-        if (typeof SceneManager === "undefined" || typeof Scene_Boot === "undefined") return;
+    function wrapSceneManagerSpeed() {
+        if (typeof SceneManager === "undefined" || !SceneManager || typeof SceneManager.updateScene !== "function") {
+            return false;
+        }
+        if (SceneManager.updateScene.__r18SpeedWrapped) {
+            hooksInstalled = true;
+            return true;
+        }
+        var _origUpdateScene = SceneManager.updateScene;
+        var wrappedUpdateScene = function() {
+            var mult = SPEEDS[speedIdx];
+            if (mult <= 1 || inSpeedStep) {
+                _origUpdateScene.call(this);
+                return;
+            }
+            inSpeedStep = true;
+            try {
+                speedAcc += mult;
+                var steps = Math.floor(speedAcc);
+                if (steps < 1) steps = 1;
+                speedAcc -= steps;
+                // Cap per-frame logic ticks to avoid spiral-of-death on low-end phones
+                if (steps > 4) steps = 4;
+                for (var i = 0; i < steps; i++) {
+                    if (i > 0) {
+                        if (typeof this.updateFrameCount === "function") {
+                            this.updateFrameCount();
+                        } else if (typeof Graphics !== "undefined" && Graphics && typeof Graphics.frameCount === "number") {
+                            Graphics.frameCount++;
+                        }
+                        if (typeof this.changeScene === "function") {
+                            this.changeScene();
+                        }
+                        if (this._scene && typeof this._scene.isBusy === "function" && this._scene.isBusy()) {
+                            break;
+                        }
+                    }
+                    _origUpdateScene.call(this);
+                }
+            } finally {
+                inSpeedStep = false;
+            }
+        };
+        wrappedUpdateScene.__r18SpeedWrapped = true;
+        SceneManager.updateScene = wrappedUpdateScene;
         hooksInstalled = true;
+        return true;
+    }
 
-        if (Scene_Boot.prototype && Scene_Boot.prototype.updateDocumentTitle) {
+    function installEngineHooks() {
+        var speedReady = wrapSceneManagerSpeed();
+
+        if (!hookedTitle && typeof Scene_Boot !== "undefined" && Scene_Boot && Scene_Boot.prototype && Scene_Boot.prototype.updateDocumentTitle) {
+            hookedTitle = true;
             var _Scene_Boot_updateDocumentTitle = Scene_Boot.prototype.updateDocumentTitle;
             Scene_Boot.prototype.updateDocumentTitle = function() {
                 _Scene_Boot_updateDocumentTitle.call(this);
@@ -395,7 +471,8 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
             };
         }
 
-        if (typeof Scene_Map !== "undefined" && Scene_Map.prototype && Scene_Map.prototype.onMapLoaded) {
+        if (!hookedMapLoaded && typeof Scene_Map !== "undefined" && Scene_Map && Scene_Map.prototype && Scene_Map.prototype.onMapLoaded) {
+            hookedMapLoaded = true;
             var _Scene_Map_onMapLoaded = Scene_Map.prototype.onMapLoaded;
             Scene_Map.prototype.onMapLoaded = function() {
                 _Scene_Map_onMapLoaded.call(this);
@@ -403,40 +480,38 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
             };
         }
 
-        if (SceneManager.updateScene) {
-            var _SceneManager_updateScene = SceneManager.updateScene;
-            SceneManager.updateScene = function() {
-                var mult = SPEEDS[speedIdx];
-                if (mult === 1) {
-                    _SceneManager_updateScene.call(this);
-                    return;
-                }
-                speedAcc += mult;
-                while (speedAcc >= 1) {
-                    _SceneManager_updateScene.call(this);
-                    speedAcc -= 1;
-                }
-            };
+        if (!hookedMessage && typeof Window_Message !== "undefined" && Window_Message && Window_Message.prototype) {
+            hookedMessage = true;
+            if (typeof Window_Message.prototype.updateShowFast === "function") {
+                var _Window_Message_updateShowFast = Window_Message.prototype.updateShowFast;
+                Window_Message.prototype.updateShowFast = function() {
+                    _Window_Message_updateShowFast.call(this);
+                    if (SPEEDS[speedIdx] > 1) {
+                        this._showFast = true;
+                    }
+                };
+            }
+            if (typeof Window_Message.prototype.updateWait === "function") {
+                var _Window_Message_updateWait = Window_Message.prototype.updateWait;
+                Window_Message.prototype.updateWait = function() {
+                    if (SPEEDS[speedIdx] > 1 && this._waitCount > 1) {
+                        this._waitCount = Math.max(1, Math.floor(this._waitCount / SPEEDS[speedIdx]));
+                    }
+                    return _Window_Message_updateWait.call(this);
+                };
+            }
         }
 
-        if (typeof Window_Message !== "undefined" && Window_Message.prototype && Window_Message.prototype.updateShowFast) {
-            var _Window_Message_updateShowFast = Window_Message.prototype.updateShowFast;
-            Window_Message.prototype.updateShowFast = function() {
-                _Window_Message_updateShowFast.call(this);
-                if (SPEEDS[speedIdx] > 1) {
-                    this._showFast = true;
-                }
-            };
-        }
-
-        if (typeof Game_Player !== "undefined" && Game_Player.prototype) {
+        if (!hookedPlayer && typeof Game_Player !== "undefined" && Game_Player && Game_Player.prototype) {
+            hookedPlayer = true;
             var _Game_Player_isDebugThrough = Game_Player.prototype.isDebugThrough;
             Game_Player.prototype.isDebugThrough = function() {
                 return walkThrough || (_Game_Player_isDebugThrough ? _Game_Player_isDebugThrough.call(this) : false);
             };
         }
 
-        if (typeof Game_Actor !== "undefined" && Game_Actor.prototype && Game_Actor.prototype.gainHp) {
+        if (!hookedActor && typeof Game_Actor !== "undefined" && Game_Actor && Game_Actor.prototype && Game_Actor.prototype.gainHp) {
+            hookedActor = true;
             var _Game_Actor_gainHp = Game_Actor.prototype.gainHp;
             Game_Actor.prototype.gainHp = function(value) {
                 if (godMode && value < 0) value = 0;
@@ -445,7 +520,8 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
             };
         }
 
-        if (typeof Game_BattlerBase !== "undefined" && Game_BattlerBase.prototype && Game_BattlerBase.prototype.die) {
+        if (!hookedBattler && typeof Game_BattlerBase !== "undefined" && Game_BattlerBase && Game_BattlerBase.prototype && Game_BattlerBase.prototype.die) {
+            hookedBattler = true;
             var _Game_BattlerBase_die = Game_BattlerBase.prototype.die;
             Game_BattlerBase.prototype.die = function() {
                 if (godMode && this.isActor && this.isActor()) {
@@ -455,21 +531,57 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
                 _Game_BattlerBase_die.call(this);
             };
         }
+
+        return speedReady;
     }
+
     installEngineHooks();
 
+    // RPG Maker MZ loads core scripts asynchronously via js/main.js, so keep polling
+    // until all engine hooks attach (and re-check after plugins load).
+    var hookPollCount = 0;
+    var hookPollTimer = setInterval(function() {
+        hookPollCount++;
+        installEngineHooks();
+        var allReady = hooksInstalled && hookedMapLoaded && hookedMessage && hookedPlayer && hookedActor && hookedBattler;
+        if (allReady && hookPollCount >= 12) {
+            clearInterval(hookPollTimer);
+            notifyParentState();
+        } else if (hookPollCount >= 250) {
+            clearInterval(hookPollTimer);
+        }
+    }, 120);
+
+    if (typeof window !== "undefined" && window.addEventListener) {
+        window.addEventListener("DOMContentLoaded", function() { installEngineHooks(); notifyParentState(); });
+        window.addEventListener("load", function() {
+            installEngineHooks();
+            setTimeout(function() { installEngineHooks(); notifyParentState(); }, 400);
+            setTimeout(function() { installEngineHooks(); notifyParentState(); }, 1500);
+        });
+    }
+
     function toggleWalkThrough() {
+        installEngineHooks();
         walkThrough = !walkThrough;
+        notifyParentState();
         showToast("穿牆模式: " + (walkThrough ? "開啟 (ON)" : "關閉 (OFF)"));
     }
 
     function cycleSpeed() {
+        installEngineHooks();
         speedIdx = (speedIdx + 1) % SPEEDS.length;
         speedAcc = 0;
-        showToast("遊戲速度: " + SPEEDS[speedIdx] + "x" + (SPEEDS[speedIdx] > 1 ? " (對話瞬顯)" : ""));
+        notifyParentState();
+        if (!hooksInstalled) {
+            showToast("遊戲速度已排程: " + SPEEDS[speedIdx] + "x（等待引擎載入完成即自動套用）");
+        } else {
+            showToast("遊戲速度: " + SPEEDS[speedIdx] + "x" + (SPEEDS[speedIdx] > 1 ? " (對話瞬顯)" : ""));
+        }
     }
 
     function warpRecollection() {
+        installEngineHooks();
         if (typeof $gamePlayer === "undefined" || !$gamePlayer || typeof $gameMap === "undefined" || !$gameMap) {
             showToast("請先進入遊戲畫面後再使用回想傳送");
             return;
@@ -505,6 +617,7 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
     }
 
     function unlockAllSwitches() {
+        installEngineHooks();
         if (typeof $gameSwitches === "undefined" || !$gameSwitches) {
             showToast("請先進入遊戲後再解鎖回想");
             return;
@@ -554,7 +667,9 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
     }
 
     function toggleGodMode() {
+        installEngineHooks();
         godMode = !godMode;
+        notifyParentState();
         showToast("主角無敵模式: " + (godMode ? "開啟 (ON)" : "關閉 (OFF)"));
     }
 
@@ -598,6 +713,7 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
     });
 
     window.__R18_QOL_API__ = {
+        ensureHooks: function() { return installEngineHooks(); },
         toggleWalkThrough: function() { toggleWalkThrough(); return walkThrough; },
         cycleSpeed: function() { cycleSpeed(); return SPEEDS[speedIdx]; },
         warpRecollection: function() { warpRecollection(); },
@@ -607,6 +723,7 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
         giveGoldAndHeal: function() { giveGoldAndHeal(); },
         triggerMenu: function() { triggerMenu(); },
         getState: function() {
+            installEngineHooks();
             return {
                 hooksInstalled: hooksInstalled,
                 walkThrough: walkThrough,

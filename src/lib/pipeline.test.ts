@@ -43,6 +43,7 @@ import {
   analyzeGameQolMetadata,
   findRecollectionMaps,
   installQolPlugin,
+  renderQolPluginJs,
   restoreQolPlugin,
 } from './qolPlugin';
 import {
@@ -1557,11 +1558,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.8.0 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.9.0 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.8.0');
-  assert.equal(APP_VERSION, '2.8.0');
+  assert.equal(pkg.version, '2.9.0');
+  assert.equal(APP_VERSION, '2.9.0');
 
   const html = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
   assert.ok(html.includes('id="btn-topbar-guide"'));
@@ -1849,6 +1850,121 @@ test('protocol-aware session cookies, strict direct-localhost detection, and /un
   assert.ok(remoteHtml.includes('id="btn-unlock-back"'));
 });
 
+test('mobile F6 speed-up attaches asynchronously for RPG Maker MZ, survives late plugin overrides, and syncs play shell UI', () => {
+  const { code } = renderQolPluginJs('/nonexistent-fallback');
+  const timers: Array<ReturnType<typeof setInterval>> = [];
+  const postedMessages: Array<{ msg: unknown; origin: string }> = [];
+  const outerToasts: string[] = [];
 
+  try {
+    const parentWin = {
+      __R18_QOL_OUTER__: true,
+      __R18_SHOW_OUTER_TOAST__: (t: string) => outerToasts.push(t),
+      postMessage: (msg: unknown, origin: string) => postedMessages.push({ msg, origin }),
+    };
+    const sandbox: Record<string, unknown> = {
+      document: {
+        title: 'MZ Test',
+        body: null,
+        documentElement: null,
+        addEventListener: () => {},
+        getElementById: () => null,
+      },
+      setInterval: (fn: () => void, ms: number) => {
+        const id = setInterval(fn, ms);
+        timers.push(id);
+        return id;
+      },
+      clearInterval,
+      setTimeout,
+      clearTimeout,
+    };
+    sandbox.window = {
+      parent: parentWin,
+      location: { origin: 'http://localhost:3000' },
+      addEventListener: () => {},
+    };
 
+    // 1. Run QoL BEFORE RPG Maker MZ engine globals exist (exact __r18_qol_auto.js async boot order!)
+    vm.runInNewContext(code, sandbox);
+    const api = (sandbox.window as Record<string, unknown>).__R18_QOL_API__ as {
+      cycleSpeed: () => number;
+      getState: () => { hooksInstalled: boolean; speed: number };
+    };
+    assert.equal(api.getState().hooksInstalled, false);
 
+    // 2. Simulate RPG Maker MZ js/main.js finishing async script loading AFTER QoL loaded
+    let sceneUpdateTicks = 0;
+    let frameCountTicks = 0;
+    sandbox.Graphics = { frameCount: 0 };
+    sandbox.Scene_Boot = function () {};
+    (sandbox.Scene_Boot as unknown as { prototype: Record<string, unknown> }).prototype = {
+      updateDocumentTitle() {},
+    };
+    sandbox.SceneManager = {
+      _scene: { isBusy: () => false },
+      updateFrameCount() {
+        frameCountTicks++;
+        (sandbox.Graphics as { frameCount: number }).frameCount++;
+      },
+      changeScene() {},
+      updateScene() {
+        sceneUpdateTicks++;
+      },
+    };
+    sandbox.Window_Message = function () {};
+    (sandbox.Window_Message as unknown as { prototype: Record<string, unknown> }).prototype = {
+      updateShowFast() {},
+      updateWait() {
+        return false;
+      },
+    };
+
+    // 3. Tap F6 / mobile speed button -> hooks attach automatically & cycle 1.5x -> 2x -> 3x!
+    assert.equal(api.cycleSpeed(), 1.5);
+    assert.equal(api.getState().hooksInstalled, true);
+    assert.equal(api.cycleSpeed(), 2);
+    assert.equal(api.cycleSpeed(), 3);
+
+    // Verify outer mobile toast & parent postMessage received the state update
+    assert.ok(outerToasts.some((t) => t.includes('3x')));
+    assert.ok(
+      postedMessages.some(
+        (p) => (p.msg as { type?: string; speed?: number })?.type === 'faptool-qol-state' && (p.msg as { speed?: number }).speed === 3,
+      ),
+    );
+
+    // One engine frame at 3x MUST run updateScene 3 times & advance frameCount!
+    (sandbox.SceneManager as { updateScene: () => void }).updateScene();
+    assert.equal(sceneUpdateTicks, 3);
+    assert.equal(frameCountTicks, 2);
+
+    // Window_Message shows fast and shortens wait count at 3x
+    const msgWin = { _showFast: false, _waitCount: 12 };
+    ((sandbox.Window_Message as unknown as { prototype: Record<string, (this: typeof msgWin) => void> }).prototype).updateShowFast.call(msgWin);
+    ((sandbox.Window_Message as unknown as { prototype: Record<string, (this: typeof msgWin) => void> }).prototype).updateWait.call(msgWin);
+    assert.equal(msgWin._showFast, true);
+    assert.equal(msgWin._waitCount, 4);
+
+    // 4. Simulate a late third-party plugin overwriting SceneManager.updateScene
+    let thirdPartyTicks = 0;
+    (sandbox.SceneManager as { updateScene: () => void }).updateScene = function () {
+      thirdPartyTicks++;
+    };
+    // Cycle 3x -> 1x -> 1.5x -> 2x: QoL must detect missing wrapper and re-wrap!
+    assert.equal(api.cycleSpeed(), 1);
+    assert.equal(api.cycleSpeed(), 1.5);
+    assert.equal(api.cycleSpeed(), 2);
+    (sandbox.SceneManager as { updateScene: () => void }).updateScene();
+    assert.equal(thirdPartyTicks, 2);
+
+    // 5. Play shell renders one-tap #speed-toggle dock button & state sync bridge
+    const playHtml = renderPlayShellHtml('demo_mz', 'MZ Test', { engine: 'MZ', initialSaveCount: 1 });
+    assert.ok(playHtml.includes('id="speed-toggle"'));
+    assert.ok(playHtml.includes('id="btn-qol-speed"'));
+    assert.ok(playHtml.includes('faptool-qol-state'));
+    assert.ok(playHtml.includes('__R18_SHOW_OUTER_TOAST__'));
+  } finally {
+    for (const id of timers) clearInterval(id);
+  }
+});
