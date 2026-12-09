@@ -1549,4 +1549,23 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
+test('v2.7.0 release readiness: topbar amber Usage Guide button, 6 guide chapters, and version alignment', async () => {
+  const { APP_VERSION } = await import('./updater');
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
+  assert.equal(pkg.version, '2.7.0');
+  assert.equal(APP_VERSION, '2.7.0');
+
+  const html = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
+  assert.ok(html.includes('id="btn-topbar-guide"'));
+  assert.ok(html.includes('btn-guide'));
+  assert.ok(html.includes('openUsageGuideModal'));
+  assert.ok(html.includes('1. 快速上手'));
+  assert.ok(html.includes('2. 翻譯與風格庫'));
+  assert.ok(html.includes('3. 校對與術語表'));
+  assert.ok(html.includes('4. 寫回、字型與外掛'));
+  assert.ok(html.includes('5. 遠端連線遊玩'));
+  assert.ok(html.includes('6. 隨身版、更新與排錯'));
+});
+
+
 
