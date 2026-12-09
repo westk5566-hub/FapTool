@@ -122,7 +122,102 @@
 
   .topbar-action {
     flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
+
+  .btn-update {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .btn-update .upd-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ok);
+    display: none;
+    box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.22);
+  }
+  .btn-update.has-update {
+    border-color: rgba(52, 211, 153, 0.55);
+    color: #6ee7b7;
+    background: rgba(52, 211, 153, 0.08);
+  }
+  .btn-update.has-update .upd-dot {
+    display: inline-block;
+  }
+
+  .update-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 12px 16px;
+    margin-bottom: 18px;
+    border-radius: var(--radius);
+    background: rgba(52, 211, 153, 0.08);
+    border: 1px solid rgba(52, 211, 153, 0.35);
+    color: var(--text);
+  }
+  .update-banner-main {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .update-banner-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #a7f3d0;
+  }
+  .update-banner-desc {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    line-height: 1.45;
+  }
+  .update-banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+  .upd-card {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .upd-card label {
+    display: block;
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+  .upd-card input[type="text"],
+  .upd-card input[type="password"] {
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .upd-card code {
+    background: rgba(255, 255, 255, 0.06);
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 11.5px;
+    color: var(--text);
+  }
+  .upd-chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    margin: 0 !important;
+  }
+  .upd-chk input { width: auto; margin: 0; }
 
   /* Main Container */
   .page {
@@ -737,6 +832,13 @@
   .model-field-dim { opacity: 0.52; transition: opacity 140ms var(--ease); }
 
   .fs-toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .fs-drive-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
   .fs-path-bar {
     font-family: var(--font-mono);
     font-size: 11.5px;
@@ -882,6 +984,301 @@
   }
   .status-dot-ok { color: #34d399; font-weight: 600; }
   .status-dot-warn { color: #fbbf24; font-weight: 600; }
+  .device-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .device-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 13px;
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .device-main {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+    flex: 1;
+  }
+  .device-kind {
+    width: 38px;
+    height: 38px;
+    border-radius: 8px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-secondary);
+    flex-shrink: 0;
+  }
+  .device-info { min-width: 0; flex: 1; }
+  .device-name-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .device-current-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: rgba(16, 185, 129, 0.16);
+    color: #34d399;
+    border: 1px solid rgba(16, 185, 129, 0.35);
+  }
+  .device-sub {
+    margin-top: 3px;
+    font-size: 12px;
+    color: var(--muted);
+    word-break: break-word;
+  }
+  .device-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .pair-code-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    background: rgba(225, 29, 72, 0.1);
+    border: 1px solid rgba(225, 29, 72, 0.36);
+    border-radius: var(--radius-sm);
+    margin: 8px 0;
+  }
+  .pair-code-digits {
+    font-family: var(--font-mono);
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    color: #fff;
+  }
+  .tunnel-card {
+    margin-top: 10px;
+    padding: 12px 13px;
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .tunnel-card.tunnel-active {
+    border-color: rgba(16, 185, 129, 0.48);
+    background: rgba(16, 185, 129, 0.06);
+  }
+  .tunnel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .tunnel-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  /* Translation Style Studio & Workspace Style Selector */
+  .style-quick-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .style-studio-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
+    padding: 14px 18px;
+  }
+  .style-studio-grid {
+    display: grid;
+    grid-template-columns: 300px minmax(0, 1fr);
+    gap: 18px;
+    align-items: start;
+  }
+  .style-rail {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+  }
+  .style-rail-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 540px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  .style-item {
+    appearance: none;
+    width: 100%;
+    text-align: left;
+    font-family: inherit;
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 11px 12px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+  }
+  .style-item:hover {
+    border-color: var(--border-strong);
+    background: #141925;
+  }
+  .style-item.editing {
+    border-color: rgba(225, 29, 72, 0.55);
+    background: rgba(225, 29, 72, 0.08);
+  }
+  .style-item-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .style-item-name {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .style-item-meta {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .style-item-meta.is-active {
+    color: #34d399;
+  }
+  .style-item-sub {
+    font-size: 12px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .style-editor-pane {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 18px 20px;
+  }
+  .style-editor-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .style-editor-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text);
+    letter-spacing: -0.01em;
+  }
+  .style-editor-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .style-template-strip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 9px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .style-meta-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    gap: 12px;
+  }
+  .style-prompt-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .style-prompt-area {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.65;
+    min-height: 360px;
+    tab-size: 2;
+  }
+  .style-var-btn {
+    appearance: none;
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 4px 8px;
+    cursor: pointer;
+    transition: border-color 140ms var(--ease), color 140ms var(--ease);
+  }
+  .style-var-btn:hover {
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+  .style-footnote {
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.55;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+  .style-dirty-flag {
+    color: #fbbf24;
+    font-weight: 500;
+  }
+  .prompts-subview {
+    display: none;
+  }
+  .prompts-subview.active {
+    display: block;
+  }
 
   /* Mobile Fixed Bottom Tab Bar (hidden on desktop) */
   .mobile-bottom-nav {
@@ -892,7 +1289,8 @@
   }
 
   @media (max-width: 1024px) {
-    .workspace-grid, .editor-layout { grid-template-columns: 1fr; }
+    .workspace-grid, .editor-layout, .style-studio-grid { grid-template-columns: 1fr; }
+    .style-rail-list { max-height: 240px; }
     .api-pair { grid-template-columns: 1fr; }
     .param-strip { grid-template-columns: 1fr 1fr; }
     .topbar { padding: 0 16px; gap: 16px; }
@@ -975,6 +1373,25 @@
       display: grid;
       grid-template-columns: repeat(3, 1fr);
     }
+    .seg-group.seg-2 {
+      grid-template-columns: repeat(2, 1fr);
+    }
+    .style-meta-grid {
+      grid-template-columns: 1fr;
+    }
+    .style-studio-bar {
+      padding: 12px 14px;
+    }
+    .style-editor-pane, .style-rail {
+      padding: 14px;
+    }
+    .style-prompt-area {
+      min-height: 280px;
+      font-size: 13px;
+    }
+    .style-mobile-hide {
+      display: none;
+    }
     .seg-btn {
       min-height: 40px;
       padding: 6px 6px;
@@ -1054,6 +1471,17 @@
       flex: 1 1 100% !important;
       min-width: 0 !important;
     }
+    .device-item {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 10px;
+    }
+    .device-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      width: 100%;
+    }
+    .device-actions .btn { width: 100%; }
 
     /* Fixed Bottom Tab Bar (58px + safe-area -> combined sticky height 110px = 13% <= 15%) */
     .mobile-bottom-nav {
@@ -1117,6 +1545,9 @@
       border-radius: 14px;
     }
     .qr-box { width: 156px; height: 156px; }
+    .update-banner { flex-direction: column; align-items: stretch; gap: 10px; }
+    .update-banner-actions { justify-content: flex-start; }
+    #btn-topbar-update .upd-label-ver { display: none; }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; }
@@ -1131,14 +1562,19 @@
     <button type="button" class="nav-link active" data-tab="main" onclick="switchTab('main', this)" data-tip="掃描遊戲、設定模型參數並執行翻譯與寫回">工作台</button>
     <button type="button" class="nav-link" data-tab="editor" onclick="switchTab('editor', this); loadEditor();" data-tip="檢視本遊戲所有原文與譯文，快速抓出未譯或被 AI 拒絕的句子">校對編輯</button>
     <button type="button" class="nav-link" data-tab="prompts" onclick="switchTab('prompts', this)" data-tip="管理目前遊戲的專有名詞術語表與翻譯風格提示詞">術語與風格</button>
-    <button type="button" class="nav-link" data-tab="library" onclick="switchTab('library', this); refreshLibrary(); refreshLanStatus();" data-tip="管理多款遊戲專案與開啟 HTTPS 手機書庫串流">遊戲書庫</button>
+    <button type="button" class="nav-link" data-tab="library" onclick="switchTab('library', this); refreshLibrary(); refreshLanStatus(); refreshDevices();" data-tip="管理多款遊戲專案、已驗證遠端裝置與背景無畫面串流">遊戲書庫</button>
   </nav>
   <div class="topbar-action">
-    <button type="button" class="btn btn-primary btn-sm" onclick="openMobileConnectModal()" data-tip="開啟手機 HTTPS 連線 QR Code、PIN 安全鎖與存檔同步設定（電腦端絕不彈出遊戲畫面）">手機連線</button>
+    <button type="button" class="btn btn-sm btn-update" id="btn-topbar-update" onclick="openUpdateModal()" data-tip="設定您的私人 GitHub 倉庫與存取 Token，檢查雙軌免安裝更新（有新版本會先通知，由您決定是否更新）">
+      <span class="upd-dot" aria-hidden="true"></span>
+      <span id="topbar-update-text">檢查更新</span>
+    </button>
+    <button type="button" class="btn btn-primary btn-sm" onclick="openMobileConnectModal()" data-tip="開啟遠端 HTTPS 連線 QR Code、網址複製、PIN 安全鎖與存檔同步設定（支援手機與其他電腦，主機端不開遊戲畫面）">遠端連線</button>
   </div>
 </header>
 
 <main class="page">
+  <div id="update-banner" class="update-banner" style="display:none" role="status" aria-live="polite"></div>
   <!-- TAB 1: WORKSPACE -->
   <section id="tab-main" class="tab-panel active">
     <div class="panel project-strip">
@@ -1182,8 +1618,8 @@
           <button type="button" class="btn btn-sm" id="btn-polish-all" onclick="polishExisting()" data-tip="使用潤色模型對本遊戲已翻譯的劇情對話進行二次潤色">批量潤色</button>
           <button type="button" class="btn btn-sm" id="btn-retranslate" onclick="retranslateAll()" data-tip="清空目前遊戲的翻譯快取，從原始日文全部重新翻譯">重新翻譯</button>
           <button type="button" class="btn btn-sm" onclick="restoreGame()" data-tip="從 data_backup 還原原始日文遊戲檔、字型與 plugins.js">還原備份</button>
-          <a class="btn btn-sm" id="link-export-zip" href="/api/export_patch_zip" data-tip="將已寫回的翻譯檔案、字型與外掛打包下載為補丁壓縮檔">匯出補丁</a>
-          <a class="btn btn-sm" id="link-export-json" href="/api/export_json" data-tip="將本遊戲所有已驗證的翻譯對照表匯出為 JSON 檔">匯出 JSON</a>
+          <a class="btn btn-sm" id="link-export-zip" href="/api/export_patch_zip" onclick="return downloadExportFile(this.href, 'patch.zip')" data-tip="將已寫回的翻譯檔案、字型與外掛打包下載為補丁壓縮檔">匯出補丁</a>
+          <a class="btn btn-sm" id="link-export-json" href="/api/export_json" onclick="return downloadExportFile(this.href, 'translations_export.json')" data-tip="將本遊戲所有已驗證的翻譯對照表匯出為 JSON 檔">匯出 JSON</a>
         </div>
 
         <div class="progress-track">
@@ -1229,6 +1665,17 @@
                 <span class="switch-track"></span>
               </span>
             </label>
+          </div>
+
+          <div class="style-quick-box">
+            <div class="field">
+              <div class="field-label-row">
+                <label class="field-label" for="active_style_select" data-tip="選擇目前翻譯、R18 試譯、二次潤色與單句 AI 潤色使用的翻譯風格，切換後立即生效">翻譯風格</label>
+                <button type="button" class="meta-link" onclick="openStyleStudioTab()" data-tip="前往「術語與風格」編輯提示詞或新增更多自訂翻譯風格">管理與擴充風格</button>
+              </div>
+              <select id="active_style_select" onchange="onWorkspaceStyleChange(this.value)"></select>
+            </div>
+            <div id="workspace-style-note" class="meta-line"></div>
           </div>
 
           <div class="model-pair">
@@ -1392,31 +1839,120 @@
     </div>
   </section>
 
-  <!-- TAB 3: GLOSSARY & PROMPT -->
+  <!-- TAB 3: STYLE STUDIO & GLOSSARY -->
   <section id="tab-prompts" class="tab-panel">
-    <div class="grid2" style="gap:20px;align-items:start">
-      <div class="panel stack">
-        <div class="section-head" style="margin-bottom:0">
-          <h2 class="section-title">專有名詞術語表</h2>
-          <button type="button" class="btn btn-sm" id="btn-auto-gloss" onclick="autoGlossary()" data-tip="自動讀取目前遊戲的角色、技能與道具名稱，由 AI 生成對應術語表（每款遊戲獨立儲存）">AI 生成術語</button>
-        </div>
-        <div class="field">
-          <label class="field-label" for="glossary_raw" data-tip="每行一筆「原文=譯文」，以 # 開頭為註解。切換遊戲時會自動載入該遊戲專屬術語表">格式：原文=譯文（按遊戲獨立保存）</label>
-          <textarea id="glossary_raw" rows="16" placeholder="# 範例&#10;ハルカ=遙"></textarea>
+    <div class="panel style-studio-bar">
+      <div>
+        <h2 class="section-title">翻譯風格與專有名詞</h2>
+        <div class="meta-line" style="margin-top:4px">
+          <span>目前套用：<strong id="style-active-label" style="color:#34d399">預設風格</strong></span>
+          <span class="meta-sep">·</span>
+          <span id="style-total-count">共 2 組風格</span>
+          <span class="meta-sep style-mobile-hide">·</span>
+          <span class="style-mobile-hide">切換後即時同步至翻譯、試譯與二次潤色</span>
         </div>
       </div>
+      <div class="seg-group seg-2" role="tablist" aria-label="風格與術語子分頁">
+        <button type="button" class="seg-btn active" id="btn-subview-styles" data-subview="styles" onclick="switchPromptsSubview('styles')">翻譯風格庫</button>
+        <button type="button" class="seg-btn" id="btn-subview-glossary" data-subview="glossary" onclick="switchPromptsSubview('glossary')">遊戲術語表</button>
+      </div>
+    </div>
 
+    <!-- Subview A: Translation Style Studio -->
+    <div id="prompts-view-styles" class="prompts-subview active">
+      <div class="style-studio-grid">
+        <!-- Left Rail: Style Directory -->
+        <aside class="panel style-rail" aria-label="翻譯風格清單">
+          <div class="row-between">
+            <span class="cfg-kicker">風格清單</span>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-style-new" onclick="startCreateStyle()" data-tip="建立新的自訂翻譯風格提示詞，可從空白或現有範本開始擴充">＋ 新增風格</button>
+          </div>
+          <div id="style-rail-list" class="style-rail-list"></div>
+          <div class="meta-line" style="font-size:11.5px;line-height:1.5">
+            點擊左側任一風格即可檢視與編輯；按下「設為目前使用風格」立即套用於所有翻譯流程。
+          </div>
+        </aside>
+
+        <!-- Right Pane: Style Editor -->
+        <div class="panel style-editor-pane">
+          <div class="style-editor-head">
+            <div>
+              <h3 class="style-editor-title" id="style-editor-heading">預設風格</h3>
+              <div class="meta-line" id="style-editor-status" style="margin-top:4px"></div>
+            </div>
+            <div class="style-editor-actions" id="style-editor-actions"></div>
+          </div>
+
+          <div id="style-template-strip" class="style-template-strip" style="display:none">
+            <span>快速帶入起始範本：</span>
+            <button type="button" class="meta-link" onclick="prefillNewStyleFrom('mild_r18')">輕量風格範本</button>
+            <span class="meta-sep">·</span>
+            <button type="button" class="meta-link" onclick="prefillNewStyleFrom('default')">預設風格範本</button>
+            <span class="meta-sep">·</span>
+            <button type="button" class="meta-link" onclick="prefillNewStyleFrom('blank')">精簡空白範本</button>
+          </div>
+
+          <div class="style-meta-grid">
+            <div class="field">
+              <label class="field-label" for="style-ed-name">風格名稱</label>
+              <input type="text" id="style-ed-name" maxlength="40" placeholder="例如：古風雅譯、輕小說甜寵、極簡直譯" oninput="onStyleEditorInput()" />
+            </div>
+            <div class="field">
+              <label class="field-label" for="style-ed-subtitle">一句特色定位</label>
+              <input type="text" id="style-ed-subtitle" maxlength="60" placeholder="例如：柔情自然 × 忠實直譯 R18" oninput="onStyleEditorInput()" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="style-ed-desc">風格說明（選填）</label>
+            <input type="text" id="style-ed-desc" maxlength="220" placeholder="簡述這組風格的口吻、尺度與適用作品類型..." oninput="onStyleEditorInput()" />
+          </div>
+
+          <div class="style-prompt-toolbar">
+            <div class="seg-group seg-2" role="tablist" aria-label="提示詞階段切換">
+              <button type="button" class="seg-btn active" id="btn-prompt-pass1" onclick="setStylePromptTab('pass1')">主力翻譯提示詞 (Pass 1)</button>
+              <button type="button" class="seg-btn" id="btn-prompt-pass2" onclick="setStylePromptTab('pass2')">二次潤色提示詞 (Pass 2 · 選填)</button>
+            </div>
+            <div class="row" style="gap:6px">
+              <button type="button" class="style-var-btn" onclick="insertStyleVariable('{target_lang}')" data-tip="插入目標語言變數（翻譯時自動替換為工作台設定的目標語言）">＋ {target_lang}</button>
+              <button type="button" class="style-var-btn" onclick="insertStyleVariable('{glossary_block}')" data-tip="插入專有名詞術語表區塊（翻譯時自動帶入本遊戲術語表）">＋ {glossary_block}</button>
+              <span class="meta-line" id="style-char-count" style="font-family:var(--font-mono);margin-left:4px">0 字元</span>
+            </div>
+          </div>
+
+          <div class="field" id="style-pass1-wrap">
+            <label class="field-label" for="style-ed-system" style="display:none">主力翻譯提示詞 (Pass 1)</label>
+            <textarea id="style-ed-system" class="style-prompt-area" rows="16" placeholder="輸入此風格的主力翻譯系統提示詞..." oninput="onStyleEditorInput()"></textarea>
+          </div>
+
+          <div class="field" id="style-pass2-wrap" style="display:none">
+            <label class="field-label" for="style-ed-polish" style="display:none">二次潤色提示詞 (Pass 2 · 選填)</label>
+            <textarea id="style-ed-polish" class="style-prompt-area" rows="16" placeholder="選填：自訂二次潤色提示詞。若留空，系統在執行「二次潤色」與「單句 AI 潤色」時會自動依據上方的 Pass 1 風格規範對齊口吻，不會覆蓋回其他風格。" oninput="onStyleEditorInput()"></textarea>
+          </div>
+
+          <div class="style-footnote">
+            安全格式保護：即使自訂提示詞未手動寫入 <code>{target_lang}</code>、控制碼 <code>__TAG_i__</code> 或 JSON 批次格式，系統在送出模型前也會自動補齊技術契約，確保任何自訂風格都能穩定完成翻譯與二次潤色。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Subview B: Per-Game Glossary -->
+    <div id="prompts-view-glossary" class="prompts-subview">
       <div class="panel stack">
         <div class="section-head" style="margin-bottom:0">
-          <h2 class="section-title">翻譯風格提示詞</h2>
+          <div>
+            <h3 class="section-title">專有名詞術語表</h3>
+            <div class="meta-line" id="glossary-entry-count" style="margin-top:4px">每行一筆「原文=譯文」，以 # 開頭為註解 · 依目前遊戲獨立儲存</div>
+          </div>
           <div class="row">
-            <button type="button" class="btn btn-sm" onclick="resetDefaultPrompt()" data-tip="將翻譯風格提示詞還原為系統內建預設版本">重設預設</button>
-            <button type="button" class="btn btn-primary btn-sm" onclick="saveConfigWithToast()" data-tip="立即儲存術語表與提示詞設定">儲存設定</button>
+            <button type="button" class="btn btn-sm" id="btn-auto-gloss" onclick="autoGlossary()" data-tip="自動讀取目前遊戲的角色、技能與道具名稱，由 AI 生成對應術語表（每款遊戲獨立儲存）">AI 生成術語</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="saveConfigWithToast()" data-tip="立即儲存目前遊戲的術語表設定">儲存術語表</button>
           </div>
         </div>
         <div class="field">
-          <label class="field-label" for="r18_prompt" data-tip="控制劇情與 R18 場景的在地化口吻，支援 {target_lang} 與 {glossary_block} 變數">系統提示詞 (R18 / 劇情)</label>
-          <textarea id="r18_prompt" rows="16"></textarea>
+          <label class="field-label" for="glossary_raw" style="display:none">專有名詞術語表內容</label>
+          <textarea id="glossary_raw" rows="18" placeholder="# 範例&#10;ハルカ=遙" oninput="updateGlossaryCount()"></textarea>
         </div>
       </div>
     </div>
@@ -1428,14 +1964,32 @@
       <div class="panel">
         <div class="row-between">
           <div>
-            <h2 class="section-title">手機連線與背景無畫面伺服</h2>
-            <div class="meta-line" id="lan-status-box" style="margin-top:6px">背景伺服就緒 · 電腦端不顯示遊戲畫面 · 存檔雙向自動同步</div>
+            <h2 class="section-title">遠端連線與背景無畫面伺服</h2>
+            <div class="meta-line" id="lan-status-box" style="margin-top:6px">支援手機與其他電腦瀏覽器 · 主機端不顯示遊戲畫面 · 跨裝置存檔雙向自動同步</div>
           </div>
           <div class="row">
-            <button type="button" class="btn btn-primary btn-sm" onclick="openMobileConnectModal()" data-tip="顯示方案 A (區網 HTTPS) 與方案 B (遠端 HTTPS 通道) QR Code、PIN 安全鎖與加入主畫面指引">QR 與 HTTPS 設定</button>
+            <button type="button" class="btn btn-ok btn-sm" id="btn-lib-tunnel" onclick="toggleQuickTunnelFromLibrary()" data-tip="一鍵啟動 Cloudflare 外網 HTTPS 加密通道（免打指令，並自動鎖定裝置白名單防陌生連線）">一鍵開外網</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="openMobileConnectModal()" data-tip="顯示方案 A (區網 HTTPS) 與方案 B (遠端 HTTPS 通道) 網址、QR Code、PIN 安全鎖與加入主畫面指引">遠端 HTTPS 設定</button>
             <button type="button" class="btn btn-sm" id="btn-lan-start" onclick="startLanServer()" data-tip="開啟背景書庫串流服務">開啟伺服</button>
             <button type="button" class="btn btn-sm" id="btn-lan-stop" onclick="stopLanServer()" disabled data-tip="暫停背景書庫串流服務">停止</button>
           </div>
+        </div>
+      </div>
+
+      <div class="panel stack">
+        <div class="row-between">
+          <div>
+            <h2 class="section-title">已驗證的裝置（驗證過後免再重複驗證）</h2>
+            <div class="meta-line" id="devices-status-line" style="margin-top:6px">讀取裝置白名單狀態中...</div>
+          </div>
+          <div class="row">
+            <button type="button" class="btn btn-primary btn-sm" onclick="openMobileConnectModal('', true)" data-tip="產生限時 5 分鐘單次配對 QR Code 與 6 位數配對碼，手機或另一台電腦掃描一次即永久免重複驗證">＋ 配對新裝置</button>
+            <button type="button" class="btn btn-sm" id="btn-toggle-device-lock" onclick="toggleStrictDeviceLock()" data-tip="開啟後只有清單內已驗證的裝置能連線與同步存檔，完全防止他人誤連或污染">啟用白名單鎖定</button>
+            <button type="button" class="btn btn-danger btn-sm" id="btn-revoke-others" onclick="revokeOtherDevices()" style="display:none" data-tip="立即踢除除目前裝置外的所有已驗證機器">移除其他全部</button>
+          </div>
+        </div>
+        <div class="device-list" id="devices-list">
+          <div class="meta-line" style="padding:12px 0">載入已驗證裝置清單...</div>
         </div>
       </div>
 
@@ -1445,7 +1999,7 @@
           <div class="row" style="flex:1;justify-content:flex-end;max-width:560px">
             <input type="text" id="lib-add-dir" placeholder="貼上其他 RPG Maker 遊戲資料夾路徑..." style="flex:1;min-width:180px" />
             <button type="button" class="btn btn-sm" onclick="addLibraryGame()" data-tip="將指定路徑的 RPG Maker 遊戲登錄至書庫清單">加入書庫</button>
-            <button type="button" class="btn btn-sm" onclick="refreshLibrary()" data-tip="重新讀取書庫清單、翻譯進度與電腦端存檔數量">重新整理</button>
+            <button type="button" class="btn btn-sm" onclick="refreshLibrary(); refreshDevices();" data-tip="重新讀取書庫清單、已驗證裝置與主機端存檔數量">重新整理</button>
           </div>
         </div>
 
@@ -1483,7 +2037,7 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
     <span>術語風格</span>
   </button>
-  <button type="button" class="mob-nav-btn" data-tab="library" onclick="switchTab('library'); refreshLibrary(); refreshLanStatus();">
+  <button type="button" class="mob-nav-btn" data-tab="library" onclick="switchTab('library'); refreshLibrary(); refreshLanStatus(); refreshDevices();">
     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
     <span>遊戲書庫</span>
   </button>
@@ -1517,8 +2071,17 @@ const FIELDS = [
   "game_dir","api_base","api_keys_raw","model","reasoning_effort","target_lang",
   "batch_size","concurrency","wrap_width","two_pass","polish_model","polish_reasoning_effort",
   "auto_replace_font","custom_font_path","install_qol_plugin","scan_plugins_js","auto_glossary_on_translate",
-  "glossary_raw","r18_prompt"
+  "glossary_raw"
 ];
+
+let STYLE_STATE = {
+  activeId: "default",
+  styles: [],
+  editingId: "default",
+  creating: false,
+  promptTab: "pass1",
+  dirty: false,
+};
 
 /* ---- Hover & Focus Floating Tooltip System ---- */
 const tooltipEl = document.getElementById("ft-tooltip");
@@ -1602,12 +2165,25 @@ function updateExportLinks() {
   document.getElementById("link-export-json").href = `/api/export_json${q}`;
 }
 
+function getActiveStyleObj() {
+  return (
+    STYLE_STATE.styles.find((s) => s.id === STYLE_STATE.activeId) ||
+    STYLE_STATE.styles[0] ||
+    null
+  );
+}
+
 function collectConfig() {
   const obj = {};
   for (const id of FIELDS) {
     const el = document.getElementById(id);
     if (!el) continue;
     obj[id] = el.type === "checkbox" ? el.checked : (el.type === "number" ? Number(el.value) : el.value);
+  }
+  const activeStyle = getActiveStyleObj();
+  obj.active_style_id = activeStyle ? activeStyle.id : (STYLE_STATE.activeId || "default");
+  if (activeStyle && activeStyle.system_prompt) {
+    obj.r18_prompt = activeStyle.system_prompt;
   }
   return obj;
 }
@@ -1721,6 +2297,13 @@ function applyConfig(cfg) {
     if (el.type === "checkbox") el.checked = Boolean(cfg[id]);
     else el.value = cfg[id];
   }
+  if (Array.isArray(cfg.prompt_styles) && cfg.prompt_styles.length > 0) {
+    syncStylesState(cfg.prompt_styles, cfg.active_style_id);
+  } else if (cfg.active_style_id && STYLE_STATE.styles.length > 0) {
+    STYLE_STATE.activeId = cfg.active_style_id;
+    renderWorkspaceStyleSelector();
+    renderStyleStudio();
+  }
   if (MODEL_CATALOGS) {
     renderAllModelSelects(MODEL_CATALOGS, cfg);
   }
@@ -1728,6 +2311,7 @@ function applyConfig(cfg) {
   togglePolishRow();
   updateExportLinks();
   updateClearDirBtn();
+  updateGlossaryCount();
 }
 
 function togglePolishRow() {
@@ -1739,15 +2323,55 @@ function togglePolishRow() {
 }
 
 async function api(url, method = "GET", body = null) {
-  const opts = { method, headers: { "X-Requested-With": "FapTool" } };
+  const opts = { method, credentials: "same-origin", headers: { "X-Requested-With": "FapTool" } };
   if (body !== null) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
   const res = await fetch(url, opts);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "請求失敗");
+  if (res.status === 401 && !url.startsWith("/api/auth/")) {
+    window.location.replace("/unlock?next=" + encodeURIComponent(window.location.pathname || "/"));
+    throw new Error("請先輸入私密存取密碼解鎖");
+  }
+  const ct = (res.headers.get("content-type") || "").toLowerCase();
+  const data = ct.includes("application/json")
+    ? await res.json().catch(() => ({}))
+    : { error: await res.text().catch(() => "伺服器回應格式異常") };
+  if (!res.ok) throw new Error(data.error || `請求失敗 (HTTP ${res.status})`);
   return data;
+}
+
+function downloadExportFile(url, fallbackName) {
+  (async () => {
+    try {
+      const res = await fetch(url, { credentials: "same-origin", headers: { "X-Requested-With": "FapTool" } });
+      if (!res.ok) {
+        let msg = `匯出失敗 (HTTP ${res.status})`;
+        try {
+          const j = await res.json();
+          if (j && j.error) msg = j.error;
+        } catch (_) {}
+        showNotice(msg, "匯出失敗");
+        return;
+      }
+      const disp = res.headers.get("content-disposition") || "";
+      const m = disp.match(/filename="([^"]+)"/i);
+      const fname = (m && m[1]) || fallbackName;
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+      showToast(`已開始下載 ${fname}`, "ok");
+    } catch (e) {
+      showNotice(e.message || String(e), "匯出失敗");
+    }
+  })();
+  return false;
 }
 
 async function saveConfig() {
@@ -1802,7 +2426,11 @@ function showModal(title, html, actionsHtml) {
   actions.innerHTML = actionsHtml || '<button type="button" class="btn" onclick="closeModal()">關閉</button>';
   document.getElementById("modal-bg").classList.add("open");
 }
-function closeModal() { document.getElementById("modal-bg").classList.remove("open"); }
+function closeModal() {
+  stopPairCountdown();
+  if (typeof UPDATE_MODAL_OPEN !== "undefined") UPDATE_MODAL_OPEN = false;
+  document.getElementById("modal-bg").classList.remove("open");
+}
 function showNotice(msg, title = "提示") {
   showModal(title, `<p style="margin:0;white-space:pre-wrap">${escapeHtml(msg)}</p>`);
 }
@@ -1873,12 +2501,17 @@ async function openDirBrowserModal(startDir = "", query = "") {
       ? `<button type="button" class="btn btn-primary btn-sm" onclick='selectScannedDir(${JSON.stringify(data.current_dir)})'>選擇目前目錄 (${escapeHtml(data.current_engine)})</button>`
       : "";
 
+    const drivesHtml = (data.drives || []).length > 0
+      ? `<div class="fs-drive-bar"><span class="meta-line">磁碟機：</span>${data.drives.map(drv => `<button type="button" class="btn btn-sm" onclick='openDirBrowserModal(${JSON.stringify(drv)}, "")'>${escapeHtml(drv)}</button>`).join("")}</div>`
+      : "";
+
     const bodyHtml = `
       <div class="fs-toolbar">
         <input type="text" id="fs-search-input" value="${escapeHtml(query)}" placeholder="搜尋遊戲名稱或資料夾..." onkeydown="if(event.key==='Enter') openDirBrowserModal(FS_CURRENT_DIR, this.value)" />
         <button type="button" class="btn btn-sm" onclick="openDirBrowserModal(FS_CURRENT_DIR, document.getElementById('fs-search-input').value)">搜尋</button>
         ${parentBtn}
       </div>
+      ${drivesHtml}
       <div class="fs-path-bar">${escapeHtml(data.current_dir)}</div>
       <div class="fs-section-label">已偵測的 RPG Maker MV / MZ 遊戲（含內建範例）</div>
       <div class="fs-list">${detectedHtml}</div>
@@ -1977,8 +2610,11 @@ async function estimateCost() {
 
 async function previewR18() {
   try {
-    showModal("R18 試譯預覽", "<p>正在自動挑選本遊戲最長的 3 句 R18 / 劇情台詞進行試譯...</p>");
+    const activeStyle = getActiveStyleObj();
+    const styleTitle = activeStyle ? ` · 風格：${activeStyle.name}` : "";
+    showModal(`R18 試譯預覽${styleTitle}`, "<p>正在自動挑選本遊戲最長的 3 句 R18 / 劇情台詞進行試譯...</p>");
     const res = await api("/api/preview_r18", "POST", collectConfig());
+    const usedName = res.style_name || (activeStyle ? activeStyle.name : "預設風格");
     const html = (res.samples || []).map((s, i) => `
       <div class="sample-item">
         <div class="meta-line"><span>#${i + 1} · ${escapeHtml(s.category)} · ${s.source.length} 字</span></div>
@@ -1986,7 +2622,7 @@ async function previewR18() {
         <div class="sample-dst">${escapeHtml(s.translated)}</div>
       </div>
     `).join("") || "<p>找不到可供預覽的對話範例。</p>";
-    showModal("R18 長句試譯結果（未寫入快取）", html);
+    showModal(`R18 長句試譯結果 · 風格：${usedName}（未寫入快取）`, html);
   } catch (e) { closeModal(); showNotice(e.message, "預覽失敗"); }
 }
 
@@ -2056,11 +2692,14 @@ async function restoreGame() {
   } catch (e) { showNotice(e.message, "還原失敗"); }
 }
 
-/* ---- Mobile HTTPS Connect Modal (Headless PC + Scheme A & B + PIN Lock + PWA) ---- */
+/* ---- Remote HTTPS Connect & One-Tap Device Pairing Modal ---- */
 let MOBILE_CONNECT_DATA = null;
 let CONNECT_SCHEME = "B";
 let CONNECT_GAME_ID = "";
+let ACTIVE_PAIR_TICKET = null;
+let PAIR_COUNTDOWN_TIMER = null;
 let DEFERRED_PWA_PROMPT = null;
+let DEVICES_STATE = { devices: [], strict_device_lock: false, pin_enabled: false, instance_id_short: "" };
 
 window.addEventListener("beforeinstallprompt", (e) => {
   e.preventDefault();
@@ -2104,38 +2743,136 @@ async function copyTextToClipboard(text, label = "已複製到剪貼簿") {
   }
 }
 
+function stopPairCountdown() {
+  if (PAIR_COUNTDOWN_TIMER) {
+    clearInterval(PAIR_COUNTDOWN_TIMER);
+    PAIR_COUNTDOWN_TIMER = null;
+  }
+}
+
+function startPairCountdown() {
+  stopPairCountdown();
+  if (!ACTIVE_PAIR_TICKET || !ACTIVE_PAIR_TICKET.expires_at) return;
+  const tick = () => {
+    const el = document.getElementById("mc-pair-ttl");
+    if (!el || !ACTIVE_PAIR_TICKET) {
+      stopPairCountdown();
+      return;
+    }
+    const remSec = Math.max(0, Math.floor((ACTIVE_PAIR_TICKET.expires_at - Date.now()) / 1000));
+    if (remSec <= 0) {
+      el.textContent = "已過期（請重新產生）";
+      el.className = "status-dot-warn";
+      stopPairCountdown();
+      return;
+    }
+    const mm = String(Math.floor(remSec / 60)).padStart(2, "0");
+    const ss = String(remSec % 60).padStart(2, "0");
+    el.textContent = `剩餘 ${mm}:${ss}（限用一次）`;
+    el.className = "status-dot-ok";
+  };
+  tick();
+  PAIR_COUNTDOWN_TIMER = setInterval(tick, 1000);
+}
+
 function renderMobileConnectModal() {
   const d = MOBILE_CONNECT_DATA;
   if (!d) return;
 
   const useB = CONNECT_SCHEME === "B";
-  const activeUrl = useB
+  const baseDirectUrl = useB
     ? (d.scheme_b_url || d.preferred_url)
     : (d.local_https_active ? d.scheme_a_https_url : d.scheme_a_http_url);
-  const activeQr = useB
-    ? (d.qr_remote_svg || d.qr_svg)
-    : (d.qr_lan_svg || d.qr_svg);
+  const hasPair = Boolean(ACTIVE_PAIR_TICKET && ACTIVE_PAIR_TICKET.pair_url && ACTIVE_PAIR_TICKET.expires_at > Date.now());
+  const displayUrl = hasPair ? ACTIVE_PAIR_TICKET.pair_url : baseDirectUrl;
+  const displayQr = hasPair
+    ? ACTIVE_PAIR_TICKET.qr_svg
+    : (useB ? (d.qr_remote_svg || d.qr_svg) : (d.qr_lan_svg || d.qr_svg));
   const gameNote = d.target_game_title
-    ? `<div class="meta-line" style="margin-bottom:8px;color:#fda4af">直達遊戲：<strong>${escapeHtml(d.target_game_title)}</strong></div>`
+    ? `<div class="meta-line" style="margin-bottom:6px;color:#fda4af">直達遊戲：<strong>${escapeHtml(d.target_game_title)}</strong></div>`
     : "";
+
+  const pairBlockHtml = hasPair
+    ? `
+      <div class="pair-code-box">
+        <div>
+          <div style="font-size:11px;color:var(--text-secondary)">另一台電腦可輸入 6 位數單次配對碼</div>
+          <div class="pair-code-digits">${escapeHtml(ACTIVE_PAIR_TICKET.short_code)}</div>
+        </div>
+        <div class="row" style="gap:6px">
+          <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(ACTIVE_PAIR_TICKET.short_code)}, "已複製 6 位數配對碼")'>複製碼</button>
+          <button type="button" class="btn btn-sm" onclick="generatePairTicket(true)">換一組</button>
+        </div>
+      </div>
+      <div class="meta-line" style="margin-bottom:6px">
+        <span>一次性免打字配對模式</span>
+        <span class="meta-sep">·</span>
+        <span id="mc-pair-ttl" class="status-dot-ok">限用一次</span>
+      </div>
+    `
+    : `
+      <div class="meta-line" style="margin:6px 0 8px">
+        <span class="status-dot-ok">支援手機與其他電腦</span>
+        <span class="meta-sep">·</span>
+        <span class="status-dot-ok">主機端零畫面</span>
+        <span class="meta-sep">·</span>
+        <span class="status-dot-ok">跨裝置存檔隔離同步</span>
+      </div>
+    `;
+
+  const autoHttpsBadge = window.location.protocol === "https:"
+    ? `<div class="meta-line" style="margin-top:8px"><span class="status-dot-ok">已自動偵測目前 HTTPS 加密連線</span><span class="meta-sep">·</span><span>無需額外設定即可直接配對</span></div>`
+    : "";
+
+  const tunnel = d.tunnel || { running: false, starting: false, url: "", binary_found: false, install_hint: "" };
+  const tunnelCardHtml = tunnel.running
+    ? `
+      <div class="tunnel-card tunnel-active">
+        <div class="tunnel-head">
+          <span class="tunnel-title">一鍵外網 HTTPS 通道（Cloudflare）</span>
+          <span class="status-dot-ok">已連線加密</span>
+        </div>
+        <div class="connect-url-box" style="margin:0">${escapeHtml(tunnel.url)}</div>
+        <div class="row" style="gap:6px">
+          <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(tunnel.url + (d.target_play_path || "/lan/"))}, "已複製外網 HTTPS 網址")'>複製外網網址</button>
+          <button type="button" class="btn btn-danger btn-sm" id="btn-modal-tunnel-stop" onclick="stopQuickTunnel(true)">停止外網通道</button>
+        </div>
+      </div>
+    `
+    : `
+      <div class="tunnel-card">
+        <div class="tunnel-head">
+          <span class="tunnel-title">一鍵開啟外網 HTTPS 通道（免打指令）</span>
+          <span class="${tunnel.binary_found ? "status-dot-ok" : "status-dot-warn"}">${tunnel.binary_found ? "已就緒（Cloudflare）" : "未偵測到 cloudflared"}</span>
+        </div>
+        <div class="meta-line">
+          ${tunnel.binary_found
+            ? "點擊下方按鈕即自動建立加密外網網址，並強制啟用裝置白名單保護與產生單次配對 QR。"
+            : "Windows 正式打包版已內建 cloudflared.exe；若於本機開發環境執行，請先安裝 cloudflared："}
+        </div>
+        <div class="row" style="gap:6px">
+          <button type="button" class="btn btn-ok btn-sm" id="btn-modal-tunnel-start" onclick="startQuickTunnel(true)">${tunnel.starting ? "正在建立加密通道..." : "一鍵開啟外網 HTTPS 通道"}</button>
+          ${!tunnel.binary_found && tunnel.install_hint
+            ? `<button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(tunnel.install_hint)}, "已複製 cloudflared 安裝指令")'>複製安裝指令</button>`
+            : ""}
+        </div>
+      </div>
+    `;
 
   const schemePanelHtml = useB
     ? `
+      ${autoHttpsBadge}
+      ${tunnelCardHtml}
       <div class="field" style="margin-top:10px">
-        <label class="field-label" for="mc-remote-url">方案 B：私密遠端 HTTPS 網址（Tailscale Serve / Cloudflare Tunnel）</label>
+        <label class="field-label" for="mc-remote-url">進階：固定自訂外網 HTTPS 網址（Tailscale Serve / 自有網域，選填）</label>
         <div class="row" style="flex-wrap:nowrap">
-          <input type="text" id="mc-remote-url" value="${escapeHtml(d.remote_https_url || "")}" placeholder="https://my-pc.tailnet.ts.net" />
+          <input type="text" id="mc-remote-url" value="${escapeHtml(d.remote_https_url || "")}" placeholder="https://my-pc.tailnet.ts.net（留空自動使用一鍵通道或目前網址）" />
           <button type="button" class="btn btn-primary btn-sm" onclick="saveRemoteHttpsSettings()">套用</button>
         </div>
       </div>
-      <div class="meta-line" style="margin-top:8px">於電腦終端執行以下任一指令即可取得正式 HTTPS 憑證（出門 4G/5G 也能連）：</div>
       <div class="connect-cmd">
         <code>${escapeHtml(d.commands.scheme_b_tailscale)}</code>
         <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(d.commands.scheme_b_tailscale)}, "已複製 Tailscale 指令")'>複製</button>
-      </div>
-      <div class="connect-cmd">
-        <code>${escapeHtml(d.commands.scheme_b_cloudflare)}</code>
-        <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(d.commands.scheme_b_cloudflare)}, "已複製 Cloudflare 指令")'>複製</button>
       </div>
     `
     : `
@@ -2161,29 +2898,26 @@ function renderMobileConnectModal() {
     `;
 
   const pinSectionHtml = d.pin_env_managed
-    ? `<div class="meta-line">目前由環境變數 <strong>FAPTOOL_ACCESS_PIN</strong> 啟用保護。</div>`
+    ? `<div class="meta-line">目前由環境變數 <strong>FAPTOOL_ACCESS_PIN</strong> 控管備用 PIN 碼。</div>`
     : `
-      <div class="row" style="margin-top:6px">
-        <input type="password" id="mc-pin-input" placeholder="${d.pin_enabled ? "輸入新密碼（至少 4 碼）更新" : "設定 4 碼以上存取密碼鎖（防他人誤連）"}" style="flex:1;min-width:160px" />
-        <button type="button" class="btn btn-primary btn-sm" onclick="saveAccessPin()">${d.pin_enabled ? "更新密碼" : "啟用密碼鎖"}</button>
-        ${d.pin_enabled ? '<button type="button" class="btn btn-danger btn-sm" onclick="clearAccessPin()">停用</button>' : ""}
+      <div class="row" style="margin-top:8px">
+        <input type="password" id="mc-pin-input" placeholder="${d.pin_enabled ? "輸入新備用 PIN 碼（至少 4 碼）更新" : "選填：設定 4 碼以上備用 PIN 碼（出門在外免 QR 登入）"}" style="flex:1;min-width:160px" />
+        <button type="button" class="btn btn-sm" onclick="saveAccessPin()">${d.pin_enabled ? "更新 PIN" : "設定 PIN"}</button>
+        ${d.pin_enabled ? '<button type="button" class="btn btn-danger btn-sm" onclick="clearAccessPin()">清除 PIN</button>' : ""}
       </div>
     `;
 
   const bodyHtml = `
     <div class="connect-hero">
-      <div class="qr-box">${activeQr}</div>
+      <div class="qr-box">${displayQr}</div>
       <div>
         ${gameNote}
-        <div class="meta-line">
-          <span class="status-dot-ok">電腦端零畫面背景模式</span>
-          <span class="meta-sep">·</span>
-          <span class="status-dot-ok">PC ⇄ 手機存檔自動同步</span>
-        </div>
-        <div class="connect-url-box">${escapeHtml(activeUrl)}</div>
+        ${pairBlockHtml}
+        <div class="connect-url-box">${escapeHtml(displayUrl)}</div>
         <div class="row" style="gap:6px">
-          <button type="button" class="btn btn-primary btn-sm" onclick='copyTextToClipboard(${JSON.stringify(activeUrl)}, "已複製手機連線網址")'>複製網址</button>
-          <button type="button" class="btn btn-sm" onclick="triggerPwaInstall()">加入主畫面 (PWA)</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick="generatePairTicket(true)">${hasPair ? "重新產生單次配對 QR" : "產生單次配對 QR (推薦)"}</button>
+          <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(displayUrl)}, ${JSON.stringify(hasPair ? "已複製一次性配對連結" : "已複製遠端書庫網址")})'>${hasPair ? "複製配對連結" : "複製網址"}</button>
+          <button type="button" class="btn btn-sm" onclick="triggerPwaInstall()">加入主畫面</button>
         </div>
       </div>
     </div>
@@ -2197,35 +2931,166 @@ function renderMobileConnectModal() {
 
     <div class="connect-section">
       <div class="connect-section-title">
-        <span>私密書庫 PIN 密碼鎖</span>
-        <span class="meta-line"><span class="${d.pin_enabled ? "status-dot-ok" : "status-dot-warn"}">${d.pin_enabled ? "已鎖定保護" : "未設定密碼"}</span></span>
+        <span>私密裝置白名單與存取安全</span>
+        <span class="meta-line">
+          <span class="${d.gate_active ? "status-dot-ok" : "status-dot-warn"}">${d.gate_active ? "已鎖定（僅限已驗證裝置）" : "尚未鎖定"}</span>
+          <span class="meta-sep">·</span>
+          <span>已驗證 ${Number(d.trusted_device_count || 0)} 台</span>
+        </span>
+      </div>
+      <div class="row" style="gap:6px;margin-top:6px">
+        <button type="button" class="btn btn-sm ${d.strict_device_lock ? "btn-danger" : "btn-primary"}" onclick="toggleStrictDeviceLock(true)">${d.strict_device_lock ? "關閉白名單鎖定" : "一鍵啟用白名單鎖定（防他人連線）"}</button>
+        <button type="button" class="btn btn-sm" onclick="jumpToLibraryDevices()">在書庫管理已驗證裝置</button>
       </div>
       ${pinSectionHtml}
     </div>
   `;
 
+  const lockSessionBtn = d.gate_active
+    ? '<button type="button" class="btn btn-warn btn-sm" onclick="logoutSession()">登出並鎖定此裝置</button>'
+    : "";
+
   showModal(
-    "手機 HTTPS 連線與背景伺服",
+    "遠端 HTTPS 連線與一鍵裝置配對",
     bodyHtml,
-    `<a class="btn btn-sm" href="${escapeHtml(d.target_play_path || "/lan/")}">在此裝置預覽書庫</a><button type="button" class="btn" onclick="closeModal()">關閉</button>`
+    `${lockSessionBtn}<a class="btn btn-sm" href="${escapeHtml(d.target_play_path || "/lan/")}">開啟遠端書庫</a><button type="button" class="btn" onclick="closeModal()">關閉</button>`
   );
+  if (hasPair) startPairCountdown();
 }
 
-function switchConnectScheme(scheme) {
-  CONNECT_SCHEME = scheme === "A" ? "A" : "B";
-  renderMobileConnectModal();
+function jumpToLibraryDevices() {
+  closeModal();
+  const libNav = document.querySelector('.nav-link[data-tab="library"]');
+  switchTab("library", libNav);
+  refreshLibrary();
+  refreshLanStatus();
+  refreshDevices();
 }
 
-async function openMobileConnectModal(gameId = "") {
+async function generatePairTicket(enableLock = true) {
   try {
+    const res = await api("/api/devices/pair_token", "POST", {
+      scheme: CONNECT_SCHEME,
+      game_id: CONNECT_GAME_ID || "",
+      enable_lock: enableLock,
+    });
+    ACTIVE_PAIR_TICKET = {
+      pair_url: res.pair_url,
+      short_code: res.short_code,
+      expires_at: res.expires_at,
+      qr_svg: res.qr_svg,
+    };
+    if (MOBILE_CONNECT_DATA) {
+      MOBILE_CONNECT_DATA.strict_device_lock = !!res.strict_device_lock;
+      MOBILE_CONNECT_DATA.gate_active = !!(res.strict_device_lock || MOBILE_CONNECT_DATA.pin_enabled);
+      MOBILE_CONNECT_DATA.trusted_device_count = (res.devices || []).length;
+    }
+    if (res.devices) {
+      DEVICES_STATE.devices = res.devices;
+      DEVICES_STATE.strict_device_lock = !!res.strict_device_lock;
+      renderDevicesPanel();
+    }
+    renderMobileConnectModal();
+    showToast("已產生 5 分鐘單次配對 QR 與 6 位數配對碼（主機已自動保護）", "ok");
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function switchConnectScheme(scheme) {
+  CONNECT_SCHEME = scheme === "A" ? "A" : "B";
+  if (ACTIVE_PAIR_TICKET) {
+    await generatePairTicket(Boolean(MOBILE_CONNECT_DATA && MOBILE_CONNECT_DATA.strict_device_lock));
+  } else {
+    renderMobileConnectModal();
+  }
+}
+
+async function openMobileConnectModal(gameId = "", autoGeneratePair = false) {
+  try {
+    stopPairCountdown();
+    ACTIVE_PAIR_TICKET = null;
     CONNECT_GAME_ID = gameId || "";
     const qs = CONNECT_GAME_ID ? `?game_id=${encodeURIComponent(CONNECT_GAME_ID)}` : "";
     const data = await api(`/api/mobile/connect${qs}`);
     MOBILE_CONNECT_DATA = data;
-    CONNECT_SCHEME = data.scheme_b_url ? "B" : "A";
+    CONNECT_SCHEME = data.scheme_b_url || (data.tunnel && data.tunnel.binary_found) ? "B" : "B";
     renderMobileConnectModal();
+    if (autoGeneratePair || data.gate_active) {
+      await generatePairTicket(Boolean(autoGeneratePair || data.strict_device_lock));
+    }
   } catch (e) {
-    showNotice(e.message, "讀取手機連線設定失敗");
+    showNotice(e.message, "讀取遠端連線設定失敗");
+  }
+}
+
+let LAST_LAN_STATUS = null;
+
+async function startQuickTunnel(fromModal = false) {
+  const modalBtn = document.getElementById("btn-modal-tunnel-start");
+  const libBtn = document.getElementById("btn-lib-tunnel");
+  if (modalBtn) { modalBtn.disabled = true; modalBtn.textContent = "正在建立加密通道..."; }
+  if (libBtn) { libBtn.disabled = true; libBtn.textContent = "通道建立中..."; }
+  try {
+    const res = await api("/api/tunnel/start", "POST", {
+      enable_lock: true,
+      game_id: CONNECT_GAME_ID || "",
+    });
+    if (res.connect) MOBILE_CONNECT_DATA = res.connect;
+    CONNECT_SCHEME = "B";
+    await refreshLanStatus();
+    await refreshDevices();
+    if (fromModal) {
+      renderMobileConnectModal();
+      await generatePairTicket(true);
+    } else {
+      showToast("外網 HTTPS 通道已開啟（裝置白名單已自動保護）", "ok");
+      await openMobileConnectModal("", true);
+    }
+  } catch (e) {
+    showToast(e.message, "err");
+    await refreshLanStatus();
+    if (fromModal && MOBILE_CONNECT_DATA) {
+      try {
+        MOBILE_CONNECT_DATA.tunnel = await api("/api/tunnel/status");
+      } catch (_) {}
+      renderMobileConnectModal();
+    }
+  } finally {
+    if (modalBtn) modalBtn.disabled = false;
+    if (libBtn) libBtn.disabled = false;
+  }
+}
+
+async function stopQuickTunnel(fromModal = false) {
+  const modalBtn = document.getElementById("btn-modal-tunnel-stop");
+  const libBtn = document.getElementById("btn-lib-tunnel");
+  if (modalBtn) modalBtn.disabled = true;
+  if (libBtn) libBtn.disabled = true;
+  try {
+    const res = await api("/api/tunnel/stop", "POST", { game_id: CONNECT_GAME_ID || "" });
+    if (res.connect) MOBILE_CONNECT_DATA = res.connect;
+    ACTIVE_PAIR_TICKET = null;
+    stopPairCountdown();
+    await refreshLanStatus();
+    if (fromModal) {
+      renderMobileConnectModal();
+    }
+    showToast("外網 HTTPS 通道已關閉");
+  } catch (e) {
+    showToast(e.message, "err");
+  } finally {
+    if (modalBtn) modalBtn.disabled = false;
+    if (libBtn) libBtn.disabled = false;
+  }
+}
+
+async function toggleQuickTunnelFromLibrary() {
+  const isRunning = Boolean(LAST_LAN_STATUS && LAST_LAN_STATUS.tunnel && LAST_LAN_STATUS.tunnel.running);
+  if (isRunning) {
+    await stopQuickTunnel(false);
+  } else {
+    await startQuickTunnel(false);
   }
 }
 
@@ -2239,7 +3104,11 @@ async function saveRemoteHttpsSettings() {
       game_id: CONNECT_GAME_ID || "",
     };
     MOBILE_CONNECT_DATA = await api("/api/mobile/settings", "POST", payload);
-    renderMobileConnectModal();
+    if (ACTIVE_PAIR_TICKET) {
+      await generatePairTicket(Boolean(MOBILE_CONNECT_DATA.strict_device_lock));
+    } else {
+      renderMobileConnectModal();
+    }
     refreshLanStatus();
     showToast("HTTPS 連線設定已更新", "ok");
   } catch (e) {
@@ -2253,8 +3122,9 @@ async function saveAccessPin() {
   if (pin.length < 4) return showToast("密碼至少需 4 碼", "err");
   try {
     await api("/api/auth/pin", "POST", { action: "set", pin });
-    showToast("私密書庫 PIN 密碼鎖已啟用", "ok");
-    await openMobileConnectModal(CONNECT_GAME_ID);
+    showToast("私密 PIN 密碼與裝置白名單已啟用", "ok");
+    await refreshDevices();
+    await openMobileConnectModal(CONNECT_GAME_ID, true);
   } catch (e) {
     showToast(e.message, "err");
   }
@@ -2263,17 +3133,211 @@ async function saveAccessPin() {
 async function clearAccessPin() {
   try {
     await api("/api/auth/pin", "POST", { action: "clear" });
-    showToast("已停用密碼鎖");
+    showToast("已清除備用 PIN 碼");
+    await refreshDevices();
     await openMobileConnectModal(CONNECT_GAME_ID);
   } catch (e) {
     showToast(e.message, "err");
   }
 }
 
+async function logoutSession() {
+  try {
+    if (typeof caches !== "undefined" && caches.delete) {
+      await caches.delete("faptool-game-media-v1").catch(() => {});
+    }
+    if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: "CLEAR_PRIVATE_CACHES" });
+    }
+    await api("/api/auth/logout", "POST", {});
+  } catch (_) {}
+  window.location.replace("/unlock?next=%2F");
+}
+
+/* ---- Verified Trusted Devices Management (Library Tab) ---- */
+function formatRelativeTime(iso) {
+  if (!iso) return "未知";
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return iso;
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "剛剛";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分鐘前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小時前`;
+  return new Date(ts).toLocaleDateString("zh-TW", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
+function authMethodLabel(m) {
+  if (m === "pair_qr") return "QR 配對";
+  if (m === "pair_code") return "6 位數配對碼";
+  if (m === "pin") return "PIN 驗證";
+  return "主機信任";
+}
+
+function deviceKindLabel(t) {
+  if (t === "mobile") return "手機";
+  if (t === "tablet") return "平板";
+  return "電腦";
+}
+
+function renderDevicesPanel() {
+  const listEl = document.getElementById("devices-list");
+  const statusEl = document.getElementById("devices-status-line");
+  const lockBtn = document.getElementById("btn-toggle-device-lock");
+  const revokeOthersBtn = document.getElementById("btn-revoke-others");
+  if (!listEl || !statusEl) return;
+
+  const devs = DEVICES_STATE.devices || [];
+  const locked = Boolean(DEVICES_STATE.strict_device_lock || DEVICES_STATE.pin_enabled);
+
+  statusEl.innerHTML =
+    `保護狀態：<span class="${locked ? "status-dot-ok" : "status-dot-warn"}">${locked ? "已鎖定（僅清單內裝置可連線與同步存檔）" : "未啟用門禁（建議啟用白名單防他人連線）"}</span>` +
+    `<span class="meta-sep">·</span><span>目前共 <strong>${devs.length}</strong> 台已驗證機器</span>` +
+    (DEVICES_STATE.instance_id_short ? `<span class="meta-sep">·</span><span>獨立主機 ID：${escapeHtml(DEVICES_STATE.instance_id_short)}</span>` : "");
+
+  if (lockBtn) {
+    lockBtn.textContent = DEVICES_STATE.strict_device_lock ? "關閉白名單鎖定" : "啟用白名單鎖定";
+    lockBtn.className = DEVICES_STATE.strict_device_lock ? "btn btn-sm" : "btn btn-sm";
+  }
+  const othersCount = devs.filter(d => !d.is_current).length;
+  if (revokeOthersBtn) {
+    revokeOthersBtn.style.display = othersCount > 0 ? "inline-flex" : "none";
+  }
+
+  if (devs.length === 0) {
+    listEl.innerHTML = `<div class="meta-line" style="padding:14px 4px">尚未登錄任何已驗證機器。點擊右上角「＋ 配對新裝置」產生一次性 QR Code 或 6 位數配對碼，手機與其他電腦驗證一次後就會固定列在此處，之後無需重複驗證。</div>`;
+    return;
+  }
+
+  listEl.innerHTML = devs.map((d) => {
+    const curBadge = d.is_current ? '<span class="device-current-badge">目前裝置</span>' : "";
+    const metaText = `${d.os} · ${d.browser} · IP ${d.ip} · ${authMethodLabel(d.auth_method)} · 最近活動：${formatRelativeTime(d.last_seen_at)}`;
+    return `
+      <div class="device-item">
+        <div class="device-main">
+          <div class="device-kind">${escapeHtml(deviceKindLabel(d.device_type))}</div>
+          <div class="device-info">
+            <div class="device-name-row">
+              <span>${escapeHtml(d.name)}</span>
+              ${curBadge}
+            </div>
+            <div class="device-sub">${escapeHtml(metaText)}</div>
+          </div>
+        </div>
+        <div class="device-actions">
+          <button type="button" class="btn btn-sm" onclick='openRenameDeviceModal(${JSON.stringify(d.id)}, ${JSON.stringify(d.name)})' data-tip="自訂這台機器的顯示名稱">改名</button>
+          <button type="button" class="btn btn-danger btn-sm" onclick='revokeTrustedDevice(${JSON.stringify(d.id)}, ${JSON.stringify(d.name)}, ${d.is_current ? "true" : "false"})' data-tip="立即撤銷此機器的存取權限，該機器下次連線與存檔將被攔截">移除</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function refreshDevices() {
+  try {
+    DEVICES_STATE = await api("/api/devices");
+    renderDevicesPanel();
+  } catch (_) {}
+}
+
+async function toggleStrictDeviceLock(refreshConnectModal = false) {
+  const nextVal = !Boolean(DEVICES_STATE.strict_device_lock);
+  try {
+    const res = await api("/api/devices/lock", "POST", { enabled: nextVal });
+    DEVICES_STATE.strict_device_lock = !!res.strict_device_lock;
+    if (res.devices) DEVICES_STATE.devices = res.devices;
+    renderDevicesPanel();
+    showToast(
+      nextVal
+        ? "已啟用裝置白名單鎖定（目前裝置已自動信任，陌生連線將被攔截）"
+        : "已關閉裝置白名單鎖定",
+      nextVal ? "ok" : "info"
+    );
+    if (refreshConnectModal) {
+      await openMobileConnectModal(CONNECT_GAME_ID, nextVal);
+    }
+  } catch (e) {
+    showNotice(e.message, "更新安全鎖定失敗");
+  }
+}
+
+function openRenameDeviceModal(deviceId, currentName) {
+  showModal(
+    "重新命名已驗證裝置",
+    `
+      <div class="field">
+        <label class="field-label" for="rename-dev-input">裝置名稱（例如：我的 iPhone、客廳筆電）</label>
+        <input type="text" id="rename-dev-input" maxlength="48" value="${escapeHtml(currentName)}" onkeydown="if(event.key==='Enter') submitRenameDevice(${JSON.stringify(deviceId)})" />
+      </div>
+    `,
+    `<button type="button" class="btn" onclick="closeModal()">取消</button><button type="button" class="btn btn-primary" onclick='submitRenameDevice(${JSON.stringify(deviceId)})'>儲存名稱</button>`
+  );
+  setTimeout(() => {
+    const el = document.getElementById("rename-dev-input");
+    if (el) { el.focus(); el.select(); }
+  }, 30);
+}
+
+async function submitRenameDevice(deviceId) {
+  const inp = document.getElementById("rename-dev-input");
+  const name = inp ? inp.value.trim() : "";
+  if (!name) return showToast("請輸入裝置名稱", "err");
+  try {
+    const res = await api("/api/devices/rename", "POST", { id: deviceId, name });
+    if (res.devices) DEVICES_STATE.devices = res.devices;
+    renderDevicesPanel();
+    closeModal();
+    showToast("裝置名稱已更新", "ok");
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+function revokeTrustedDevice(deviceId, deviceName, isCurrent) {
+  const msg = isCurrent
+    ? `確定移除「${deviceName}」（目前正在使用的這台裝置）？若已啟用安全鎖定，移除後本機需重新驗證。`
+    : `確定移除「${deviceName}」？移除後該裝置將立即失去存取書庫與同步存檔的權限。`;
+  showConfirm("確認移除已驗證裝置", msg, async () => {
+    try {
+      const res = await api("/api/devices/revoke", "POST", { id: deviceId });
+      if (res.devices) DEVICES_STATE.devices = res.devices;
+      renderDevicesPanel();
+      showToast(`已移除裝置：${deviceName}`, "ok");
+      if (res.revoked_self && (DEVICES_STATE.strict_device_lock || DEVICES_STATE.pin_enabled)) {
+        window.location.replace("/unlock?next=%2F");
+      }
+    } catch (e) {
+      showNotice(e.message, "移除失敗");
+    }
+  });
+}
+
+function revokeOtherDevices() {
+  showConfirm(
+    "確認移除其他所有裝置",
+    "確定立即踢除除「目前這台裝置」以外的所有已驗證機器？被踢除的手機與電腦將需重新配對才能連線。",
+    async () => {
+      try {
+        const res = await api("/api/devices/revoke_others", "POST", {});
+        if (res.devices) DEVICES_STATE.devices = res.devices;
+        renderDevicesPanel();
+        showToast(`已移除其他 ${res.removed_count || 0} 台裝置`, "ok");
+      } catch (e) {
+        showNotice(e.message, "操作失敗");
+      }
+    }
+  );
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && document.getElementById("modal-bg").classList.contains("open")) {
+    closeModal();
+  }
+});
+
 /* ---- Editor ---- */
 function setEditorFilter(filter, btn) {
   EDITOR_FILTER = filter;
-  document.querySelectorAll(".seg-btn").forEach(b => b.classList.remove("active"));
+  document.querySelectorAll("#tab-editor .seg-btn").forEach(b => b.classList.remove("active"));
   if (btn) btn.classList.add("active");
   loadEditor();
 }
@@ -2379,34 +3443,440 @@ async function aiPolishRow() {
       game_dir: getCurrentGameDir(),
       src,
       dst: dst || src,
+      active_style_id: STYLE_STATE.activeId,
     });
     document.getElementById("edit-dst").value = res.polished;
-    showToast("AI 潤色完成並已儲存", "ok");
+    showToast(`AI 潤色完成（風格：${res.style_name || "目前風格"}）`, "ok");
     await loadEditor();
   } catch (e) { showNotice(e.message, "潤色失敗"); }
   finally { btn.disabled = false; }
 }
 
-/* ---- Glossary & Prompt ---- */
+/* ---- Translation Style Studio & Glossary ---- */
+function openStyleStudioTab() {
+  const promptsNav = document.querySelector('.nav-link[data-tab="prompts"]');
+  switchTab("prompts", promptsNav);
+  switchPromptsSubview("styles");
+}
+
+function switchPromptsSubview(view) {
+  const isStyles = view !== "glossary";
+  document.getElementById("prompts-view-styles")?.classList.toggle("active", isStyles);
+  document.getElementById("prompts-view-glossary")?.classList.toggle("active", !isStyles);
+  document.getElementById("btn-subview-styles")?.classList.toggle("active", isStyles);
+  document.getElementById("btn-subview-glossary")?.classList.toggle("active", !isStyles);
+  if (!isStyles) updateGlossaryCount();
+}
+
+function updateGlossaryCount() {
+  const ta = document.getElementById("glossary_raw");
+  const info = document.getElementById("glossary-entry-count");
+  if (!ta || !info) return;
+  const lines = ta.value.split(/\r?\n/).filter((l) => {
+    const t = l.trim();
+    return t && !t.startsWith("#") && t.includes("=");
+  });
+  info.textContent = `目前共 ${lines.length} 筆有效詞條 · 每行一筆「原文=譯文」（# 開頭為註解）· 按遊戲獨立儲存`;
+}
+
+function syncStylesState(styles, activeId, preferredEditId) {
+  STYLE_STATE.styles = Array.isArray(styles) ? styles : [];
+  const validActive = STYLE_STATE.styles.find((s) => s.id === activeId) || STYLE_STATE.styles[0];
+  STYLE_STATE.activeId = validActive ? validActive.id : "default";
+  if (preferredEditId && STYLE_STATE.styles.some((s) => s.id === preferredEditId)) {
+    STYLE_STATE.editingId = preferredEditId;
+    STYLE_STATE.creating = false;
+  } else if (!STYLE_STATE.creating) {
+    const keepEdit = STYLE_STATE.styles.find((s) => s.id === STYLE_STATE.editingId);
+    STYLE_STATE.editingId = keepEdit ? keepEdit.id : STYLE_STATE.activeId;
+  }
+  renderWorkspaceStyleSelector();
+  renderStyleStudio();
+}
+
+function renderWorkspaceStyleSelector() {
+  const sel = document.getElementById("active_style_select");
+  const note = document.getElementById("workspace-style-note");
+  const activeLabel = document.getElementById("style-active-label");
+  const countLabel = document.getElementById("style-total-count");
+  const activeStyle = getActiveStyleObj();
+
+  if (sel) {
+    sel.innerHTML = "";
+    for (const st of STYLE_STATE.styles) {
+      const opt = document.createElement("option");
+      opt.value = st.id;
+      const tag = st.builtin ? "內建" : "自訂";
+      opt.textContent = st.subtitle ? `${st.name}（${tag}）— ${st.subtitle}` : `${st.name}（${tag}）`;
+      sel.appendChild(opt);
+    }
+    if (activeStyle) sel.value = activeStyle.id;
+  }
+  if (note) {
+    note.textContent = activeStyle
+      ? (activeStyle.description || activeStyle.subtitle || "已套用此翻譯風格")
+      : "";
+  }
+  if (activeLabel && activeStyle) {
+    activeLabel.textContent = activeStyle.name;
+  }
+  if (countLabel) {
+    countLabel.textContent = `共 ${STYLE_STATE.styles.length} 組風格`;
+  }
+}
+
+async function onWorkspaceStyleChange(styleId) {
+  if (!styleId || styleId === STYLE_STATE.activeId) return;
+  await selectTranslationStyle(styleId);
+}
+
+async function selectTranslationStyle(styleId) {
+  try {
+    const res = await api("/api/styles/select", "POST", { id: styleId });
+    syncStylesState(res.styles, res.active_style_id, STYLE_STATE.creating ? undefined : STYLE_STATE.editingId);
+    const active = getActiveStyleObj();
+    showToast(`已切換翻譯風格：${active ? active.name : styleId}`, "ok");
+  } catch (e) {
+    renderWorkspaceStyleSelector();
+    showNotice(e.message, "切換風格失敗");
+  }
+}
+
+function renderStyleRail() {
+  const list = document.getElementById("style-rail-list");
+  if (!list) return;
+  list.innerHTML = "";
+  for (const st of STYLE_STATE.styles) {
+    const isActive = st.id === STYLE_STATE.activeId;
+    const isEditing = !STYLE_STATE.creating && st.id === STYLE_STATE.editingId;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "style-item" + (isEditing ? " editing" : "");
+    btn.setAttribute("data-style-id", st.id);
+    btn.setAttribute("aria-pressed", isEditing ? "true" : "false");
+    const metaText = isActive ? "使用中" : (st.builtin ? "內建" : "自訂");
+    btn.innerHTML = `
+      <div class="style-item-top">
+        <span class="style-item-name">${escapeHtml(st.name)}</span>
+        <span class="style-item-meta ${isActive ? "is-active" : ""}">${metaText}</span>
+      </div>
+      <div class="style-item-sub">${escapeHtml(st.subtitle || st.description || "自訂翻譯風格")}</div>
+    `;
+    btn.onclick = () => selectStyleForEdit(st.id);
+    list.appendChild(btn);
+  }
+}
+
+function updateStyleCharCount() {
+  const el = document.getElementById("style-char-count");
+  if (!el) return;
+  const activeTa =
+    STYLE_STATE.promptTab === "pass2"
+      ? document.getElementById("style-ed-polish")
+      : document.getElementById("style-ed-system");
+  const len = activeTa ? activeTa.value.length : 0;
+  el.textContent = `${len.toLocaleString()} 字元`;
+}
+
+function setStylePromptTab(tab) {
+  STYLE_STATE.promptTab = tab === "pass2" ? "pass2" : "pass1";
+  const isPass1 = STYLE_STATE.promptTab === "pass1";
+  document.getElementById("btn-prompt-pass1")?.classList.toggle("active", isPass1);
+  document.getElementById("btn-prompt-pass2")?.classList.toggle("active", !isPass1);
+  const p1 = document.getElementById("style-pass1-wrap");
+  const p2 = document.getElementById("style-pass2-wrap");
+  if (p1) p1.style.display = isPass1 ? "flex" : "none";
+  if (p2) p2.style.display = isPass1 ? "none" : "flex";
+  updateStyleCharCount();
+}
+
+function insertStyleVariable(token) {
+  const ta =
+    STYLE_STATE.promptTab === "pass2"
+      ? document.getElementById("style-ed-polish")
+      : document.getElementById("style-ed-system");
+  if (!ta) return;
+  const start = ta.selectionStart ?? ta.value.length;
+  const end = ta.selectionEnd ?? ta.value.length;
+  ta.value = ta.value.slice(0, start) + token + ta.value.slice(end);
+  ta.focus();
+  ta.selectionStart = ta.selectionEnd = start + token.length;
+  onStyleEditorInput();
+}
+
+function onStyleEditorInput() {
+  STYLE_STATE.dirty = true;
+  updateStyleCharCount();
+  renderStyleEditorHeader();
+}
+
+function renderStyleEditorHeader() {
+  const heading = document.getElementById("style-editor-heading");
+  const statusEl = document.getElementById("style-editor-status");
+  const actionsEl = document.getElementById("style-editor-actions");
+  const tmplStrip = document.getElementById("style-template-strip");
+  if (!heading || !statusEl || !actionsEl) return;
+
+  if (STYLE_STATE.creating) {
+    heading.textContent = "新增自訂翻譯風格";
+    statusEl.innerHTML = '<span>建立後可隨時切換與編輯，亦會自動對齊二次潤色與單句 AI 潤色</span>';
+    if (tmplStrip) tmplStrip.style.display = "flex";
+    actionsEl.innerHTML = `
+      <button type="button" class="btn btn-sm" onclick="cancelCreateStyle()">取消</button>
+      <button type="button" class="btn btn-sm" id="btn-style-create-only" onclick="saveStyleEditor(false)">僅建立風格</button>
+      <button type="button" class="btn btn-primary btn-sm" id="btn-style-create-apply" onclick="saveStyleEditor(true)">建立並套用</button>
+    `;
+    return;
+  }
+
+  if (tmplStrip) tmplStrip.style.display = "none";
+  const st = STYLE_STATE.styles.find((s) => s.id === STYLE_STATE.editingId) || getActiveStyleObj();
+  if (!st) return;
+  const isActive = st.id === STYLE_STATE.activeId;
+  heading.textContent = st.name;
+
+  const statusParts = [];
+  statusParts.push(isActive ? '<span style="color:#34d399;font-weight:600">目前翻譯流程使用中</span>' : '<span>檢視／編輯中（尚未設為目前使用）</span>');
+  statusParts.push(st.builtin ? "內建風格（可自由微調或隨時還原）" : "自訂擴充風格");
+  if (STYLE_STATE.dirty) {
+    statusParts.push('<span class="style-dirty-flag">有尚未儲存的修改</span>');
+  }
+  statusEl.innerHTML = statusParts.join('<span class="meta-sep">·</span>');
+
+  const activateBtn = isActive
+    ? ""
+    : `<button type="button" class="btn btn-ok btn-sm" id="btn-style-activate" onclick="activateSelectedStyle()">設為目前使用風格</button>`;
+  const resetOrDelBtn = st.builtin
+    ? `<button type="button" class="btn btn-sm" id="btn-style-reset" onclick="resetSelectedBuiltinStyle()" data-tip="將此內建風格恢復為系統出廠原始提示詞">還原內建</button>`
+    : `<button type="button" class="btn btn-danger btn-sm" id="btn-style-delete" onclick="deleteSelectedStyle()">刪除風格</button>`;
+
+  actionsEl.innerHTML = `
+    ${activateBtn}
+    <button type="button" class="btn btn-sm" id="btn-style-duplicate" onclick="duplicateSelectedStyle()">複製為新風格</button>
+    ${resetOrDelBtn}
+    <button type="button" class="btn btn-primary btn-sm" id="btn-style-save" onclick="saveStyleEditor(false)">儲存修改</button>
+  `;
+}
+
+function populateStyleEditorForm(styleObj) {
+  const nameEl = document.getElementById("style-ed-name");
+  const subEl = document.getElementById("style-ed-subtitle");
+  const descEl = document.getElementById("style-ed-desc");
+  const sysEl = document.getElementById("style-ed-system");
+  const polEl = document.getElementById("style-ed-polish");
+  if (!nameEl || !sysEl) return;
+  nameEl.value = styleObj ? (styleObj.name || "") : "";
+  if (subEl) subEl.value = styleObj ? (styleObj.subtitle || "") : "";
+  if (descEl) descEl.value = styleObj ? (styleObj.description || "") : "";
+  sysEl.value = styleObj ? (styleObj.system_prompt || "") : "";
+  if (polEl) polEl.value = styleObj ? (styleObj.polish_prompt || "") : "";
+  STYLE_STATE.dirty = false;
+  updateStyleCharCount();
+}
+
+function renderStyleStudio() {
+  renderStyleRail();
+  if (!STYLE_STATE.creating) {
+    const st = STYLE_STATE.styles.find((s) => s.id === STYLE_STATE.editingId) || getActiveStyleObj();
+    if (st) {
+      STYLE_STATE.editingId = st.id;
+      populateStyleEditorForm(st);
+    }
+  }
+  setStylePromptTab(STYLE_STATE.promptTab);
+  renderStyleEditorHeader();
+}
+
+function selectStyleForEdit(styleId) {
+  if (!STYLE_STATE.creating && STYLE_STATE.editingId === styleId) return;
+  const doSwitch = () => {
+    STYLE_STATE.creating = false;
+    STYLE_STATE.editingId = styleId;
+    STYLE_STATE.dirty = false;
+    renderStyleStudio();
+  };
+  if (STYLE_STATE.dirty) {
+    showConfirm("捨棄未儲存的修改？", "目前編輯中的提示詞尚未儲存，切換風格將會捨棄這些變更，確定要切換嗎？", doSwitch);
+  } else {
+    doSwitch();
+  }
+}
+
+function startCreateStyle(seedStyle) {
+  STYLE_STATE.creating = true;
+  STYLE_STATE.dirty = false;
+  STYLE_STATE.promptTab = "pass1";
+  renderStyleRail();
+  if (seedStyle) {
+    populateStyleEditorForm({
+      name: `${seedStyle.name}（副本）`.slice(0, 40),
+      subtitle: seedStyle.subtitle || "",
+      description: seedStyle.description || "",
+      system_prompt: seedStyle.system_prompt || "",
+      polish_prompt: seedStyle.polish_prompt || "",
+    });
+  } else {
+    prefillNewStyleFrom("blank", true);
+  }
+  setStylePromptTab("pass1");
+  renderStyleEditorHeader();
+  document.getElementById("style-ed-name")?.focus();
+}
+
+function prefillNewStyleFrom(kind, silent) {
+  const sysEl = document.getElementById("style-ed-system");
+  const polEl = document.getElementById("style-ed-polish");
+  const subEl = document.getElementById("style-ed-subtitle");
+  const descEl = document.getElementById("style-ed-desc");
+  if (!sysEl) return;
+
+  if (kind === "blank") {
+    if (subEl && !subEl.value.trim()) subEl.value = "自訂翻譯語氣 × R18 完整保留";
+    if (descEl && !descEl.value.trim()) descEl.value = "依個人喜好客製化對話語氣與詞彙尺度。";
+    sysEl.value = `你是一位專業的日本成人遊戲（R18 ACG）本地化翻譯師。
+請將以下日文遊戲對話與旁白忠實翻譯為自然流暢的「{target_lang}」。
+
+【風格要求】
+1. 依角色性別與當下情緒自然區分語氣：日常對話自然流暢，親密與成人場景完整忠實翻譯，不刪減、不迴避。
+2. 請在此補充您偏好的語氣特色（例如：古風文雅、甜寵口語、冷峻寫實或特定稱謂習慣）。
+3. 嚴格保留所有 __TAG_0__、__TAG_1__ 占位符、換行 \\n 以及 ♥、～、…… 等符號。
+4. 對話引號使用中文「」，不可在譯文內使用半形雙引號 "。
+5. 直接輸出嚴格合法的純 JSON 物件：{"items": [{"id": 0, "text": "譯文"}, ...]}。
+{glossary_block}`;
+    if (polEl) polEl.value = "";
+  } else {
+    const src = STYLE_STATE.styles.find((s) => s.id === kind) || STYLE_STATE.styles[0];
+    if (src) {
+      sysEl.value = src.system_prompt || "";
+      if (polEl) polEl.value = src.polish_prompt || "";
+      if (subEl && !subEl.value.trim()) subEl.value = src.subtitle || "";
+      if (descEl && !descEl.value.trim()) descEl.value = src.description || "";
+    }
+  }
+  STYLE_STATE.dirty = !silent;
+  updateStyleCharCount();
+  if (!silent) {
+    renderStyleEditorHeader();
+    showToast("已帶入範本，您可自由修改內容", "ok");
+  }
+}
+
+function cancelCreateStyle() {
+  STYLE_STATE.creating = false;
+  STYLE_STATE.dirty = false;
+  renderStyleStudio();
+}
+
+function duplicateSelectedStyle() {
+  const st = STYLE_STATE.styles.find((s) => s.id === STYLE_STATE.editingId) || getActiveStyleObj();
+  if (!st) return;
+  startCreateStyle(st);
+  showToast(`已複製「${st.name}」為新風格草稿，請修改名稱後儲存`);
+}
+
+async function activateSelectedStyle() {
+  const st = STYLE_STATE.styles.find((s) => s.id === STYLE_STATE.editingId);
+  if (!st) return;
+  if (STYLE_STATE.dirty) {
+    await saveStyleEditor(true);
+    return;
+  }
+  await selectTranslationStyle(st.id);
+}
+
+async function saveStyleEditor(setActive) {
+  const name = (document.getElementById("style-ed-name")?.value || "").trim();
+  const subtitle = (document.getElementById("style-ed-subtitle")?.value || "").trim();
+  const description = (document.getElementById("style-ed-desc")?.value || "").trim();
+  const systemPrompt = (document.getElementById("style-ed-system")?.value || "").trim();
+  const polishPrompt = (document.getElementById("style-ed-polish")?.value || "").trim();
+
+  if (!name) {
+    showToast("請先輸入風格名稱", "err");
+    document.getElementById("style-ed-name")?.focus();
+    return;
+  }
+  if (systemPrompt.length < 10) {
+    showToast("主力翻譯提示詞內容過短，請輸入完整說明", "err");
+    setStylePromptTab("pass1");
+    document.getElementById("style-ed-system")?.focus();
+    return;
+  }
+
+  try {
+    const payload = {
+      name,
+      subtitle,
+      description,
+      system_prompt: systemPrompt,
+      polish_prompt: polishPrompt,
+      set_active: Boolean(setActive),
+    };
+    if (!STYLE_STATE.creating && STYLE_STATE.editingId) {
+      payload.id = STYLE_STATE.editingId;
+    }
+    const res = await api("/api/styles/save", "POST", payload);
+    STYLE_STATE.creating = false;
+    STYLE_STATE.dirty = false;
+    syncStylesState(res.styles, res.active_style_id, res.style?.id);
+    showToast(
+      setActive ? `已儲存並套用風格：${res.style?.name || name}` : `已儲存風格：${res.style?.name || name}`,
+      "ok",
+    );
+  } catch (e) {
+    showNotice(e.message, "儲存風格失敗");
+  }
+}
+
+function resetSelectedBuiltinStyle() {
+  const st = STYLE_STATE.styles.find((s) => s.id === STYLE_STATE.editingId);
+  if (!st || !st.builtin) return;
+  showConfirm(
+    `還原內建「${st.name}」`,
+    `確定將「${st.name}」的提示詞恢復為系統出廠原始內容？您對此風格的手動修改將會被覆蓋。`,
+    async () => {
+      try {
+        const res = await api("/api/styles/reset_builtin", "POST", { id: st.id });
+        STYLE_STATE.dirty = false;
+        syncStylesState(res.styles, res.active_style_id, st.id);
+        showToast(`已還原「${st.name}」出廠預設提示詞`, "ok");
+      } catch (e) {
+        showNotice(e.message, "還原失敗");
+      }
+    },
+  );
+}
+
+function deleteSelectedStyle() {
+  const st = STYLE_STATE.styles.find((s) => s.id === STYLE_STATE.editingId);
+  if (!st || st.builtin) return;
+  showConfirm(
+    `刪除自訂風格「${st.name}」`,
+    `確定永久刪除自訂風格「${st.name}」？若目前正在使用此風格，系統會自動切換回「預設風格」。`,
+    async () => {
+      try {
+        const res = await api("/api/styles/delete", "POST", { id: st.id });
+        STYLE_STATE.dirty = false;
+        syncStylesState(res.styles, res.active_style_id, res.active_style_id);
+        showToast(`已刪除風格：${st.name}`, "ok");
+      } catch (e) {
+        showNotice(e.message, "刪除失敗");
+      }
+    },
+  );
+}
+
 async function autoGlossary() {
   const btn = document.getElementById("btn-auto-gloss");
   btn.disabled = true;
   try {
     const res = await api("/api/glossary/auto_generate", "POST", collectConfig());
     document.getElementById("glossary_raw").value = res.glossary;
+    updateGlossaryCount();
     await saveConfig();
     showToast("已為本遊戲生成專屬術語表", "ok");
   } catch (e) { showNotice(e.message, "生成失敗"); }
   finally { btn.disabled = false; }
-}
-
-async function resetDefaultPrompt() {
-  try {
-    const res = await api("/api/default_prompt");
-    document.getElementById("r18_prompt").value = res.r18_prompt;
-    await saveConfig();
-    showToast("已還原預設提示詞", "ok");
-  } catch (e) { showNotice(e.message, "還原失敗"); }
 }
 
 /* ---- Status Polling ---- */
@@ -2436,18 +3906,34 @@ async function pollStatus() {
 
 /* ---- Library & Portal ---- */
 function renderLanStatus(st) {
+  LAST_LAN_STATUS = st;
   const box = document.getElementById("lan-status-box");
   const startBtn = document.getElementById("btn-lan-start");
   const stopBtn = document.getElementById("btn-lan-stop");
+  const tunnelBtn = document.getElementById("btn-lib-tunnel");
   if (!box) return;
   if (startBtn) startBtn.disabled = !!st.running;
   if (stopBtn) stopBtn.disabled = !st.running;
 
+  const tunnel = st.tunnel || {};
+  if (tunnelBtn) {
+    if (tunnel.running) {
+      tunnelBtn.textContent = "關閉外網通道";
+      tunnelBtn.className = "btn btn-danger btn-sm";
+    } else {
+      tunnelBtn.textContent = "一鍵開外網";
+      tunnelBtn.className = "btn btn-ok btn-sm";
+    }
+  }
+
   const portalHref = st.portal_path || "/lan/";
   if (st.running) {
-    box.innerHTML = `狀態：<strong style="color:#34d399">背景無畫面伺服運行中</strong><span class="meta-sep">·</span><span>PC ⇄ 手機存檔自動同步</span><span class="meta-sep">·</span><a href="${escapeHtml(portalHref)}" style="color:#38bdf8;font-weight:600;text-decoration:none">${escapeHtml(st.url || (window.location.origin + portalHref))}</a>`;
+    const tunnelPart = tunnel.running && tunnel.url
+      ? `<span class="meta-sep">·</span><span style="color:#34d399;font-weight:600">外網 HTTPS 通道運行中</span>`
+      : "";
+    box.innerHTML = `狀態：<strong style="color:#34d399">背景無畫面伺服運行中</strong>${tunnelPart}<span class="meta-sep">·</span><span>跨裝置存檔自動同步</span><span class="meta-sep">·</span><a href="${escapeHtml(portalHref)}" style="color:#38bdf8;font-weight:600;text-decoration:none">${escapeHtml(st.url || (window.location.origin + portalHref))}</a>`;
   } else {
-    box.innerHTML = `狀態：未啟動<span class="meta-sep">·</span>點擊「開啟伺服」或「手機連線」即可從手機遊玩`;
+    box.innerHTML = `狀態：未啟動<span class="meta-sep">·</span>點擊「開啟伺服」或「遠端連線」即可從手機或其他電腦遊玩`;
   }
 }
 
@@ -2578,6 +4064,320 @@ async function playInBrowser(gameId) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Private GitHub Release Dual-Track Auto-Update (User-Confirmed Only)
+// ---------------------------------------------------------------------------
+let UPDATE_STATE = null;
+let UPDATE_BANNER_HIDDEN_SESSION = false;
+let UPDATE_MODAL_OPEN = false;
+
+function formatBytesMb(bytes) {
+  const n = Number(bytes || 0);
+  if (!n) return "";
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function getTrackLabel(track) {
+  if (track === "core") return "軌道 1 · 快速核心更新（秒換主程式與介面）";
+  if (track === "full") return "軌道 2 · 完整隨身版更新（自動保留 ./data 個人資料）";
+  return "已是最新";
+}
+
+function renderUpdateIndicators() {
+  const st = UPDATE_STATE;
+  const btn = document.getElementById("btn-topbar-update");
+  const txt = document.getElementById("topbar-update-text");
+  const banner = document.getElementById("update-banner");
+  if (!btn || !txt || !banner || !st) return;
+
+  const avail = st.available && st.available.update_available ? st.available : null;
+  if (avail) {
+    btn.classList.add("has-update");
+    txt.innerHTML = `有新版本 <span class="upd-label-ver">v${escapeHtml(avail.latest_version)}</span>`;
+  } else {
+    btn.classList.remove("has-update");
+    txt.innerHTML = `<span class="upd-label-ver">v${escapeHtml(st.current_version)} </span>更新`;
+  }
+
+  if (avail && !avail.dismissed && !UPDATE_BANNER_HIDDEN_SESSION) {
+    const sizeText = formatBytesMb(avail.asset_size);
+    const trackShort = avail.track === "core" ? "軌道 1 快速核心更新" : "軌道 2 完整隨身版更新";
+    banner.style.display = "flex";
+    banner.innerHTML = `
+      <div class="update-banner-main">
+        <div class="update-banner-title">發現您的私人更新版本 v${escapeHtml(avail.latest_version)}（目前 v${escapeHtml(st.current_version)}）</div>
+        <div class="update-banner-desc">${escapeHtml(trackShort)}${sizeText ? ` · ${escapeHtml(sizeText)}` : ""} · 已開啟更新通知確認模式，點擊「立即更新」才會下載並套用。</div>
+      </div>
+      <div class="update-banner-actions">
+        <button type="button" class="btn btn-ok btn-sm" onclick="confirmApplyUpdate()">立即更新</button>
+        <button type="button" class="btn btn-sm" onclick="openUpdateModal()">查看詳情</button>
+        <button type="button" class="btn btn-sm" onclick="dismissUpdateBannerLater()">稍後再說</button>
+        <button type="button" class="btn btn-sm" onclick="skipUpdateVersion('${escapeHtml(avail.latest_version)}')">略過此版</button>
+      </div>
+    `;
+  } else {
+    banner.style.display = "none";
+    banner.innerHTML = "";
+  }
+}
+
+async function refreshUpdateStatus() {
+  try {
+    UPDATE_STATE = await api("/api/update/status");
+    renderUpdateIndicators();
+    if (UPDATE_MODAL_OPEN && document.getElementById("upd-modal-root")) {
+      renderUpdateModal();
+    }
+  } catch {
+    // ignore background status fetch failures
+  }
+}
+
+function dismissUpdateBannerLater() {
+  UPDATE_BANNER_HIDDEN_SESSION = true;
+  renderUpdateIndicators();
+}
+
+async function skipUpdateVersion(ver) {
+  try {
+    const res = await api("/api/update/dismiss", "POST", { version: ver });
+    UPDATE_STATE = res.status;
+    renderUpdateIndicators();
+    if (UPDATE_MODAL_OPEN && document.getElementById("upd-modal-root")) {
+      renderUpdateModal();
+    }
+    showToast(`已略過 v${ver} 更新通知`);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+function openUpdateModal() {
+  UPDATE_MODAL_OPEN = true;
+  showModal(
+    "私人雙軌更新中心（免安裝隨身版）",
+    `<div id="upd-modal-root" class="stack" style="gap:12px"><div class="meta-line">正在讀取更新狀態...</div></div>`,
+    `<button type="button" class="btn" onclick="closeUpdateModal()">關閉</button>`,
+  );
+  if (UPDATE_STATE) {
+    renderUpdateModal();
+  }
+  refreshUpdateStatus().then(() => renderUpdateModal());
+}
+
+function closeUpdateModal() {
+  UPDATE_MODAL_OPEN = false;
+  closeModal();
+}
+
+function renderUpdateModal() {
+  const root = document.getElementById("upd-modal-root");
+  if (!root) return;
+  const st = UPDATE_STATE;
+  if (!st) {
+    root.innerHTML = `<div class="meta-line">正在讀取更新狀態...</div>`;
+    return;
+  }
+  const avail = st.available && st.available.update_available ? st.available : null;
+  const checkedAtText = st.last_checked_at
+    ? new Date(st.last_checked_at).toLocaleString()
+    : "尚未檢查";
+
+  const statusBoxHtml = avail
+    ? `
+      <div class="upd-card" style="border-color:rgba(52,211,153,0.45);background:rgba(52,211,153,0.06)">
+        <div class="row-between">
+          <div>
+            <div style="font-size:14px;font-weight:700;color:#a7f3d0">有可用新版本：v${escapeHtml(avail.latest_version)}</div>
+            <div class="meta-line" style="margin-top:4px">${escapeHtml(getTrackLabel(avail.track))}${avail.asset_size ? ` · ${escapeHtml(formatBytesMb(avail.asset_size))}` : ""}</div>
+          </div>
+          <div class="row">
+            <button type="button" class="btn btn-ok btn-sm" id="btn-upd-apply" onclick="confirmApplyUpdate()" ${st.applying ? "disabled" : ""}>${st.applying ? "正在套用..." : "立即更新並重啟"}</button>
+            <button type="button" class="btn btn-sm" onclick="skipUpdateVersion('${escapeHtml(avail.latest_version)}')">略過此版</button>
+          </div>
+        </div>
+        ${avail.release_notes ? `<pre class="log-box" style="max-height:110px;margin-top:10px;white-space:pre-wrap">${escapeHtml(avail.release_notes)}</pre>` : ""}
+        <div class="meta-line" style="margin-top:8px">檔案：${escapeHtml(avail.asset_name)} · SHA-256 強制驗證 · 自動保留 ./data 個人設定與已驗證裝置</div>
+        ${!st.packaged_portable ? `<div class="meta-line" style="margin-top:6px;color:#fbbf24">目前處於開發預覽模式；正式一鍵原地套用請於 Windows 免安裝隨身版（FapTool.exe）中執行。</div>` : ""}
+      </div>
+    `
+    : `
+      <div class="upd-card">
+        <div class="row-between">
+          <div>
+            <div style="font-size:13.5px;font-weight:600;color:var(--text)">目前版本：v${escapeHtml(st.current_version)}（執行環境代號 r${escapeHtml(st.current_runtime_version)}）</div>
+            <div class="meta-line" style="margin-top:4px">上次檢查：${escapeHtml(checkedAtText)}${st.last_error ? ` · <span style="color:#fda4af">${escapeHtml(st.last_error)}</span>` : ""}</div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-upd-check" onclick="runUpdateCheck()" ${st.checking ? "disabled" : ""}>${st.checking ? "檢查中..." : "立即檢查更新"}</button>
+        </div>
+      </div>
+    `;
+
+  root.innerHTML = `
+    ${statusBoxHtml}
+    <div class="upd-card">
+      <div style="font-size:13.5px;font-weight:600;color:var(--text);margin-bottom:6px">私人 GitHub Release 連線設定（僅供本人自動更新）</div>
+      <div class="meta-line" style="display:block;margin-bottom:12px;line-height:1.55">
+        專案可完全保持 <strong>Private（私人）</strong>，不需公開 Release。本機僅保存您自己的唯讀 Token，絕不回傳明文也不會被打包外洩。
+      </div>
+      <div class="grid2">
+        <div>
+          <label for="upd-repo">私人 GitHub 倉庫（擁有者/倉庫名）</label>
+          <input type="text" id="upd-repo" value="${escapeHtml(st.repo || "")}" placeholder="例如：myname/faptool-private" autocomplete="off" />
+        </div>
+        <div>
+          <label for="upd-token">私人存取 Token（Fine-grained · Contents 唯讀）</label>
+          <input type="password" id="upd-token" value="" placeholder="${st.has_token ? `已儲存：${escapeHtml(st.token_masked)}（留空維持不變）` : "貼上 github_pat_...（唯讀權限）"}" autocomplete="new-password" />
+        </div>
+      </div>
+      <div class="row-between" style="margin-top:12px">
+        <label class="upd-chk">
+          <input type="checkbox" id="upd-auto-check" ${st.auto_check ? "checked" : ""} />
+          啟動時背景檢查更新（僅跳出通知，由我決定是否更新）
+        </label>
+        <div class="row">
+          ${st.has_token && st.token_source === "config" ? `<button type="button" class="btn btn-sm" onclick="clearUpdateToken()">清除 Token</button>` : ""}
+          <button type="button" class="btn btn-sm" onclick="saveUpdateConfig(false)">儲存設定</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick="saveUpdateConfig(true)">儲存並檢查更新</button>
+        </div>
+      </div>
+      ${st.token_source === "env" ? `<div class="meta-line" style="margin-top:8px;color:#93c5fd">目前由環境變數 FAPTOOL_GITHUB_TOKEN 提供憑證。</div>` : ""}
+    </div>
+    <div class="upd-card">
+      <div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:6px">雙軌免安裝更新運作說明</div>
+      <div class="meta-line" style="line-height:1.65;display:block">
+        1. <strong>軌道 1（快速核心更新，約 2 MB）</strong>：平日只改翻譯／介面／後端時，下載 <code>faptool-core-v*.zip</code> 並原子替換 <code>app/</code>，約 3 秒自動重啟，異常自動回滾 <code>app.bak</code>。<br/>
+        2. <strong>軌道 2（完整隨身版更新）</strong>：升級 <code>FapTool.exe</code>、<code>node.exe</code> 或 <code>cloudflared.exe</code> 時自動切換，完整保留 <code>./data/</code> 與 <code>portable.flag</code>。<br/>
+        3. <strong>推送新版本</strong>：在您的私人 GitHub 倉庫推送標籤（如 <code>git tag v2.5.1 &amp;&amp; git push origin v2.5.1</code>），雲端即自動產出雙軌檔案與 <code>update-manifest.json</code>。
+      </div>
+    </div>
+  `;
+}
+
+async function saveUpdateConfig(andCheck) {
+  const repoEl = document.getElementById("upd-repo");
+  const tokenEl = document.getElementById("upd-token");
+  const autoEl = document.getElementById("upd-auto-check");
+  if (!repoEl || !tokenEl || !autoEl) return;
+  try {
+    const payload = {
+      repo: repoEl.value.trim(),
+      auto_check: autoEl.checked,
+    };
+    if (tokenEl.value.trim()) {
+      payload.token = tokenEl.value.trim();
+    }
+    const res = await api("/api/update/config", "POST", payload);
+    UPDATE_STATE = res.status;
+    renderUpdateIndicators();
+    renderUpdateModal();
+    showToast("私人更新設定已儲存", "ok");
+    if (andCheck) {
+      await runUpdateCheck();
+    }
+  } catch (e) {
+    showNotice(e.message, "儲存更新設定失敗");
+  }
+}
+
+async function clearUpdateToken() {
+  try {
+    const res = await api("/api/update/config", "POST", { clear_token: true });
+    UPDATE_STATE = res.status;
+    renderUpdateIndicators();
+    renderUpdateModal();
+    showToast("已清除本機儲存的 GitHub Token");
+  } catch (e) {
+    showNotice(e.message, "清除失敗");
+  }
+}
+
+async function runUpdateCheck() {
+  const btn = document.getElementById("btn-upd-check");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "檢查中...";
+  }
+  try {
+    UPDATE_BANNER_HIDDEN_SESSION = false;
+    const res = await api("/api/update/check", "POST", {});
+    UPDATE_STATE = res.status;
+    renderUpdateIndicators();
+    renderUpdateModal();
+    if (res.result && res.result.update_available) {
+      showToast(`發現新版本 v${res.result.latest_version}（尚未套用，可自行決定是否更新）`, "ok");
+    } else {
+      showToast(`目前已是最新版本 v${res.result?.current_version || UPDATE_STATE.current_version}`, "ok");
+    }
+  } catch (e) {
+    await refreshUpdateStatus();
+    showNotice(e.message, "檢查更新失敗");
+  }
+}
+
+async function confirmApplyUpdate() {
+  const avail = UPDATE_STATE && UPDATE_STATE.available;
+  if (!avail || !avail.update_available) {
+    openUpdateModal();
+    return;
+  }
+  const trackDesc = avail.track === "core"
+    ? "軌道 1（快速核心更新，約數秒自動重啟）"
+    : "軌道 2（完整隨身版更新，將自動保留 ./data 個人設定後重啟）";
+  showModal(
+    "確認套用私人更新？",
+    `<div class="stack" style="gap:10px">
+      <div style="font-size:14px;color:var(--text)">即將從您的私人倉庫下載並套用 <strong>v${escapeHtml(avail.latest_version)}</strong>。</div>
+      <div class="meta-line">更新模式：${escapeHtml(trackDesc)}</div>
+      <div class="meta-line">安全保護：SHA-256 數位指紋強制校驗、自動備份回滾，絕不覆蓋 <code>./data/</code> 與遊戲檔案。</div>
+    </div>`,
+    `<button type="button" class="btn" onclick="closeModal()">稍後再說</button>
+     <button type="button" class="btn btn-ok" id="btn-confirm-apply-now" onclick="executeApplyUpdate()">確認下載並更新</button>`,
+  );
+}
+
+async function executeApplyUpdate() {
+  const btn = document.getElementById("btn-confirm-apply-now");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "下載與校驗中...";
+  }
+  try {
+    const res = await api("/api/update/apply", "POST", {});
+    showModal(
+      "正在重啟 FapTool...",
+      `<div class="stack" style="gap:10px">
+        <div style="font-size:14px;color:#a7f3d0">${escapeHtml(res.message || "更新已完成，背景伺服器正在自動重啟...")}</div>
+        <div class="meta-line">頁面將於新版本就緒後自動重新載入，請稍候約 3–8 秒。</div>
+      </div>`,
+      "",
+    );
+    // Poll until restarted server comes back online, then reload cleanly
+    let tries = 0;
+    const timer = setInterval(async () => {
+      tries += 1;
+      if (tries > 45) {
+        clearInterval(timer);
+        showNotice("伺服器重啟時間較長，請稍後手動重新整理瀏覽器頁面。", "請重新整理");
+        return;
+      }
+      try {
+        const ping = await fetch("/api/update/status", { cache: "no-store" });
+        if (ping.ok) {
+          clearInterval(timer);
+          window.location.reload();
+        }
+      } catch {
+        // still restarting
+      }
+    }, 1000);
+  } catch (e) {
+    closeModal();
+    showNotice(e.message, "無法套用更新");
+  }
+}
+
 async function init() {
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -2616,7 +4416,13 @@ async function init() {
   }
   refreshLanStatus();
   refreshLibrary();
+  refreshDevices();
+  refreshUpdateStatus();
+  if (window.location.hash === "#update") {
+    openUpdateModal();
+  }
   setInterval(pollStatus, 1000);
+  setInterval(refreshUpdateStatus, 60000);
 }
 init();
 </script>

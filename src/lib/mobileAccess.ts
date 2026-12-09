@@ -1,17 +1,22 @@
 /**
- * Mobile HTTPS access security (PIN passcode hashing + signed session cookies),
- * URL validation for Scheme A (LAN HTTPS) & Scheme B (Private HTTPS Tunnel),
- * and local SVG QR code generation.
+ * Remote HTTPS access security:
+ * - Persistent server-verified trusted device cookies (v2.<deviceId>.<secret>, 1-year HttpOnly)
+ * - Scrypt PIN passcode hashing & timing-safe verification
+ * - Same-origin / X-Requested-With CSRF protection
+ * - URL validation for Scheme A (LAN HTTPS) & Scheme B (Private HTTPS Tunnel)
+ * - Local SVG QR code generation
+ * - Dual-mode Unlock UI (6-digit single-use Pair Code + PIN Passcode + Custom Device Name)
  */
 
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import QRCode from 'qrcode';
+import type { DeviceRegistry, TrustedDeviceRecord } from './deviceRegistry';
 
 export const SESSION_COOKIE_NAME = 'faptool_sid';
-const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 14; // 14 days
+const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 365; // 365 days — verified devices stay trusted until manually revoked
 
-// Session signing key from env or ephemeral CSPRNG fallback (never hardcoded)
+// Session signing key from env or ephemeral CSPRNG fallback (for legacy v1 tokens)
 const SESSION_SECRET: Buffer = process.env.FAPTOOL_SESSION_SECRET
   ? crypto.createHash('sha256').update(process.env.FAPTOOL_SESSION_SECRET).digest()
   : crypto.randomBytes(32);
@@ -58,6 +63,13 @@ export function isPinLockActive(storedHash: string): boolean {
   return Boolean((process.env.FAPTOOL_ACCESS_PIN || '').trim() || (storedHash && storedHash.startsWith('scrypt$')));
 }
 
+export function isAccessGateActive(opts: {
+  access_pin_hash?: string;
+  strict_device_lock?: boolean;
+}): boolean {
+  return Boolean(opts.strict_device_lock || isPinLockActive(opts.access_pin_hash || ''));
+}
+
 export function createSessionToken(pinFingerprint: string): string {
   const exp = Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SEC;
   const fp = crypto.createHash('sha256').update(pinFingerprint || 'pin').digest('hex').slice(0, 16);
@@ -91,7 +103,13 @@ export function parseCookieHeader(cookieHeader: string | undefined): Record<stri
     if (idx <= 0) continue;
     const k = part.slice(0, idx).trim();
     const v = part.slice(idx + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    if (k) {
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch {
+        out[k] = v;
+      }
+    }
   }
   return out;
 }
@@ -137,7 +155,7 @@ export function verifySameOriginMutation(req: Request): boolean {
   if (req.headers['x-requested-with'] === 'FapTool') return true;
   const origin = req.headers.origin;
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
-  if (!origin) return true; // Non-browser / direct same-origin form post
+  if (!origin) return true; // Non-browser / direct same-origin request
   try {
     const u = new URL(origin);
     return u.host.toLowerCase() === host;
@@ -146,11 +164,48 @@ export function verifySameOriginMutation(req: Request): boolean {
   }
 }
 
-export function isRequestAuthenticated(req: Request, storedHash: string): boolean {
-  if (!isPinLockActive(storedHash)) return true;
+export function resolveAuthenticatedDevice(
+  req: Request,
+  registry: DeviceRegistry,
+  instanceId: string,
+): TrustedDeviceRecord | null {
   const cookies = parseCookieHeader(req.headers.cookie);
   const token = cookies[SESSION_COOKIE_NAME] || '';
-  return verifySessionToken(token, getPinFingerprint(storedHash));
+  if (!token) return null;
+  const ip = String(req.ip || req.socket.remoteAddress || '');
+  return registry.verifyDeviceToken(token, instanceId, ip);
+}
+
+export function isRequestAuthenticated(
+  req: Request,
+  storedHash: string,
+  opts?: {
+    registry?: DeviceRegistry;
+    instanceId?: string;
+    strictDeviceLock?: boolean;
+  },
+): boolean {
+  const gateActive = isAccessGateActive({
+    access_pin_hash: storedHash,
+    strict_device_lock: opts?.strictDeviceLock,
+  });
+  if (!gateActive) return true;
+
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const token = cookies[SESSION_COOKIE_NAME] || '';
+  if (!token) return false;
+
+  // Primary v2 server-side trusted device check (revocable & persistent across restarts)
+  if (opts?.registry && opts?.instanceId && token.startsWith('v2.')) {
+    const ip = String(req.ip || req.socket.remoteAddress || '');
+    return Boolean(opts.registry.verifyDeviceToken(token, opts.instanceId, ip));
+  }
+
+  // Legacy v1 stateless token fallback only when PIN is active and strict_device_lock is off
+  if (!opts?.strictDeviceLock && isPinLockActive(storedHash)) {
+    return verifySessionToken(token, getPinFingerprint(storedHash));
+  }
+  return false;
 }
 
 /**
@@ -193,66 +248,142 @@ function escapeHtml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
-export function renderPinUnlockHtml(nextPath: string): string {
+export interface UnlockPageOptions {
+  pinEnabled?: boolean;
+  strictDeviceLock?: boolean;
+  errorMsg?: string;
+}
+
+export function renderPinUnlockHtml(nextPath: string, opts: UnlockPageOptions = {}): string {
   const safeNext = nextPath && nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/lan/';
+  const pinEnabled = opts.pinEnabled !== false;
+  const defaultTab = pinEnabled ? 'pin' : 'pair';
+  const initialErr = opts.errorMsg ? escapeHtml(opts.errorMsg) : '';
+
   return `<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0b0d12" />
+  <meta name="referrer" content="no-referrer" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
-  <title>解鎖私密書庫 · FapTool</title>
+  <title>裝置驗證 · FapTool</title>
   <style>
     :root { --bg: #0b0d12; --surface: #131720; --border: #232938; --text: #f3f4f6; --muted: #8b94a7; --accent: #e11d48; --accent-hover: #f43f5e; }
     * { box-sizing: border-box; }
     html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); font-family: "Plus Jakarta Sans", "Noto Sans TC", system-ui, sans-serif; }
     body { display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
-    .card { width: 100%; max-width: 380px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 28px 22px; }
+    .card { width: 100%; max-width: 400px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 26px 22px; }
     h1 { margin: 0 0 8px; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
-    p { margin: 0 0 20px; font-size: 13px; color: var(--muted); line-height: 1.6; }
+    p { margin: 0 0 18px; font-size: 13px; color: var(--muted); line-height: 1.6; }
+    .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 16px; background: #0d1017; padding: 4px; border-radius: 10px; border: 1px solid var(--border); }
+    .tab-btn { min-height: 38px; border: none; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; }
+    .tab-btn.active { background: #1e2433; color: var(--text); }
+    .field { margin-bottom: 12px; }
     label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
-    input { width: 100%; min-height: 48px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border); background: #0d1017; color: var(--text); font-size: 16px; letter-spacing: 0.14em; }
+    input { width: 100%; min-height: 46px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border); background: #0d1017; color: var(--text); font-size: 16px; }
+    input.code-inp { letter-spacing: 0.18em; font-weight: 600; text-align: center; }
     input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
-    button { width: 100%; min-height: 48px; margin-top: 14px; border: none; border-radius: 10px; background: var(--accent); color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
-    button:hover { background: var(--accent-hover); }
-    .err { margin-top: 12px; font-size: 13px; color: #fca5a5; min-height: 20px; }
+    button.submit-btn { width: 100%; min-height: 48px; margin-top: 6px; border: none; border-radius: 10px; background: var(--accent); color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
+    button.submit-btn:hover { background: var(--accent-hover); }
+    button.submit-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .err { margin-top: 12px; font-size: 13px; color: #fca5a5; min-height: 20px; line-height: 1.5; }
+    .hint { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); line-height: 1.55; }
+    .pane { display: none; }
+    .pane.active { display: block; }
   </style>
 </head>
 <body>
-  <form class="card" id="unlock-form">
-    <h1>FapTool 私密書庫</h1>
-    <p>此連線已啟用安全密碼鎖，請輸入存取 PIN 碼以繼續。電腦端不會顯示任何遊戲畫面。</p>
-    <label for="pin-input">存取密碼 / PIN 碼</label>
-    <input id="pin-input" type="password" inputmode="text" autocomplete="current-password" placeholder="請輸入 PIN 碼" required autofocus />
-    <button type="submit" id="unlock-btn">驗證並進入</button>
-    <div class="err" id="err-msg" role="alert"></div>
-  </form>
+  <div class="card">
+    <h1>FapTool 私密裝置驗證</h1>
+    <p>此主機已開啟裝置白名單保護，防止陌生裝置誤連。通過驗證後本機會自動記住，之後免再重複驗證。</p>
+
+    ${pinEnabled ? `
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab-btn ${defaultTab === 'pair' ? 'active' : ''}" data-mode="pair">6 位數配對碼</button>
+      <button type="button" class="tab-btn ${defaultTab === 'pin' ? 'active' : ''}" data-mode="pin">私密 PIN 碼</button>
+    </div>` : ''}
+
+    <form id="unlock-form">
+      <div class="pane ${defaultTab === 'pair' ? 'active' : ''}" id="pane-pair">
+        <div class="field">
+          <label for="pair-code">輸入主機顯示的 6 位數單次配對碼</label>
+          <input id="pair-code" class="code-inp" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="例如 482-915" maxlength="10" />
+        </div>
+      </div>
+
+      ${pinEnabled ? `
+      <div class="pane ${defaultTab === 'pin' ? 'active' : ''}" id="pane-pin">
+        <div class="field">
+          <label for="pin-input">存取密碼 / PIN 碼</label>
+          <input id="pin-input" type="password" inputmode="text" autocomplete="current-password" placeholder="請輸入私密 PIN 碼" />
+        </div>
+      </div>` : ''}
+
+      <div class="field">
+        <label for="device-name">裝置別名（選填，方便在書庫管理）</label>
+        <input id="device-name" type="text" maxlength="48" placeholder="留空將自動偵測系統與瀏覽器" />
+      </div>
+
+      <button type="submit" class="submit-btn" id="unlock-btn">驗證並信任此裝置</button>
+      <div class="err" id="err-msg" role="alert">${initialErr}</div>
+    </form>
+
+    <div class="hint">
+      小提示：您也可以直接在主機「遠端連線」視窗掃描一次性配對 QR Code，一秒完成免打字驗證；隨時可在「遊戲書庫 → 已驗證裝置」中移除任意機器。
+    </div>
+  </div>
   <script>
-    const nextUrl = ${JSON.stringify(escapeHtml(safeNext))};
-    document.getElementById("unlock-form").addEventListener("submit", async function(e) {
-      e.preventDefault();
-      const btn = document.getElementById("unlock-btn");
-      const err = document.getElementById("err-msg");
-      const pin = document.getElementById("pin-input").value;
-      err.textContent = "";
-      btn.disabled = true;
-      try {
-        const res = await fetch("/api/auth/login", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json", "X-Requested-With": "FapTool" },
-          body: JSON.stringify({ pin })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || "密碼錯誤");
-        window.location.replace(nextUrl);
-      } catch (ex) {
-        err.textContent = ex.message || "驗證失敗";
-        btn.disabled = false;
+    (function () {
+      var nextUrl = ${JSON.stringify(safeNext)};
+      var currentMode = ${JSON.stringify(defaultTab)};
+      var tabs = document.querySelectorAll(".tab-btn");
+      var panePair = document.getElementById("pane-pair");
+      var panePin = document.getElementById("pane-pin");
+      var errEl = document.getElementById("err-msg");
+
+      function setMode(m) {
+        currentMode = m;
+        tabs.forEach(function (b) { b.classList.toggle("active", b.getAttribute("data-mode") === m); });
+        if (panePair) panePair.classList.toggle("active", m === "pair");
+        if (panePin) panePin.classList.toggle("active", m === "pin");
+        if (errEl) errEl.textContent = "";
+        var focusTarget = m === "pair" ? document.getElementById("pair-code") : document.getElementById("pin-input");
+        if (focusTarget) focusTarget.focus();
       }
-    });
+
+      tabs.forEach(function (b) {
+        b.addEventListener("click", function () { setMode(b.getAttribute("data-mode") || "pair"); });
+      });
+
+      document.getElementById("unlock-form").addEventListener("submit", async function (e) {
+        e.preventDefault();
+        var btn = document.getElementById("unlock-btn");
+        var devName = (document.getElementById("device-name").value || "").trim();
+        errEl.textContent = "";
+        btn.disabled = true;
+        try {
+          var endpoint = currentMode === "pair" ? "/api/devices/pair_redeem" : "/api/auth/login";
+          var payload = currentMode === "pair"
+            ? { code: (document.getElementById("pair-code").value || "").trim(), device_name: devName }
+            : { pin: (document.getElementById("pin-input").value || ""), device_name: devName };
+          var res = await fetch(endpoint, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json", "X-Requested-With": "FapTool" },
+            body: JSON.stringify(payload)
+          });
+          var data = await res.json().catch(function () { return {}; });
+          if (!res.ok) throw new Error(data.error || "驗證失敗，請重新確認");
+          window.location.replace(nextUrl);
+        } catch (ex) {
+          errEl.textContent = ex.message || "驗證失敗";
+          btn.disabled = false;
+        }
+      });
+    })();
   </script>
 </body>
 </html>`;

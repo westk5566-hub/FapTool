@@ -30,10 +30,13 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache API calls, saves, auth, or mutable game data JSON
+  // Never cache API calls, saves, auth, pairing links, or mutable game data JSON
   if (
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/unlock") ||
+    url.pathname.startsWith("/pair") ||
+    url.pathname.startsWith("/lan") ||
+    url.pathname.startsWith("/play") ||
     url.pathname.includes("/data/") ||
     url.pathname.includes("/save/")
   ) {
@@ -55,5 +58,11 @@ self.addEventListener("fetch", (event) => {
         })
       )
     );
+  }
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "CLEAR_PRIVATE_CACHES") {
+    event.waitUntil(caches.delete(MEDIA_CACHE).catch(() => {}));
   }
 });

@@ -1,0 +1,83 @@
+name: Build Portable Windows Dual-Track Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: '本次發行說明（選填）'
+        required: false
+        default: ''
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows-portable:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Type-check & Unit Tests
+        run: |
+          npm run lint
+          npm test
+
+      - name: Read Version from package.json
+        id: ver
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Path "package.json" -Raw | ConvertFrom-Json
+          $version = [string]$pkg.version
+          echo "version=$version" >> $env:GITHUB_OUTPUT
+          echo "tag=v$version" >> $env:GITHUB_OUTPUT
+
+      - name: Package Portable Dual-Track ZIPs & Update Manifest
+        shell: pwsh
+        run: |
+          $notes = "${{ github.event.inputs.release_notes }}"
+          ./scripts/package-windows.ps1 -ReleaseNotes $notes
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FapTool-Windows-x64-Portable-v${{ steps.ver.outputs.version }}
+          path: |
+            release/FapTool-v*-win-x64-portable.zip
+            release/faptool-core-v*.zip
+            release/update-manifest.json
+            release/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Publish GitHub Release (Downloadable Portable Package)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: FapTool ${{ steps.ver.outputs.tag }} (Windows 免安裝隨身版)
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          files: |
+            release/FapTool-v*-win-x64-portable.zip
+            release/faptool-core-v*.zip
+            release/update-manifest.json
+            release/SHA256SUMS.txt
+          generate_release_notes: true

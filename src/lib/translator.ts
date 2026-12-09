@@ -33,6 +33,10 @@ export interface TranslatorConfig {
   glossary: Record<string, string>;
   uiPromptTemplate?: string;
   r18PromptTemplate?: string;
+  polishPromptTemplate?: string;
+  singlePolishPromptTemplate?: string;
+  styleId?: string;
+  styleName?: string;
   twoPass: boolean;
   polishModel: string;
   polishReasoningEffort: string;
@@ -322,7 +326,7 @@ export async function translateEntries(
     config.glossary,
   );
   const polishPrompt = renderPrompt(
-    TWO_PASS_POLISH_PROMPT,
+    config.polishPromptTemplate || TWO_PASS_POLISH_PROMPT,
     config.targetLang,
     config.glossary,
   );
@@ -622,7 +626,11 @@ export async function polishSingleWithAi(
   config: TranslatorConfig,
 ): Promise<string> {
   const apiKey = config.apiKeys[0] || '';
-  const sysPrompt = renderPrompt(SINGLE_POLISH_PROMPT, config.targetLang, config.glossary);
+  const sysPrompt = renderPrompt(
+    config.singlePolishPromptTemplate || SINGLE_POLISH_PROMPT,
+    config.targetLang,
+    config.glossary,
+  );
   const { masked: maskedSrc } = protectControlCodes(sourceText);
   const { masked: maskedDst, tags: tagsDst } = protectControlCodes(currentTranslation);
   const raw = await callChatCompletion({
@@ -698,7 +706,7 @@ export async function previewR18Samples(
     config.glossary,
   );
   const polishPrompt = renderPrompt(
-    TWO_PASS_POLISH_PROMPT,
+    config.polishPromptTemplate || TWO_PASS_POLISH_PROMPT,
     config.targetLang,
     config.glossary,
   );
@@ -793,7 +801,7 @@ export async function polishExistingEntries(
   }
 
   const polishPrompt = renderPrompt(
-    TWO_PASS_POLISH_PROMPT,
+    config.polishPromptTemplate || TWO_PASS_POLISH_PROMPT,
     config.targetLang,
     config.glossary,
   );

@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 
 import { getCachePath, TranslationCache } from './cache';
-import { DEFAULT_CONFIG } from './configManager';
+import { DEFAULT_CONFIG, loadConfig, saveConfig } from './configManager';
 import { protectControlCodes, restoreControlCodes, wrapRpgmText } from './controlCodes';
 import { extractRjCode, GameLibrary } from './library';
 import {
@@ -22,10 +23,20 @@ import {
 } from './pluginScanner';
 import { buildRoleModelCatalogs, estimateCostAndTime, getModelSpec } from './pricing';
 import {
+  composeStylePrompts,
+  createBuiltinPromptStyles,
+  DEFAULT_STYLE_ID,
   isR18Text,
+  MILD_R18_SINGLE_POLISH_PROMPT,
+  MILD_R18_STYLE_ID,
+  MILD_R18_SYSTEM_PROMPT,
+  MILD_R18_TWO_PASS_POLISH_PROMPT,
+  normalizePromptStyles,
   R18_SYSTEM_PROMPT,
+  resolveActivePromptStyle,
   SINGLE_POLISH_PROMPT,
   TWO_PASS_POLISH_PROMPT,
+  UI_SYSTEM_PROMPT,
 } from './prompts';
 import { validateTranslation } from './qualityGuard';
 import {
@@ -50,7 +61,10 @@ import {
   isPlaceholderApiKey,
   parseApiKeys,
   parseGlossaryText,
+  polishSingleWithAi,
+  previewR18Samples,
   selectR18PreviewSamples,
+  translateEntries,
   type TranslatorConfig,
 } from './translator';
 import {
@@ -72,6 +86,8 @@ import {
   verifyAccessPin,
   verifySessionToken,
 } from './mobileAccess';
+import { DeviceRegistry } from './deviceRegistry';
+import { renderPlayShellHtml, renderPortalHtml } from './lanPortal';
 
 test('control codes protection, restoration, and wrapping', () => {
   const src = '\\C[2]\\N[1]は\\V[10]ゴールドを手に入れた！\\!';
@@ -911,6 +927,626 @@ test('PWA manifest, service worker, and icon assets are present and compliant', 
   }
 });
 
+test('remote PC portal and play shell include desktop 2-column grid, keyboard forwarding, and single-Q dock', () => {
+  const mockLib = {
+    listGames: () => [
+      {
+        id: 'demo_1',
+        title: 'Demo Game',
+        game_dir: '',
+        engine: 'MZ',
+        rj_code: 'RJ123456',
+        cached_count: 10,
+        exists: false,
+        has_cover: false,
+        cover_ver: 0,
+      },
+    ],
+  } as unknown as GameLibrary;
 
+  const portal = renderPortalHtml(mockLib, 'https://example.ts.net', { pinProtected: true });
+  assert.ok(portal.includes('FapTool 遠端書庫'));
+  assert.ok(portal.includes('grid-template-columns: repeat(2, minmax(0, 1fr))'));
+  assert.ok(portal.includes('e.key === "/"'));
+  assert.ok(portal.includes('faptool-game-media-v1'));
+
+  const playShell = renderPlayShellHtml('demo_1', 'Demo Game', { engine: 'MZ', initialSaveCount: 2 });
+  assert.ok(playShell.includes('tabindex="0"'));
+  assert.ok(playShell.includes('focusGameFrame'));
+  assert.ok(playShell.includes('forwardKeyboardToGame'));
+  assert.ok(playShell.includes('hover: hover') && playShell.includes('pointer: fine'));
+  assert.ok(playShell.includes('電腦鍵盤操作：'));
+  assert.ok(playShell.includes('主機 ↔ 目前裝置自動雙向同步'));
+});
+
+test('trusted device registry persists hashed tokens, isolates host instances, enforces single-use pairing, and revokes immediately', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-devreg-'));
+  try {
+    const regPath = path.join(tmpDir, 'trusted_devices.json');
+    const reg = new DeviceRegistry(regPath);
+    const hostA = 'ft_host_aaaa1111bbbb2222';
+    const hostB = 'ft_host_cccc3333dddd4444';
+
+    // 1. Register device on Host A; raw secret must NEVER appear on disk
+    const { record: dev1, cookieToken: tok1 } = reg.registerDevice({
+      instanceId: hostA,
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1',
+      ip: '192.168.1.50',
+      authMethod: 'pair_qr',
+    });
+    const rawSecret = tok1.split('.')[2];
+    const onDisk = fs.readFileSync(regPath, 'utf8');
+    assert.equal(onDisk.includes(rawSecret), false, 'Plaintext device secret leaked on disk!');
+
+    // 2. Reload from disk (simulates server restart) -> verified device stays trusted!
+    const reloaded = new DeviceRegistry(regPath);
+    assert.equal(reloaded.verifyDeviceToken(tok1, hostA)?.id, dev1.id);
+    // Cross-host isolation: Host A token MUST be rejected by Host B!
+    assert.equal(reloaded.verifyDeviceToken(tok1, hostB), null);
+    // Tampered token MUST be rejected
+    assert.equal(reloaded.verifyDeviceToken(`${tok1}x`, hostA), null);
+
+    // 3. Rename & Register second device + revoke single device immediately
+    reloaded.renameDevice(dev1.id, hostA, '我的 iPhone 16');
+    const { record: dev2, cookieToken: tok2 } = reloaded.registerDevice({
+      instanceId: hostA,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/125.0.0.0 Safari/537.36',
+      ip: '192.168.1.99',
+      authMethod: 'pair_code',
+    });
+    assert.equal(reloaded.listDevices(hostA, dev1.id).length, 2);
+    assert.equal(reloaded.listDevices(hostA, dev1.id).find((d) => d.id === dev1.id)?.name, '我的 iPhone 16');
+
+    assert.equal(reloaded.revokeDevice(dev2.id, hostA), true);
+    assert.equal(reloaded.verifyDeviceToken(tok2, hostA), null, 'Revoked device must fail immediately');
+    assert.equal(reloaded.verifyDeviceToken(tok1, hostA)?.id, dev1.id);
+
+    // 4. Single-use QR token & 6-digit pair code cannot be reused by a second caller
+    const ticket = reloaded.issuePairingTicket('客廳筆電');
+    assert.match(ticket.short_code, /^\d{3}-\d{3}$/);
+    const firstConsume = reloaded.consumeQrPairToken(ticket.qr_token);
+    assert.equal(firstConsume?.ok, true);
+    assert.equal(firstConsume?.label, '客廳筆電');
+    assert.equal(reloaded.consumeQrPairToken(ticket.qr_token), null, 'QR token must be single-use');
+    assert.equal(reloaded.consumeShortPairCode(ticket.short_code), null, 'Short code from same ticket must also be spent');
+
+    const ticket2 = reloaded.issuePairingTicket();
+    assert.equal(reloaded.consumeShortPairCode(ticket2.short_code.replace('-', ''))?.ok, true);
+    assert.equal(reloaded.consumeShortPairCode(ticket2.short_code), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('runtime paths separate read-only Program Files app root from writable %APPDATA% or Portable ./data and enumerate Windows drives', async () => {
+  const { resolveRuntimePaths, listWindowsDrives } = await import('./runtimePaths');
+
+  // 1. Windows installed mode (packaged under C:\Program Files\FapTool\app) -> %APPDATA%\FapTool
+  const winInstalled = resolveRuntimePaths({
+    appRoot: '/opt/FapTool/app',
+    platform: 'win32',
+    env: { FAPTOOL_PACKAGED: '1', APPDATA: '/Users/Alice/AppData/Roaming' },
+    existsSync: (p) => p.endsWith('FapTool.exe') || p.endsWith('web_ui'),
+  });
+  assert.equal(winInstalled.mode, 'windows_installed');
+  assert.equal(winInstalled.installRoot, path.resolve('/opt/FapTool'));
+  assert.equal(winInstalled.dataDir, path.join('/Users/Alice/AppData/Roaming', 'FapTool'));
+  assert.equal(winInstalled.configPath, path.join('/Users/Alice/AppData/Roaming', 'FapTool', 'config.json'));
+
+  // 2. Portable mode (portable.flag present) -> <installRoot>/data
+  const winPortable = resolveRuntimePaths({
+    appRoot: '/opt/FapToolPortable/app',
+    platform: 'win32',
+    env: { FAPTOOL_PACKAGED: '1', APPDATA: '/Users/Alice/AppData/Roaming' },
+    existsSync: (p) => p.endsWith('portable.flag') || p.endsWith('web_ui'),
+  });
+  assert.equal(winPortable.mode, 'portable');
+  assert.equal(winPortable.dataDir, path.resolve('/opt/FapToolPortable', 'data'));
+
+  // 3. Explicit FAPTOOL_DATA_DIR override
+  const overridden = resolveRuntimePaths({
+    appRoot: '/opt/FapTool',
+    env: { FAPTOOL_DATA_DIR: '/tmp/custom-faptool-data' },
+    existsSync: () => false,
+  });
+  assert.equal(overridden.mode, 'env_override');
+  assert.equal(overridden.dataDir, path.resolve('/tmp/custom-faptool-data'));
+
+  // 4. Windows drive root enumeration
+  const drives = listWindowsDrives('win32', (p) => p === 'C:\\' || p === 'D:\\' || p === 'E:\\');
+  assert.deepEqual(drives, ['C:\\', 'D:\\', 'E:\\']);
+  assert.deepEqual(listWindowsDrives('linux', () => true), []);
+});
+
+test('one-click HTTPS tunnel manager strictly validates trycloudflare URLs, loopback args, and bundled binary lookup', async () => {
+  const {
+    buildCloudflaredArgs,
+    extractQuickTunnelUrl,
+    findCloudflaredBinary,
+    TunnelManager,
+  } = await import('./tunnelManager');
+
+  // Hardcoded loopback-only args
+  assert.deepEqual(buildCloudflaredArgs(3000), [
+    'tunnel',
+    '--url',
+    'http://127.0.0.1:3000',
+    '--no-autoupdate',
+  ]);
+  assert.throws(() => buildCloudflaredArgs(0));
+  assert.throws(() => buildCloudflaredArgs(99999));
+
+  // Strict HTTPS trycloudflare.com URL extraction
+  assert.equal(
+    extractQuickTunnelUrl('INF |  https://warm-cherry-night-42.trycloudflare.com  |'),
+    'https://warm-cherry-night-42.trycloudflare.com',
+  );
+  assert.equal(extractQuickTunnelUrl('http://warm-cherry-night-42.trycloudflare.com'), null);
+  assert.equal(extractQuickTunnelUrl('https://evil.example.com/trycloudflare.com'), null);
+
+  // Bundled Windows bin/cloudflared.exe lookup priority
+  const pkgRoot = path.resolve('/pkg/FapTool');
+  const found = findCloudflaredBinary({
+    installRoot: pkgRoot,
+    appRoot: path.join(pkgRoot, 'app'),
+    dataDir: path.join(pkgRoot, 'data'),
+    platform: 'win32',
+    env: {},
+    existsSync: (p) => p === path.join(pkgRoot, 'bin', 'cloudflared.exe'),
+  });
+  assert.equal(found, path.join(pkgRoot, 'bin', 'cloudflared.exe'));
+
+  // Missing binary reports clean status & rejects start cleanly
+  const mgr = new TunnelManager({
+    installRoot: '/nonexistent/faptool',
+    appRoot: '/nonexistent/faptool/app',
+    dataDir: '/nonexistent/faptool/data',
+    platform: 'win32',
+    env: { PATH: '' },
+    existsSync: () => false,
+  });
+  const st = mgr.getStatus();
+  assert.equal(st.running, false);
+  assert.equal(st.binary_found, false);
+  assert.ok(st.install_hint.includes('Cloudflare.cloudflared'));
+  await assert.rejects(() => mgr.start(3000), /尚未偵測到 cloudflared/);
+});
+
+test('private dual-track updater validates repo/URLs, picks Track 1 vs Track 2, enforces SHA-256 + Zip-Slip + data protection, and applies cleanly', async () => {
+  const JSZip = (await import('jszip')).default;
+  const {
+    validateGithubRepo,
+    maskSecretToken,
+    compareSemver,
+    selectUpdateTrack,
+    computeSha256Hex,
+    verifySha256,
+    isAllowedDownloadUrl,
+    safeExtractZipToDir,
+    atomicSwapAppDirectory,
+    PrivateUpdater,
+  } = await import('./updater');
+
+  // 1. Repo validation & token masking
+  assert.equal(validateGithubRepo('alice/faptool-private'), 'alice/faptool-private');
+  assert.equal(validateGithubRepo('https://github.com/alice/faptool-private.git'), 'alice/faptool-private');
+  assert.throws(() => validateGithubRepo('https://evil.example.com/a/b'));
+  assert.throws(() => validateGithubRepo('../etc/passwd'));
+  assert.equal(maskSecretToken('github_pat_1234567890abcdef'), 'github••••••cdef');
+
+  // 2. Semver & Dual-Track selection
+  assert.ok(compareSemver('2.5.1', '2.5.0') > 0);
+  assert.ok(compareSemver('2.5.0', '2.5.0') === 0);
+  assert.ok(compareSemver('2.4.9', '2.5.0') < 0);
+
+  const manifestSameRuntime = {
+    version: '2.5.1',
+    runtime_version: '1',
+    core: { asset_name: 'faptool-core-v2.5.1.zip', sha256: 'a'.repeat(64), size: 2048 },
+    full: { asset_name: 'FapTool-v2.5.1-win-x64-portable.zip', sha256: 'b'.repeat(64), size: 40000000 },
+  };
+  assert.equal(selectUpdateTrack({ version: '2.5.0', runtime_version: '1' }, manifestSameRuntime).track, 'core');
+  assert.equal(selectUpdateTrack({ version: '2.5.1', runtime_version: '1' }, manifestSameRuntime).track, 'none');
+  assert.equal(
+    selectUpdateTrack(
+      { version: '2.5.0', runtime_version: '1' },
+      { ...manifestSameRuntime, runtime_version: '2' },
+    ).track,
+    'full',
+  );
+
+  // 3. Download redirect allowlist
+  assert.equal(isAllowedDownloadUrl('https://objects.githubusercontent.com/github-production-release-asset/foo'), true);
+  assert.equal(isAllowedDownloadUrl('https://api.github.com/repos/a/b/releases/assets/1'), true);
+  assert.equal(isAllowedDownloadUrl('http://objects.githubusercontent.com/insecure'), false);
+  assert.equal(isAllowedDownloadUrl('https://evil-githubusercontent.com/payload.zip'), false);
+
+  // 4. Zip-Slip and protected user data rejection
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-upd-'));
+  try {
+    const evilZip = new JSZip();
+    evilZip.file('xxxxxxxxxxxx', 'bad');
+    const rawEvilBuf = await evilZip.generateAsync({ type: 'nodebuffer' });
+    // Replace the 12-byte placeholder entry name directly in local + central ZIP headers with '../pwned.txt'
+    const evilBuf = Buffer.from(rawEvilBuf.toString('latin1').replaceAll('xxxxxxxxxxxx', '../pwned.txt'), 'latin1');
+    await assert.rejects(() => safeExtractZipToDir(evilBuf, path.join(tmpRoot, 'out1')), /不安全路徑/);
+
+    const dataZip = new JSZip();
+    dataZip.file('data/config.json', '{"hacked":true}');
+    const dataBuf = await dataZip.generateAsync({ type: 'nodebuffer' });
+    await assert.rejects(() => safeExtractZipToDir(dataBuf, path.join(tmpRoot, 'out2')), /受保護的個人資料路徑/);
+
+    // 5. SHA-256 verification + atomic swap + end-to-end PrivateUpdater (Track 1 Core & Track 2 Full)
+    const installRoot = path.join(tmpRoot, 'portable');
+    const appDir = path.join(installRoot, 'app');
+    const dataDir = path.join(installRoot, 'data');
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'server.cjs'), '// v2.5.0');
+    fs.writeFileSync(path.join(appDir, 'version.json'), JSON.stringify({ version: '2.5.0', runtime_version: '1' }));
+    fs.writeFileSync(path.join(dataDir, 'config.json'), '{"secret":"keep-me"}');
+    fs.writeFileSync(path.join(installRoot, 'portable.flag'), 'portable');
+
+    // Build a valid Track 1 Core ZIP
+    const coreZip = new JSZip();
+    coreZip.file('app/server.cjs', '// v2.5.1');
+    coreZip.file('app/version.json', JSON.stringify({ version: '2.5.1', runtime_version: '1' }));
+    const coreBuf = await coreZip.generateAsync({ type: 'nodebuffer' });
+    const coreSha = computeSha256Hex(coreBuf);
+    assert.equal(verifySha256(coreBuf, coreSha), true);
+    assert.equal(verifySha256(coreBuf, '0'.repeat(64)), false);
+
+    // Build a valid Track 2 Full Portable ZIP
+    const fullZip = new JSZip();
+    fullZip.file('FapTool.exe', 'EXE_V260');
+    fullZip.file('app/server.cjs', '// v2.6.0');
+    fullZip.file('app/version.json', JSON.stringify({ version: '2.6.0', runtime_version: '2' }));
+    const fullBuf = await fullZip.generateAsync({ type: 'nodebuffer' });
+    const fullSha = computeSha256Hex(fullBuf);
+
+    let activeManifest = {
+      version: '2.5.1',
+      runtime_version: '1',
+      notes: '修復翻譯細節',
+      core: { asset_name: 'faptool-core-v2.5.1.zip', sha256: coreSha, size: coreBuf.length },
+      full: { asset_name: 'FapTool-v2.6.0-win-x64-portable.zip', sha256: fullSha, size: fullBuf.length },
+    };
+
+    const cdnAuthSeen: Array<string | null> = [];
+    const mockFetch = (async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = (init?.headers || {}) as Record<string, string>;
+      if (url.endsWith('/releases/latest')) {
+        assert.equal(headers.Authorization, 'Bearer github_pat_private_test_token');
+        return new Response(
+          JSON.stringify({
+            tag_name: `v${activeManifest.version}`,
+            body: activeManifest.notes,
+            assets: [
+              { id: 100, name: 'update-manifest.json', size: 300, url: '' },
+              { id: 101, name: 'faptool-core-v2.5.1.zip', size: coreBuf.length, url: '' },
+              { id: 102, name: 'FapTool-v2.6.0-win-x64-portable.zip', size: fullBuf.length, url: '' },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/releases/assets/100')) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://objects.githubusercontent.com/private/manifest.json' },
+        });
+      }
+      if (url.endsWith('/releases/assets/101')) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://objects.githubusercontent.com/private/core.zip' },
+        });
+      }
+      if (url.endsWith('/releases/assets/102')) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://objects.githubusercontent.com/private/full.zip' },
+        });
+      }
+      if (url.startsWith('https://objects.githubusercontent.com/')) {
+        // Bearer token MUST NEVER be leaked to CDN redirect!
+        cdnAuthSeen.push(headers.Authorization || null);
+        if (url.endsWith('manifest.json')) {
+          return new Response(JSON.stringify(activeManifest), { status: 200 });
+        }
+        if (url.endsWith('core.zip')) {
+          return new Response(new Uint8Array(coreBuf), { status: 200 });
+        }
+        if (url.endsWith('full.zip')) {
+          return new Response(new Uint8Array(fullBuf), { status: 200 });
+        }
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const cfgStore = {
+      update_repo: 'alice/faptool-private',
+      update_token: 'github_pat_private_test_token',
+      update_auto_check: true,
+      update_dismissed_version: '',
+    };
+
+    const updater = new PrivateUpdater({
+      appRoot: appDir,
+      installRoot,
+      isPackagedPortable: true,
+      getConfig: () => cfgStore,
+      saveConfigPatch: (p) => Object.assign(cfgStore, p),
+      fetchFn: mockFetch,
+    });
+
+    // Step A: Check only (MUST NOT mutate disk!)
+    const checkCore = await updater.checkForUpdate({ manual: true });
+    assert.equal(checkCore.update_available, true);
+    assert.equal(checkCore.track, 'core');
+    assert.equal(fs.readFileSync(path.join(appDir, 'server.cjs'), 'utf8'), '// v2.5.0');
+
+    // Step B: User confirms -> Track 1 Core apply swaps app/ atomically and preserves ./data
+    const appliedCore = await updater.applyCheckedUpdate();
+    assert.equal(appliedCore.ok, true);
+    assert.equal(appliedCore.track, 'core');
+    assert.equal(appliedCore.restart_code, 42);
+    assert.equal(fs.readFileSync(path.join(appDir, 'server.cjs'), 'utf8'), '// v2.5.1');
+    assert.equal(fs.readFileSync(path.join(installRoot, 'app.bak', 'server.cjs'), 'utf8'), '// v2.5.0');
+    assert.equal(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8'), '{"secret":"keep-me"}');
+
+    // Step C: Runtime bump -> Track 2 Full Portable stages into .update_full_stage & returns code 43
+    activeManifest = {
+      ...activeManifest,
+      version: '2.6.0',
+      runtime_version: '2',
+      notes: '升級 Node.js 與 FapTool.exe',
+    };
+    const checkFull = await updater.checkForUpdate({ manual: true });
+    assert.equal(checkFull.track, 'full');
+    const appliedFull = await updater.applyCheckedUpdate();
+    assert.equal(appliedFull.ok, true);
+    assert.equal(appliedFull.track, 'full');
+    assert.equal(appliedFull.restart_code, 43);
+    assert.equal(fs.existsSync(path.join(installRoot, '.update_full_stage', 'FapTool.exe')), true);
+    assert.equal(fs.existsSync(path.join(installRoot, '.update_full_pending.json')), true);
+    assert.equal(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8'), '{"secret":"keep-me"}');
+
+    // Confirm CDN NEVER received Bearer token
+    assert.ok(cdnAuthSeen.length >= 4);
+    assert.equal(cdnAuthSeen.every((h) => h === null), true);
+
+    // Direct atomicSwapAppDirectory rejects invalid stage missing server.cjs
+    const badStage = path.join(tmpRoot, 'bad-stage');
+    fs.mkdirSync(badStage, { recursive: true });
+    assert.throws(() => atomicSwapAppDirectory(installRoot, badStage), /缺少 app\/server\.cjs/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('multi-style prompt presets: mild R18 fidelity, legacy config migration, custom style persistence, and automatic JSON contract protection', () => {
+  // 1. Built-in presets include Default (exact original R18 prompt) and Mild R18
+  const builtins = createBuiltinPromptStyles();
+  assert.equal(builtins.length, 2);
+  assert.equal(builtins[0].id, DEFAULT_STYLE_ID);
+  assert.equal(builtins[0].system_prompt, R18_SYSTEM_PROMPT);
+  assert.equal(builtins[0].polish_prompt, TWO_PASS_POLISH_PROMPT);
+  assert.equal(builtins[0].single_polish_prompt, SINGLE_POLISH_PROMPT);
+
+  assert.equal(builtins[1].id, MILD_R18_STYLE_ID);
+  assert.equal(builtins[1].system_prompt, MILD_R18_SYSTEM_PROMPT);
+  assert.equal(builtins[1].polish_prompt, MILD_R18_TWO_PASS_POLISH_PROMPT);
+  assert.equal(builtins[1].single_polish_prompt, MILD_R18_SINGLE_POLISH_PROMPT);
+
+  // Mild R18 must still faithfully translate R18 anatomy/acts while avoiding hardcore profanity/slurs
+  assert.ok(MILD_R18_SYSTEM_PROMPT.includes('肉棒'));
+  assert.ok(MILD_R18_SYSTEM_PROMPT.includes('小穴'));
+  assert.ok(MILD_R18_SYSTEM_PROMPT.includes('精液'));
+  assert.ok(MILD_R18_SYSTEM_PROMPT.includes('高潮'));
+  assert.ok(MILD_R18_SYSTEM_PROMPT.includes('嚴禁刪減、審查或迴避'));
+  assert.ok(MILD_R18_SYSTEM_PROMPT.includes('避免使用三字經髒話'));
+  assert.ok(MILD_R18_SYSTEM_PROMPT.includes('{target_lang}'));
+  assert.ok(MILD_R18_SYSTEM_PROMPT.includes('{glossary_block}'));
+
+  // 2. Minimalist custom style without technical tags or JSON schema gets auto-protected
+  const minimalCustom = {
+    id: 'custom_elegant',
+    name: '古風雅譯',
+    subtitle: '文雅古韻 × 完整成人情節',
+    description: '採用古典雅致詞彙，保留所有親密描寫但語氣典雅。',
+    builtin: false,
+    system_prompt: '請用典雅古風的繁體中文翻譯所有對話與成人情節，語氣細膩溫柔。',
+    polish_prompt: '',
+  };
+  const composedCustom = composeStylePrompts(minimalCustom);
+  assert.equal(composedCustom.styleId, 'custom_elegant');
+  assert.equal(composedCustom.styleName, '古風雅譯');
+  assert.ok(composedCustom.systemPromptTemplate.includes('{target_lang}'));
+  assert.ok(composedCustom.systemPromptTemplate.includes('{glossary_block}'));
+  assert.ok(composedCustom.systemPromptTemplate.includes('__TAG_0__'));
+  assert.ok(composedCustom.systemPromptTemplate.includes('"items"'));
+  // Pass 2 & Single Polish MUST align with the custom style instead of reverting to hardcore polish
+  assert.ok(composedCustom.polishPromptTemplate.includes('古風雅譯'));
+  assert.ok(composedCustom.polishPromptTemplate.includes('典雅古風'));
+  assert.equal(composedCustom.polishPromptTemplate.includes('極致粗鄙重口'), false);
+  assert.ok(composedCustom.singlePolishPromptTemplate.includes('古風雅譯'));
+  assert.equal(composedCustom.singlePolishPromptTemplate.includes('極致粗鄙重口'), false);
+
+  // 3. Legacy config migration & style switching persistence on disk
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-styles-'));
+  try {
+    const cfgPath = path.join(tmpDir, 'config.json');
+    const legacyPrompt = '使用者舊版自訂提示詞：請使用甜美自然繁體中文翻譯 {target_lang} {glossary_block}';
+    fs.writeFileSync(cfgPath, JSON.stringify({ model: 'gemini-3.8-flash', r18_prompt: legacyPrompt }), 'utf8');
+
+    const migrated = loadConfig(cfgPath);
+    assert.equal(migrated.active_style_id, DEFAULT_STYLE_ID);
+    assert.equal(migrated.prompt_styles.length, 2);
+    assert.equal(migrated.prompt_styles[0].system_prompt, legacyPrompt);
+    assert.equal(migrated.r18_prompt, legacyPrompt);
+
+    // Switch to Mild R18 & add custom style
+    const withCustom = normalizePromptStyles([...migrated.prompt_styles, minimalCustom]);
+    saveConfig(cfgPath, {
+      prompt_styles: withCustom,
+      active_style_id: MILD_R18_STYLE_ID,
+    });
+    const afterMild = loadConfig(cfgPath);
+    assert.equal(afterMild.active_style_id, MILD_R18_STYLE_ID);
+    assert.equal(afterMild.r18_prompt, MILD_R18_SYSTEM_PROMPT);
+    assert.equal(afterMild.prompt_styles.length, 3);
+
+    // Switch to custom style
+    saveConfig(cfgPath, { active_style_id: 'custom_elegant' });
+    const afterCustom = loadConfig(cfgPath);
+    assert.equal(afterCustom.active_style_id, 'custom_elegant');
+    assert.equal(afterCustom.r18_prompt, minimalCustom.system_prompt);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('switching translation styles takes effect end-to-end across Pass 1, Pass 2 polish, R18 preview, and single-sentence AI polish', async () => {
+  const capturedSystemPrompts: string[] = [];
+
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      const parsed = JSON.parse(body || '{}') as {
+        messages?: Array<{ role: string; content: string }>;
+      };
+      const sysMsg = parsed.messages?.find((m) => m.role === 'system')?.content || '';
+      const userMsg = parsed.messages?.find((m) => m.role === 'user')?.content || '';
+      capturedSystemPrompts.push(sysMsg);
+
+      let content = '自然流暢的繁體中文潤色譯文♥';
+      const trimmedUser = userMsg.trim();
+      if (trimmedUser.startsWith('[') || trimmedUser.startsWith('{')) {
+        const parsedPayload = JSON.parse(trimmedUser) as
+          | Array<{ id: number; text: string }>
+          | { items?: Array<{ id: number; text: string }> };
+        const arr = Array.isArray(parsedPayload)
+          ? parsedPayload
+          : Array.isArray(parsedPayload.items)
+            ? parsedPayload.items
+            : [];
+        content = JSON.stringify({
+          items: arr.map((it) => ({
+            id: it.id,
+            text: `這是一句完整通過驗證的繁體中文成人劇情譯文編號${it.id}♥`,
+          })),
+        });
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content } }],
+        }),
+      );
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const apiBase = `http://127.0.0.1:${addr.port}/v1`;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-style-e2e-'));
+  try {
+    const sampleEntries = [
+      {
+        text: 'あっ♥ おちんちんが奥まで当たって、すごく気持ちいいのっ……！もう我慢できないよぉ♥',
+        file: 'Map001.json',
+        category: 'dialogue' as const,
+        context: 'event',
+      },
+    ];
+
+    const customStyle = {
+      id: 'custom_soft_poetic',
+      name: '溫柔詩意風',
+      subtitle: '自訂溫柔語氣',
+      description: '溫柔細膩、完整翻譯親密場景。',
+      builtin: false,
+      system_prompt: 'MARKER_CUSTOM_POETIC_STYLE：請用溫柔細膩的繁體中文完整翻譯親密場景。',
+      polish_prompt: '',
+    };
+    const allStyles = [...createBuiltinPromptStyles(), customStyle];
+
+    const makeCfg = (styleId: string): TranslatorConfig => {
+      const active = resolveActivePromptStyle(allStyles, styleId);
+      const composed = composeStylePrompts(active);
+      return {
+        apiBase,
+        apiKeys: ['AIzaSyTestRealLengthKey1234567890'],
+        model: 'gemini-3.8-flash',
+        reasoningEffort: 'none',
+        targetLang: '繁體中文',
+        batchSize: 10,
+        concurrency: 1,
+        maxRetries: 1,
+        timeoutSec: 15,
+        temperature: 0.3,
+        glossary: {},
+        uiPromptTemplate: UI_SYSTEM_PROMPT,
+        r18PromptTemplate: composed.systemPromptTemplate,
+        polishPromptTemplate: composed.polishPromptTemplate,
+        singlePolishPromptTemplate: composed.singlePolishPromptTemplate,
+        styleId: composed.styleId,
+        styleName: composed.styleName,
+        twoPass: true,
+        polishModel: 'gemini-4-hydrogen',
+        polishReasoningEffort: 'none',
+      };
+    };
+
+    // Case A: Default Style -> Pass 1 & Pass 2 both receive Default hardcore prompts
+    capturedSystemPrompts.length = 0;
+    const cacheA = new TranslationCache(path.join(tmpDir, 'cache_default.json'));
+    await translateEntries(sampleEntries, makeCfg(DEFAULT_STYLE_ID), cacheA);
+    assert.equal(capturedSystemPrompts.length, 2, 'Expected Pass 1 + Pass 2 requests for Default style');
+    assert.ok(capturedSystemPrompts[0].includes('<r18_hardcore_rules>'));
+    assert.ok(capturedSystemPrompts[1].includes('極致粗鄙重口'));
+
+    // Case B: Switch to Mild R18 Style -> Pass 1, Pass 2, R18 Preview, and Single Polish ALL use Mild R18
+    capturedSystemPrompts.length = 0;
+    const mildCfg = makeCfg(MILD_R18_STYLE_ID);
+    const cacheB = new TranslationCache(path.join(tmpDir, 'cache_mild.json'));
+    await translateEntries(sampleEntries, mildCfg, cacheB);
+    assert.equal(capturedSystemPrompts.length, 2, 'Expected Pass 1 + Pass 2 requests for Mild style');
+    assert.ok(capturedSystemPrompts[0].includes('<r18_mild_rules>'));
+    assert.ok(capturedSystemPrompts[0].includes('輕量柔情 R18'));
+    assert.ok(capturedSystemPrompts[1].includes('輕量柔情風格'));
+    assert.equal(capturedSystemPrompts[1].includes('極致粗鄙重口'), false);
+
+    // Single Polish under Mild R18
+    capturedSystemPrompts.length = 0;
+    await polishSingleWithAi(sampleEntries[0].text, '初譯句子♥', mildCfg);
+    assert.equal(capturedSystemPrompts.length, 1);
+    assert.ok(capturedSystemPrompts[0].includes('輕量柔情風格'));
+    assert.equal(capturedSystemPrompts[0].includes('極致粗鄙重口'), false);
+
+    // Case C: Switch to Custom Style -> Pass 1, Pass 2, and Preview ALL carry the custom style & valid JSON contract
+    capturedSystemPrompts.length = 0;
+    const customCfg = makeCfg('custom_soft_poetic');
+    const previewRes = await previewR18Samples(sampleEntries, customCfg, 1);
+    assert.equal(previewRes.length, 1);
+    assert.equal(capturedSystemPrompts.length, 2, 'Expected Pass 1 + Pass 2 in previewR18Samples');
+    assert.ok(capturedSystemPrompts[0].includes('MARKER_CUSTOM_POETIC_STYLE'));
+    assert.ok(capturedSystemPrompts[0].includes('"items"'));
+    assert.ok(capturedSystemPrompts[1].includes('溫柔詩意風'));
+    assert.ok(capturedSystemPrompts[1].includes('MARKER_CUSTOM_POETIC_STYLE'));
+    assert.equal(capturedSystemPrompts[1].includes('極致粗鄙重口'), false);
+  } finally {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
 
 

@@ -2,9 +2,17 @@
  * Persistent configuration manager (config.json) + Per-Game Profile (rpgm_game_profile.json).
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { R18_SYSTEM_PROMPT } from './prompts';
+import {
+  createBuiltinPromptStyles,
+  DEFAULT_STYLE_ID,
+  normalizePromptStyles,
+  R18_SYSTEM_PROMPT,
+  resolveActivePromptStyle,
+  type PromptStylePreset,
+} from './prompts';
 
 export interface AppConfig {
   game_dir: string;
@@ -26,9 +34,17 @@ export interface AppConfig {
   auto_glossary_on_translate: boolean;
   glossary_raw: string;
   r18_prompt: string;
+  active_style_id: string;
+  prompt_styles: PromptStylePreset[];
   remote_https_url: string;
   lan_https_port: number;
   access_pin_hash: string;
+  strict_device_lock: boolean;
+  instance_id: string;
+  update_repo: string;
+  update_token: string;
+  update_auto_check: boolean;
+  update_dismissed_version: string;
 }
 
 export const DEFAULT_CONFIG: AppConfig = {
@@ -51,9 +67,17 @@ export const DEFAULT_CONFIG: AppConfig = {
   auto_glossary_on_translate: true,
   glossary_raw: '# 範例：\n# ハルカ=遙\n',
   r18_prompt: R18_SYSTEM_PROMPT,
+  active_style_id: DEFAULT_STYLE_ID,
+  prompt_styles: createBuiltinPromptStyles(),
   remote_https_url: '',
   lan_https_port: 3443,
   access_pin_hash: '',
+  strict_device_lock: false,
+  instance_id: '',
+  update_repo: '',
+  update_token: '',
+  update_auto_check: true,
+  update_dismissed_version: '',
 };
 
 const PER_GAME_KEYS: Array<keyof AppConfig> = [
@@ -64,23 +88,67 @@ const PER_GAME_KEYS: Array<keyof AppConfig> = [
 ];
 
 export function loadConfig(configPath: string): AppConfig {
-  const cfg: AppConfig = { ...DEFAULT_CONFIG };
+  const cfg: AppConfig = {
+    ...DEFAULT_CONFIG,
+    prompt_styles: createBuiltinPromptStyles(),
+  };
+  let needsPersistInstanceId = false;
+  let savedRawStyles: unknown = undefined;
   try {
     if (fs.existsSync(configPath)) {
       const saved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       if (saved && typeof saved === 'object') {
+        savedRawStyles = (saved as Record<string, unknown>).prompt_styles;
         Object.assign(cfg, saved);
       }
     }
   } catch {
     // Fallback to defaults
   }
+  cfg.prompt_styles = normalizePromptStyles(savedRawStyles, cfg.r18_prompt);
+  const activeStyle = resolveActivePromptStyle(cfg.prompt_styles, cfg.active_style_id);
+  cfg.active_style_id = activeStyle.id;
+  cfg.r18_prompt = activeStyle.system_prompt;
+
+  if (!cfg.instance_id || typeof cfg.instance_id !== 'string' || cfg.instance_id.length < 16) {
+    cfg.instance_id = `ft_${crypto.randomBytes(12).toString('hex')}`;
+    needsPersistInstanceId = true;
+  }
+  if (needsPersistInstanceId) {
+    try {
+      fs.mkdirSync(path.dirname(configPath), { recursive: true });
+      fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2), 'utf8');
+    } catch {
+      // Read-only fallback
+    }
+  }
   return cfg;
 }
 
 export function saveConfig(configPath: string, data: Partial<AppConfig>): void {
   const existing = loadConfig(configPath);
-  const merged: AppConfig = { ...existing, ...data };
+  const merged: AppConfig = { ...existing, ...data, instance_id: existing.instance_id };
+  merged.prompt_styles = normalizePromptStyles(merged.prompt_styles, merged.r18_prompt);
+  const activeStyle = resolveActivePromptStyle(merged.prompt_styles, merged.active_style_id);
+  merged.active_style_id = activeStyle.id;
+  // Keep legacy r18_prompt synchronized with active style (and update active style if r18_prompt was explicitly changed without prompt_styles)
+  if (
+    typeof data.r18_prompt === 'string' &&
+    data.r18_prompt.trim() &&
+    data.prompt_styles === undefined &&
+    data.active_style_id === undefined &&
+    data.r18_prompt.trim() !== activeStyle.system_prompt.trim()
+  ) {
+    merged.prompt_styles = merged.prompt_styles.map((s) =>
+      s.id === activeStyle.id
+        ? { ...s, system_prompt: data.r18_prompt!.trim(), updated_at: new Date().toISOString() }
+        : s,
+    );
+    merged.r18_prompt = data.r18_prompt.trim();
+  } else {
+    merged.r18_prompt = activeStyle.system_prompt;
+  }
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
   fs.writeFileSync(configPath, JSON.stringify(merged, null, 2), 'utf8');
 }
 

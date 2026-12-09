@@ -179,21 +179,39 @@ export function deleteSaveSlot(gameDir: string, slot: string): boolean {
  * Hooks both RPG Maker MV (StorageManager webStorage) and MZ (StorageManager forage/zip)
  * so every PC save is preloaded on boot and every phone save is automatically written back to PC.
  */
-export function renderSaveSyncBridgeJs(gid: string, engine: 'MV' | 'MZ'): string {
+export function renderSaveSyncBridgeJs(
+  gid: string,
+  engine: 'MV' | 'MZ',
+  instanceId = '',
+): string {
   const safeGid = JSON.stringify(gid);
   const safeEngine = JSON.stringify(engine);
-  return `/* FapTool Bidirectional PC <-> Phone Save Auto-Sync Bridge (Non-Destructive Runtime Injection) */
+  const safeInstanceId = JSON.stringify(instanceId || '');
+  return `/* FapTool Bidirectional Host <-> Device Save Auto-Sync Bridge (Isolated & Non-Destructive) */
 (function () {
   "use strict";
   if (window.__FAPTOOL_SAVE_SYNC__) return;
 
   var GAME_ID = ${safeGid};
   var ENGINE = ${safeEngine};
+  var INSTANCE_ID = ${safeInstanceId};
   var API_BASE = "/api/saves/" + encodeURIComponent(GAME_ID);
   var slotStore = Object.create(null); // slot -> { data, mtimeMs }
-  var pendingOps = Object.create(null); // slot -> { op: "put"|"del", data?: string }
+  var pendingOps = Object.create(null); // slot -> { op: "put"|"del", data?: string, baseMtimeMs?: number }
+  var hydratedFromHost = false;
+  var revoked = false;
   var syncing = false;
   var lastSyncedAt = 0;
+
+  function buildHeaders(extra) {
+    var h = { "X-Requested-With": "FapTool" };
+    if (INSTANCE_ID) h["X-FapTool-Instance"] = INSTANCE_ID;
+    if (extra) {
+      var ks = Object.keys(extra);
+      for (var i = 0; i < ks.length; i++) h[ks[i]] = extra[ks[i]];
+    }
+    return h;
+  }
 
   function notifyHost(state, detail) {
     try {
@@ -211,6 +229,19 @@ export function renderSaveSyncBridgeJs(gid: string, engine: 'MV' | 'MZ'): string
     } catch (_) {}
   }
 
+  function handleRevoked() {
+    if (revoked) return;
+    revoked = true;
+    slotStore = Object.create(null);
+    pendingOps = Object.create(null);
+    try {
+      if (typeof caches !== "undefined" && caches.delete) {
+        caches.delete("faptool-game-media-v1").catch(function () {});
+      }
+    } catch (_) {}
+    notifyHost("revoked", "此裝置授權已移除或失效，請重新驗證");
+  }
+
   function mvIdToSlot(savefileId) {
     if (savefileId === -1) return "config";
     if (savefileId === 0) return "global";
@@ -223,30 +254,50 @@ export function renderSaveSyncBridgeJs(gid: string, engine: 'MV' | 'MZ'): string
     return s;
   }
 
-  // Synchronous initial hydrate so PC saves exist before SceneManager boots
+  // Synchronous initial hydrate so Host saves exist before SceneManager boots
   function pullBundleSync() {
+    if (revoked) return false;
     try {
       var xhr = new XMLHttpRequest();
       xhr.open("GET", API_BASE + "/bundle", false);
       xhr.setRequestHeader("X-Requested-With", "FapTool");
+      if (INSTANCE_ID) xhr.setRequestHeader("X-FapTool-Instance", INSTANCE_ID);
       xhr.send(null);
+      if (xhr.status === 401) {
+        handleRevoked();
+        return false;
+      }
       if (xhr.status >= 200 && xhr.status < 300) {
         var payload = JSON.parse(xhr.responseText);
-        applyBundle(payload);
+        if (INSTANCE_ID && payload && payload.instanceId && payload.instanceId !== INSTANCE_ID) {
+          notifyHost("offline", "主機識別碼不符，已阻止跨主機存檔混用");
+          return false;
+        }
+        hydratedFromHost = true;
+        applyBundle(payload, true);
         return true;
       }
     } catch (_) {}
     return false;
   }
 
-  function applyBundle(payload) {
+  function applyBundle(payload, replaceMissing) {
     if (!payload || !payload.slots) return;
+    if (INSTANCE_ID && payload.instanceId && payload.instanceId !== INSTANCE_ID) return;
     var incoming = payload.slots;
+    if (replaceMissing) {
+      var oldKeys = Object.keys(slotStore);
+      for (var r = 0; r < oldKeys.length; r++) {
+        if (!incoming[oldKeys[r]] && !pendingOps[oldKeys[r]]) {
+          delete slotStore[oldKeys[r]];
+        }
+      }
+    }
     var keys = Object.keys(incoming);
     for (var i = 0; i < keys.length; i++) {
       var k = sanitizeSlot(keys[i]);
       if (!k) continue;
-      if (pendingOps[k]) continue; // Don't clobber local unsent phone save
+      if (pendingOps[k]) continue; // Don't clobber local unsent save
       var rec = incoming[k];
       if (!rec || typeof rec.data !== "string") continue;
       var cur = slotStore[k];
@@ -255,36 +306,49 @@ export function renderSaveSyncBridgeJs(gid: string, engine: 'MV' | 'MZ'): string
       }
     }
     lastSyncedAt = Date.now();
-    notifyHost("synced", "已同步電腦端 " + Object.keys(slotStore).length + " 個存檔");
+    notifyHost("synced", "已同步主機端 " + Object.keys(slotStore).length + " 個存檔");
   }
 
   function pullBundleAsync() {
+    if (revoked) return Promise.resolve(false);
     return fetch(API_BASE + "/bundle", {
       method: "GET",
       credentials: "same-origin",
-      headers: { "X-Requested-With": "FapTool" }
+      headers: buildHeaders()
     })
-      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (res) {
+        if (res.status === 401) {
+          handleRevoked();
+          return null;
+        }
+        return res.ok ? res.json() : null;
+      })
       .then(function (payload) {
-        if (payload) applyBundle(payload);
-        return true;
+        if (payload) {
+          hydratedFromHost = true;
+          applyBundle(payload, true);
+        }
+        return Boolean(payload);
       })
       .catch(function () {
-        notifyHost("offline", "連線暫時中斷，存檔已暫存於手機");
+        if (!revoked) notifyHost("offline", "連線暫時中斷，存檔已暫存於本裝置");
         return false;
       });
   }
 
   function pushSlotToPc(slot, data) {
+    if (revoked) return Promise.resolve(false);
     var safeSlot = sanitizeSlot(slot);
     if (!safeSlot || typeof data !== "string") return Promise.resolve(false);
+    var prevMtime = slotStore[safeSlot] ? (slotStore[safeSlot].mtimeMs || 0) : 0;
     slotStore[safeSlot] = { data: data, mtimeMs: Date.now() };
-    pendingOps[safeSlot] = { op: "put", data: data };
-    notifyHost("syncing", "正在同步存檔 " + safeSlot + " 至電腦...");
+    pendingOps[safeSlot] = { op: "put", data: data, baseMtimeMs: prevMtime };
+    notifyHost("syncing", "正在同步存檔 " + safeSlot + " 至主機...");
     return flushPending();
   }
 
   function deleteSlotOnPc(slot) {
+    if (revoked) return Promise.resolve(false);
     var safeSlot = sanitizeSlot(slot);
     if (!safeSlot) return Promise.resolve(false);
     delete slotStore[safeSlot];
@@ -296,6 +360,7 @@ export function renderSaveSyncBridgeJs(gid: string, engine: 'MV' | 'MZ'): string
   var activeFlushPromise = null;
 
   function flushPending() {
+    if (revoked) return Promise.resolve(false);
     if (syncing && activeFlushPromise) return activeFlushPromise;
     var slots = Object.keys(pendingOps);
     if (slots.length === 0) return Promise.resolve(true);
@@ -304,6 +369,7 @@ export function renderSaveSyncBridgeJs(gid: string, engine: 'MV' | 'MZ'): string
     var chain = Promise.resolve();
     slots.forEach(function (slot) {
       chain = chain.then(function () {
+        if (revoked) return;
         var task = pendingOps[slot];
         if (!task) return;
         if (task.op === "put") {
@@ -311,27 +377,42 @@ export function renderSaveSyncBridgeJs(gid: string, engine: 'MV' | 'MZ'): string
             method: "PUT",
             credentials: "same-origin",
             keepalive: true,
-            headers: {
-              "Content-Type": "application/json",
-              "X-Requested-With": "FapTool"
-            },
-            body: JSON.stringify({ data: task.data })
+            headers: buildHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ data: task.data, baseMtimeMs: task.baseMtimeMs || 0 })
           }).then(function (res) {
-            if (!res.ok) throw new Error("HTTP " + res.status);
-            return res.json();
-          }).then(function (meta) {
-            if (pendingOps[slot] === task) delete pendingOps[slot];
-            if (slotStore[slot] && meta && meta.mtimeMs) {
-              slotStore[slot].mtimeMs = meta.mtimeMs;
+            if (res.status === 401) {
+              handleRevoked();
+              throw new Error("REVOKED");
             }
+            if (res.status === 409) {
+              // Another device saved newer data on this slot — keep host's newer copy instead of clobbering
+              return res.json().then(function (conflict) {
+                if (pendingOps[slot] === task) delete pendingOps[slot];
+                if (conflict && conflict.latest && typeof conflict.latest.data === "string") {
+                  slotStore[slot] = { data: conflict.latest.data, mtimeMs: conflict.latest.mtimeMs || Date.now() };
+                }
+                notifyHost("synced", "偵測到主機已有更新存檔，已保留最新版本避免覆蓋");
+              });
+            }
+            if (!res.ok) throw new Error("HTTP " + res.status);
+            return res.json().then(function (meta) {
+              if (pendingOps[slot] === task) delete pendingOps[slot];
+              if (slotStore[slot] && meta && meta.mtimeMs) {
+                slotStore[slot].mtimeMs = meta.mtimeMs;
+              }
+            });
           });
         } else {
           return fetch(API_BASE + "/" + encodeURIComponent(slot), {
             method: "DELETE",
             credentials: "same-origin",
             keepalive: true,
-            headers: { "X-Requested-With": "FapTool" }
+            headers: buildHeaders()
           }).then(function (res) {
+            if (res.status === 401) {
+              handleRevoked();
+              throw new Error("REVOKED");
+            }
             if (!res.ok && res.status !== 404) throw new Error("HTTP " + res.status);
             if (pendingOps[slot] === task) delete pendingOps[slot];
           });
@@ -343,15 +424,16 @@ export function renderSaveSyncBridgeJs(gid: string, engine: 'MV' | 'MZ'): string
       .then(function () {
         syncing = false;
         activeFlushPromise = null;
+        if (revoked) return false;
         lastSyncedAt = Date.now();
-        notifyHost("synced", "存檔已自動寫回電腦");
+        notifyHost("synced", "存檔已自動寫回主機");
         if (Object.keys(pendingOps).length > 0) return flushPending();
         return true;
       })
       .catch(function () {
         syncing = false;
         activeFlushPromise = null;
-        notifyHost("offline", "待重新連線後自動補傳至電腦");
+        if (!revoked) notifyHost("offline", "待重新連線後自動補傳至主機");
         return false;
       });
     return activeFlushPromise;
@@ -385,6 +467,10 @@ export function renderSaveSyncBridgeJs(gid: string, engine: 'MV' | 'MZ'): string
         if (slot && slotStore[slot]) {
           return Promise.resolve(slotStore[slot].data);
         }
+        // When hydrated from host, host is strictly authoritative (prevents stale cross-session browser storage leakage)
+        if (hydratedFromHost) {
+          return Promise.reject(new Error("Save not found on host: " + saveName));
+        }
         if (origLoadFromForage) return origLoadFromForage(saveName);
         return Promise.reject(new Error("Save not found: " + saveName));
       };
@@ -392,6 +478,7 @@ export function renderSaveSyncBridgeJs(gid: string, engine: 'MV' | 'MZ'): string
       SM.forageExists = function (saveName) {
         var slot = sanitizeSlot(saveName);
         if (slot && slotStore[slot]) return true;
+        if (hydratedFromHost) return false;
         return origForageExists ? origForageExists(saveName) : false;
       };
 
@@ -439,6 +526,7 @@ export function renderSaveSyncBridgeJs(gid: string, engine: 'MV' | 'MZ'): string
           } catch (_) {}
           return raw;
         }
+        if (hydratedFromHost) return null;
         return origMvLoad(savefileId);
       };
 
@@ -446,6 +534,7 @@ export function renderSaveSyncBridgeJs(gid: string, engine: 'MV' | 'MZ'): string
         SM.webStorageExists = function (savefileId) {
           var slot = mvIdToSlot(savefileId);
           if (slotStore[slot]) return true;
+          if (hydratedFromHost) return false;
           return origMvExists(savefileId);
         };
       }

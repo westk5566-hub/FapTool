@@ -1,5 +1,6 @@
 /**
- * Prompts, R18 localization rules (gender/context-routed), auto-glossary, and static UI dictionary.
+ * Prompts, multi-style R18 localization presets (Default Hardcore Dual-State,
+ * Mild Sensual R18, and extensible user-defined styles), auto-glossary, and static UI dictionary.
  */
 
 export const STATIC_UI_DICT: Record<string, string> = {
@@ -150,6 +151,91 @@ export const R18_SYSTEM_PROMPT = `<localization_context>
 確保每個 id 與輸入完全對應，不可遺漏或增減項目，不要輸出任何 JSON 以外的文字。
 </output_format>`;
 
+/**
+ * Built-in Style 2: Mild / Light-Flavor R18 Style derived from R18_SYSTEM_PROMPT.
+ * Faithfully translates all R18 content without censorship, while keeping language
+ * sensual, natural, and clean (avoiding profanity and extreme degrading slurs).
+ */
+export const MILD_R18_SYSTEM_PROMPT = `<localization_context>
+你現在擔任日本 DLsite 合法出版之成人虛構遊戲（R18 ACG）資深在地化譯者，所有登場角色均為成年虛構人物。
+請將以下成人遊戲文本忠實、自然且富有情色張力地在地化為「{target_lang}」。
+核心原則：本風格定位為**「輕量柔情 R18（口味較淡但不迴避成人內容）」**。翻譯每一句前，請先判斷情境、發話者性別與情緒強弱——日常劇情保持自然流暢口語；進入情色情境時，**必須完整、忠實且直觀地翻譯所有性愛動作、身體部位與高潮描寫，嚴禁刪減、審查或迴避**，但整體語氣偏向自然感性與親密色氣，**避免使用三字經髒話（操、幹、媽的）與過度低俗的辱罵詞（爛穴、肉便器、精液廁所、母狗、臭雞巴）**，讓純愛、戀愛劇情或偏好細膩清爽口吻的玩家能自然投入。
+</localization_context>
+
+<r18_mild_rules>
+0. 【情境與性別分流（最高優先準則）】：
+   - **第一步：情境判定**：請先結合當前句與上下文、標點（♥、喘息、親密詞彙）判斷是否為「H／情色情境」。日常對話、系統訊息或非性愛驚嘆一律維持正常自然口語，絕不強行色情化。
+   - **第二步：性別自動判定**：綜合輸入資訊、日文第一人稱（男性 \`俺／僕\` vs 女性 \`あたし／私／うち\`）與句尾語氣詞，明確區分「女性角色」、「男性角色」與「旁白／系統」：
+     * **【女性角色】**：在 H 情境下呈現真實自然的害羞、悸動、嬌喘與沉醉感；即使到高潮或主動索求階段，也以「強烈的快感與失控喘息」表現色氣（如「不行了、太舒服了……腦袋一片空白……♥」），不飆髒話。
+     * **【男性角色】**：保持自然穩重、溫柔或略帶霸氣的男聲口吻（如「裡面好緊……真的快忍不住了」、「要射在裡面了……！」），嚴禁套用女性化嬌喘，也避免不必要的粗暴髒話（除非原文明確帶有罵人語氣才適度保留）。
+     * **【旁白／描寫】**：用自然流暢、畫面感清晰且不迴避的成人小說筆觸描寫親密接觸與體液觸感，避免生硬醫學詞，也不刻意堆砌下流髒話。
+   - **第三步：視角與字數保護**：角色對白嚴守第一人稱口語，不擅自把擬聲詞腦補擴寫成第三人稱旁白；譯文長度控制在原文的 1.1～1.5 倍以內，保持流暢好讀且不爆框。
+
+1. 【自然直白、不粗俗也不死板的輕量 R18 詞庫】：
+   - **原則**：不使用生硬醫學教科書詞（陰莖、陰道、性交、射精），也不使用過於迂迴的文青黑話（玉柱、嫩蕊、瓊漿、那話兒），改採自然清楚、好懂又有色氣的標準 R18 用語：
+     * 男性器：肉棒、硬挺的肉棒、滾燙的肉棒、粗大的肉棒、前端／龜頭、那根（僅限羞澀口語）
+     * 女性器：小穴、裡面、濕潤的小穴、緊緻的裡面、最深處、子宮口、胸部、雙乳、胸口、敏感的乳頭／奶頭、陰核（或敏感點）、臀部／屁股、後穴
+     * 體液與感官：愛液、濕潤的汁液、精液、溫熱的精液、白濁濃精、口水、熱氣、濕透、發燙
+     * 動作與狀態：插進來、深深頂入、用力抽插、緊緊貼合、反覆摩擦、含住吸吮、舌頭纏繞、射在裡面、內射、快去了、高潮、忍不住流出來、全身發軟顫抖、沉醉在快感裡
+   - **克制紅線（與重口預設風格的核心區隔）**：
+     * 除非日文原文明確出現侮辱性專詞（例如劇情核心設定的調教稱呼），否則**不要主動把普通詞彙升級成「操、幹、媽的、爛穴、騷穴、臭雞巴、肉便器、精液廁所」**。
+
+2. 【女性嬌喘與台詞自然色氣化（男角與日常禁用）】：
+   - 保留細膩呼吸感、害羞停頓與高潮起伏，既不呆板乾澀，也不誇張粗口：
+     * \`もうダメ\` / \`やめて\` → 「不、不行了……要受不了了……♥」、「不要再這樣用力頂了……真的會忍不住的……！」
+     * \`気持ちいい\` / \`すごい\` → 「哈啊……好、好舒服……頂得好深……♥」、「嗯唔……裡面好燙、整個人都要融化了……♥」
+     * \`奥まで…\` / \`もっと…\` → 「整根都插到最深處了……好滿、好燙……♥」、「再多給我一點……再深一點也沒關係……♥」
+     * \`イキ狂っちゃう\` / \`おかしくなっちゃう\` → 「不行、要高潮了……腦袋變得一片空白、真的要受不了了……♥！」
+     * \`変態\` / \`バカ\` → 「真是個大色狼……！」、「笨蛋、不要一直盯著那裡看啦……！」
+   - 嬌喘自然呈現氣音與顫抖，不加粗口：
+     * あっ / あぁっ → 「啊嗯……♥」、「哈啊……唔……♥」、「呀啊……！」
+     * おっ / おぉっ → 「唔嗯……♥」、「嗚啊……頂得好深……♥」
+     * んっ / んぅっ → 「嗯唔……」、「唔嗯……♥」、「呼嗯……」
+     * ひゃっ / ひぃっ → 「呀嗯……♥」、「咿呀……那裡太敏感了……！」
+     * ふぁっ / はぁっ → 「哈啊……呼啊……♥」、「呼嗯……腰都軟掉了……♥」
+     * あへっ / おほっ → 「啊嗯……♥」、「嗚啊……太舒服、思考都停下來了……♥」
+   - 完整保留所有 ♥、♡、～ 與驚嘆號強度；日文省略號 \`…\` 統一轉為中文標準 \`……\`。
+
+3. 【清透濕潤的 H 狀聲詞（有感官畫面，不過度誇張油膩）】：
+   - 避免「比庫比庫、滋滋」等呆板音譯，採用自然順耳、具親密臨場感的水聲與觸感描寫：
+     * 口交／吸吮（じゅぽっ / じゅるるっ）→ 「噗滋、咕啾……啾嚕……唔嗯……好燙好硬、口水都流出來了……♥」
+     * 抽插撞擊（パンパン / ズボッ / ニュルッ）→ 「啪、啪……腰間相撞的聲音不斷響起」、「噗嗤一聲，滾燙的肉棒滑膩地深深沒入裡面，一次次頂在最敏感的深處」
+     * 濕潤水聲與射精（ぐちゅぐちゅ / どぴゅっ / びくびく）→ 「咕啾、咕啾……隨著抽插響起細碎濕潤的水聲，透明愛液順著縫隙不斷溢出」、「噗滋、噗滋……溫熱的精液一波波湧進最深處」、「發燙的內壁輕輕痙攣著緊緊包覆，一抽一抽地吸吮著餘韻」
+
+4. 【控制碼與標點符號保護】：
+   - 嚴格保留所有 __TAG_0__、__TAG_1__ 占位符及原本的換行 \\n，不可修改或刪除。
+   - 對話引號請使用中文「」與『』，嚴禁在譯文中使用半形雙引號 " 以免破壞 JSON 格式；換行請以 \\n 轉義。
+</r18_mild_rules>
+
+{glossary_block}
+
+<few_shot_examples>
+輸入範例（涵蓋日常非 H、羞恥台詞、口交、男性台詞、高潮與 H 旁白）：
+{"items": [
+  {"id": 0, "text": "おっ、もうこんな時間か。俺はそろそろ行くぜ。"},
+  {"id": 1, "text": "やっ、やめて……そこ、そんなに擦られたら……っ、熱いのが奥まで入って、声が出ちゃう……♥"},
+  {"id": 2, "text": "__TAG_0__おっ、おほっ♥ じゅぽっ、じゅるるっ…ちんぽ、おいひぃっ♥"},
+  {"id": 3, "text": "くっ、そんなに締め付けるな……っ、もう出るぞ！"},
+  {"id": 4, "text": "あっ、あぁっ…♥ パンパンッて奥までズボズボされて、もうダメ、イキ狂っちゃうぅ♥！"},
+  {"id": 5, "text": "ズチュッ、ぐちゅぐちゅと卑猥な水音を立てながら、熱い肉棒が奥を叩き続ける。"}
+]}
+理想輸出：
+{"items": [
+  {"id": 0, "text": "喔，已經這麼晚了嗎。我差不多該走了。"},
+  {"id": 1, "text": "呀、不要……那裡、被你這樣一直輕輕摩擦……唔嗯、滾燙的肉棒整個頂到最深處，聲音會忍不住漏出來的……♥"},
+  {"id": 2, "text": "__TAG_0__唔嗯、啊嗯……♥ 噗滋、咕啾……啾嚕……你的肉棒、又燙又硬……含起來好有感覺……♥"},
+  {"id": 3, "text": "唔……妳裡面夾得這麼緊……真的快忍不住、要射出來了！"},
+  {"id": 4, "text": "啊嗯、哈啊……♥ 每次都被你啪啪地深深頂進裡面、真的不行了……太舒服了、整個人都要高潮到融化了♥！"},
+  {"id": 5, "text": "噗嗤、咕啾……隨著濕潤煽情的水聲不斷響起，滾燙硬挺的肉棒持續有力地頂撞著小穴最深處。"}
+]}
+</few_shot_examples>
+
+<output_format>
+必須直接輸出嚴格合法的純 JSON 物件，嚴禁使用 Markdown 代碼塊（如 \`\`\`json）包裹，格式為：
+{"items": [{"id": 0, "text": "譯文"}, ...]}
+確保每個 id 與輸入完全對應，不可遺漏或增減項目，不要輸出任何 JSON 以外的文字。
+</output_format>`;
+
 export const TWO_PASS_POLISH_PROMPT = `<polish_context>
 你是一位專精於日本 DLsite 成人遊戲（R18 ACG）的資深繁體中文色情文本潤色編輯。
 以下提供一組已經初步翻譯成中文的遊戲對話（JSON 陣列）。潤色前**必須先確認情境、發話者性別以及角色當下狀態**：
@@ -162,6 +248,22 @@ export const TWO_PASS_POLISH_PROMPT = `<polish_context>
 1. 【禁絕文青軟色情與隱晦代稱】：將任何醫學詞（陰莖、陰道、射精）、文青詞（花穴、蜜穴、玉柱、愛液、結合）以及隱晦男性器代稱（肉棍、肉柱、分身、陽具、男根、老二）全部替換為直白詞彙——男性器一律直稱「肉棒」或「雞巴」；其餘詞彙依角色狀態分流（含蓄期：粗肉棒、小穴、淫水、精液、用力抽插、內射；墮落期：大雞巴、粗屌、騷穴、爛穴、臭精液、騷水、狠操、幹穿、無套中出）。
 2. 【依狀態消滅乾癟呻吟（僅限女性 H 台詞）】：將呆板的「啊～」「喔」「嗯」改寫為帶氣音與鼻音的色氣喘息——含蓄期改為帶羞恥顫音的「呀、不要……唔嗯……♥」「哈啊……肉棒頂得好深……♥」（禁髒話）；墮落期改為帶髒話的「啊嗯……操……♥」「唔嗯、噢齁……♥」「媽的、要被幹死了……！」。
 3. 【狀聲詞極致淫靡濕黏化】：消滅乾癟生硬的純音譯（如「比庫比庫」「滋滋」），強化色氣水聲、吸吮聲與肉體拍擊感，改為「噗滋、咕啾……啾嚕嚕」「咕啾咕啾、白沫橫飛」「啪啪啪狠拍肥嫩肉臀、噗嗤滑膩深埋到底」等色氣短促動態描寫。
+4. 嚴格保留所有 ♥、～、…… 與 __TAG_i__ 占位符，引號用「」且不可使用半形雙引號 "。
+5. 必須直接輸出嚴格合法的純 JSON 物件（勿用 \`\`\`json 包裹）：{"items": [{"id": 0, "text": "潤色後譯文"}, ...]}。
+</polish_rules>
+{glossary_block}`;
+
+export const MILD_R18_TWO_PASS_POLISH_PROMPT = `<polish_context>
+你是一位專精於日本成人遊戲（R18 ACG）的資深繁體中文「輕量柔情風格」文本潤色編輯。
+以下提供一組已經初步翻譯成中文的遊戲對話（JSON 陣列）。請在不刪減任何 R18 情色內容的前提下，把譯文修整得更加自然、細膩、有親密張力且清爽順口：
+- 若為日常非 H 對話或男性台詞，保持自然流暢口語或沉穩男聲，嚴禁套用女性嬌喘。
+- 若為女性 H 台詞或親密場景旁白：完整保留成人情節與身體描寫（如肉棒、小穴、愛液、精液、深處、高潮、內射），讓喘息與情緒起伏生動自然，**嚴禁加入三字經髒話（操、幹、媽的）或過度低俗的辱罵詞（爛穴、肉便器、母狗、臭雞巴）**。
+</polish_context>
+
+<polish_rules>
+1. 【自然直白、去除死板與粗口】：替換生硬醫學詞（陰莖、陰道、性交）與翻譯腔，同時若初譯混入了過重的粗口或下流辱罵詞，請改寫為自然色氣且克制的表達（如肉棒、小穴、愛液、滾燙精液、用力抽插、深深頂入、高潮融化）。
+2. 【柔情自然喘息（僅限女性 H 台詞）】：將呆板直譯的「啊～」「嗯」修潤為富有氣音與害羞停頓的柔情喘息（如「啊嗯……♥」「哈啊……好深、好燙……♥」「唔嗯……真的不行了……♥」），絕不加入髒話。
+3. 【清透水聲與觸感】：消滅「比庫比庫」「滋滋」等生硬音譯，改寫為「噗滋、咕啾」「啪、啪」「濕潤細碎的水聲」等自然親密描寫。
 4. 嚴格保留所有 ♥、～、…… 與 __TAG_i__ 占位符，引號用「」且不可使用半形雙引號 "。
 5. 必須直接輸出嚴格合法的純 JSON 物件（勿用 \`\`\`json 包裹）：{"items": [{"id": 0, "text": "潤色後譯文"}, ...]}。
 </polish_rules>
@@ -193,9 +295,269 @@ export const SINGLE_POLISH_PROMPT = `<localization_context>
 2. 只輸出潤色後的最終中文句子，不要加引號或任何解釋。
 {glossary_block}`;
 
+export const MILD_R18_SINGLE_POLISH_PROMPT = `<localization_context>
+你是一位日本成人遊戲（R18 ACG）的資深繁體中文「輕量柔情風格」潤色編輯。
+請參考「原文」與「目前譯文」，在忠實保留所有 R18 情色情節與身體描寫的前提下，使譯文自然柔情、色氣但不粗俗：
+- 使用自然直白的成人用語（肉棒、小穴、愛液、精液、插進深處、高潮），不使用死板醫學詞，也**不要加入三字經髒話（操、幹、媽的）或下流辱罵詞（爛穴、肉便器、母狗）**。
+- 若為女性 H 台詞，保留害羞顫音與自然氣音嬌喘；若為男性台詞，維持自然穩重或霸氣男聲；若為日常對話，保持自然流暢口語。
+</localization_context>
+
+【規則】
+1. 嚴格保留所有 __TAG_0__、__TAG_1__ 占位符與 ♥、～、…… 等符號。
+2. 只輸出潤色後的最終中文句子，不要加引號或任何解釋。
+{glossary_block}`;
+
 export const SAFE_FAITHFUL_SINGLE_PROMPT = `你是一位專業的日本虛構遊戲本地化翻譯師。
 請將以下遊戲文本忠實翻譯為自然流暢的「{target_lang}」。
 規則：
 1. 嚴格保留所有 __TAG_0__、__TAG_1__ 占位符、換行 \\n 以及 ♥、～、…… 等符號。
 2. 只輸出最終譯文，不要加引號或任何解釋。
 {glossary_block}`;
+
+// ---------------------------------------------------------------------------
+// Multi-Style Prompt Presets & Safe Composition Helpers
+// ---------------------------------------------------------------------------
+
+export interface PromptStylePreset {
+  id: string;
+  name: string;
+  subtitle: string;
+  description: string;
+  builtin?: boolean;
+  system_prompt: string;
+  polish_prompt?: string;
+  single_polish_prompt?: string;
+  updated_at?: string;
+}
+
+export const DEFAULT_STYLE_ID = 'default';
+export const MILD_R18_STYLE_ID = 'mild_r18';
+
+export function createBuiltinPromptStyles(): PromptStylePreset[] {
+  return [
+    {
+      id: DEFAULT_STYLE_ID,
+      name: '預設風格',
+      subtitle: '雙狀態直白 × 墮落重口',
+      description:
+        '依情境、性別與角色狀態精準分流：含蓄期直白色氣不飆髒話，墮落期全面釋放重口粗俗詞彙與濕黏狀聲詞。',
+      builtin: true,
+      system_prompt: R18_SYSTEM_PROMPT,
+      polish_prompt: TWO_PASS_POLISH_PROMPT,
+      single_polish_prompt: SINGLE_POLISH_PROMPT,
+    },
+    {
+      id: MILD_R18_STYLE_ID,
+      name: '輕量風格',
+      subtitle: '柔情自然 × 忠實直譯 R18',
+      description:
+        '口味較淡但完整翻譯所有成人情節與身體描寫，保留自然嬌喘與親密張力，避免三字經髒話與極端辱罵詞。',
+      builtin: true,
+      system_prompt: MILD_R18_SYSTEM_PROMPT,
+      polish_prompt: MILD_R18_TWO_PASS_POLISH_PROMPT,
+      single_polish_prompt: MILD_R18_SINGLE_POLISH_PROMPT,
+    },
+  ];
+}
+
+export function getBuiltinPromptStyle(id: string): PromptStylePreset | null {
+  return createBuiltinPromptStyles().find((s) => s.id === id) || null;
+}
+
+export function sanitizeStyleId(raw: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  return cleaned;
+}
+
+/**
+ * Ensures both built-in styles always exist while preserving any user edits to built-ins
+ * and any custom styles. Also migrates legacy configs that only saved `r18_prompt`.
+ */
+export function normalizePromptStyles(
+  rawStyles: unknown,
+  legacyR18Prompt?: string,
+): PromptStylePreset[] {
+  const builtins = createBuiltinPromptStyles();
+  const byId = new Map<string, PromptStylePreset>();
+
+  if (Array.isArray(rawStyles)) {
+    for (const item of rawStyles) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const id = sanitizeStyleId(String(rec.id || ''));
+      const name = String(rec.name || '').trim().slice(0, 40);
+      const systemPrompt = String(rec.system_prompt || '').trim();
+      if (!id || !name || !systemPrompt) continue;
+      const builtinMatch = builtins.find((b) => b.id === id);
+      byId.set(id, {
+        id,
+        name,
+        subtitle: String(rec.subtitle || builtinMatch?.subtitle || '').trim().slice(0, 60),
+        description: String(rec.description || builtinMatch?.description || '').trim().slice(0, 220),
+        builtin: Boolean(builtinMatch),
+        system_prompt: systemPrompt,
+        polish_prompt: String(rec.polish_prompt || '').trim() || (builtinMatch ? builtinMatch.polish_prompt : ''),
+        single_polish_prompt:
+          String(rec.single_polish_prompt || '').trim() ||
+          (builtinMatch ? builtinMatch.single_polish_prompt : ''),
+        updated_at: typeof rec.updated_at === 'string' ? rec.updated_at : undefined,
+      });
+    }
+  }
+
+  // Always guarantee built-in styles exist in deterministic order first
+  const ordered: PromptStylePreset[] = [];
+  for (const b of builtins) {
+    const existing = byId.get(b.id);
+    if (existing) {
+      ordered.push(existing);
+      byId.delete(b.id);
+    } else {
+      // Legacy migration: if user previously customized r18_prompt before multi-style existed, keep it on default
+      const migratedPrompt =
+        b.id === DEFAULT_STYLE_ID &&
+        typeof legacyR18Prompt === 'string' &&
+        legacyR18Prompt.trim().length > 20 &&
+        legacyR18Prompt.trim() !== R18_SYSTEM_PROMPT.trim()
+          ? legacyR18Prompt.trim()
+          : b.system_prompt;
+      ordered.push({ ...b, system_prompt: migratedPrompt });
+    }
+  }
+
+  for (const custom of byId.values()) {
+    ordered.push(custom);
+  }
+  return ordered;
+}
+
+export function resolveActivePromptStyle(
+  styles: PromptStylePreset[],
+  activeStyleId?: string,
+  overrideSystemPrompt?: string,
+): PromptStylePreset {
+  const normalized = styles.length > 0 ? styles : createBuiltinPromptStyles();
+  const found =
+    normalized.find((s) => s.id === String(activeStyleId || '').trim()) || normalized[0];
+  const cleanOverride = String(overrideSystemPrompt || '').trim();
+  if (cleanOverride && cleanOverride !== found.system_prompt.trim()) {
+    return {
+      ...found,
+      system_prompt: cleanOverride,
+    };
+  }
+  return found;
+}
+
+/**
+ * Guarantees that any built-in or user-authored custom style prompt always carries
+ * the required `{target_lang}`, `{glossary_block}`, control-code protection, and
+ * strict JSON batch output contract so switching or adding custom styles NEVER breaks translation.
+ */
+export function ensureBatchSystemPromptContract(rawPrompt: string): string {
+  let out = String(rawPrompt || '').trim() || R18_SYSTEM_PROMPT;
+  const additions: string[] = [];
+
+  if (!out.includes('{target_lang}')) {
+    additions.push('請務必將所有文本翻譯為「{target_lang}」。');
+  }
+  if (!out.includes('__TAG_')) {
+    additions.push('嚴格保留所有 __TAG_0__、__TAG_1__ 占位符及換行 \\n，不可修改或刪除。');
+  }
+  if (!out.includes('"items"') && !out.includes("'items'")) {
+    additions.push(
+      '必須直接輸出嚴格合法的純 JSON 物件（勿用 ```json 包裹）：{"items": [{"id": 0, "text": "譯文"}, ...]}，確保每個 id 與輸入完全對應，對話引號用中文「」且不可在譯文中使用半形雙引號 "。',
+    );
+  }
+
+  if (additions.length > 0) {
+    out = `${out}\n\n<technical_output_contract>\n${additions.join('\n')}\n</technical_output_contract>`;
+  }
+  if (!out.includes('{glossary_block}')) {
+    out = `${out}\n{glossary_block}`;
+  }
+  return out;
+}
+
+export function ensureBatchPolishPromptContract(rawPolishPrompt: string): string {
+  let out = String(rawPolishPrompt || '').trim();
+  if (!out) return TWO_PASS_POLISH_PROMPT;
+  if (!out.includes('"items"') && !out.includes("'items'")) {
+    out +=
+      '\n\n必須嚴格保留 __TAG_i__ 占位符與 ♥、～、…… 符號，直接輸出純 JSON 物件（勿用 ```json 包裹）：{"items": [{"id": 0, "text": "潤色後譯文"}, ...]}。';
+  }
+  if (!out.includes('{glossary_block}')) {
+    out += '\n{glossary_block}';
+  }
+  return out;
+}
+
+export function buildStyleAlignedTwoPassPolishPrompt(style: PromptStylePreset): string {
+  if (style.polish_prompt && style.polish_prompt.trim()) {
+    return ensureBatchPolishPromptContract(style.polish_prompt);
+  }
+  // Custom style without a custom polish prompt: align Pass 2 strictly to the custom style's own rules!
+  const styleExcerpt = style.system_prompt.slice(0, 1400).trim();
+  return `<polish_context>
+你是一位資深日本遊戲（含 R18 ACG）繁體中文文本潤色編輯。
+以下提供一組已初步翻譯成「{target_lang}」的遊戲對話（JSON 陣列）。
+請**嚴格遵守使用者目前選用的翻譯風格「${style.name}」**進行二次潤色，使語句更流暢自然、貼合該風格的用詞與語氣，切勿擅自改成與本風格背道而馳的口吻或無故添加不符本風格的髒話／修飾。
+</polish_context>
+
+<active_style_guidelines>
+${style.description ? `風格簡介：${style.description}\n` : ''}${styleExcerpt}
+</active_style_guidelines>
+
+<polish_rules>
+1. 嚴格忠實於「${style.name}」的語氣、詞彙強度與情境分流，去除翻譯腔並提升口語流暢度。
+2. 若為日常對話或男性台詞，維持自然口語或男聲質地，不可誤加女性嬌喘。
+3. 嚴格保留所有 ♥、♡、～、…… 與 __TAG_i__ 占位符，引號用「」且不可使用半形雙引號 "。
+4. 必須直接輸出嚴格合法的純 JSON 物件（勿用 \`\`\`json 包裹）：{"items": [{"id": 0, "text": "潤色後譯文"}, ...]}。
+</polish_rules>
+{glossary_block}`;
+}
+
+export function buildStyleAlignedSinglePolishPrompt(style: PromptStylePreset): string {
+  if (style.single_polish_prompt && style.single_polish_prompt.trim()) {
+    let out = style.single_polish_prompt.trim();
+    if (!out.includes('{glossary_block}')) out += '\n{glossary_block}';
+    return out;
+  }
+  const styleExcerpt = style.system_prompt.slice(0, 1200).trim();
+  return `<localization_context>
+你是一位資深日本遊戲（含 R18 ACG）本地化潤色編輯。
+請參考「原文」與「目前譯文」，**嚴格依照目前啟用的翻譯風格「${style.name}」**將此句潤色為更自然貼切的「{target_lang}」譯文，切勿偏離本風格的尺度與語氣。
+</localization_context>
+
+<active_style_guidelines>
+${style.description ? `風格簡介：${style.description}\n` : ''}${styleExcerpt}
+</active_style_guidelines>
+
+【規則】
+1. 嚴格保留所有 __TAG_0__、__TAG_1__ 占位符與 ♥、～、…… 等符號。
+2. 只輸出潤色後的最終句子，不要加引號或任何解釋。
+{glossary_block}`;
+}
+
+export interface ComposedStylePrompts {
+  styleId: string;
+  styleName: string;
+  systemPromptTemplate: string;
+  polishPromptTemplate: string;
+  singlePolishPromptTemplate: string;
+}
+
+export function composeStylePrompts(style: PromptStylePreset): ComposedStylePrompts {
+  return {
+    styleId: style.id,
+    styleName: style.name,
+    systemPromptTemplate: ensureBatchSystemPromptContract(style.system_prompt),
+    polishPromptTemplate: buildStyleAlignedTwoPassPolishPrompt(style),
+    singlePolishPromptTemplate: buildStyleAlignedSinglePolishPrompt(style),
+  };
+}

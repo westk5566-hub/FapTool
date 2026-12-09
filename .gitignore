@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Personal & runtime user data (never commit or bundle)
+.env
+.env.local
+config.json
+library.json
+trusted_devices.json
+data/
+assets/
+covers/
+*.pem
+*.key
+
+# Build & packaging outputs
+dist/
+dust/
+release/
+release-build/
+windows/bin/
+windows/obj/
+
+# Local test / automation artifacts
+.playwright-cli/
+demo_game/save/
+*.log

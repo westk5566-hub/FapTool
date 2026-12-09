@@ -94,7 +94,7 @@ export function renderPortalHtml(
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
-  <title>FapTool · 行動遊戲書庫</title>
+  <title>FapTool · 遠端遊戲書庫</title>
   <style>
     :root {
       --bg: #0b0d12;
@@ -128,7 +128,7 @@ export function renderPortalHtml(
       padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
     }
     .topbar-inner {
-      max-width: 780px;
+      max-width: 1120px;
       margin: 0 auto;
       display: flex;
       align-items: center;
@@ -172,23 +172,24 @@ export function renderPortalHtml(
       font-weight: 600;
     }
     .wrap {
-      max-width: 780px;
+      max-width: 1120px;
       margin: 0 auto;
-      padding: 16px 16px calc(36px + env(safe-area-inset-bottom, 0px));
+      padding: 18px 20px calc(36px + env(safe-area-inset-bottom, 0px));
     }
     .sub-line {
-      font-size: 12px;
+      font-size: 12.5px;
       color: var(--muted);
-      line-height: 1.55;
+      line-height: 1.6;
       margin-bottom: 14px;
       word-break: break-all;
     }
     .sub-line strong { color: var(--ok); font-weight: 600; }
     .search-bar {
-      margin-bottom: 14px;
+      margin-bottom: 16px;
     }
     .search-bar input {
       width: 100%;
+      max-width: 460px;
       min-height: 44px;
       padding: 10px 14px;
       border-radius: 10px;
@@ -198,16 +199,25 @@ export function renderPortalHtml(
       font-size: 14px;
     }
     .search-bar input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+    #portal-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 12px;
       padding: 14px;
-      margin-bottom: 12px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 14px;
+      transition: border-color 140ms ease, background-color 140ms ease;
+    }
+    .card:hover {
+      border-color: var(--border-strong);
+      background: #171c27;
     }
     .card-cover {
       width: 84px;
@@ -259,6 +269,7 @@ export function renderPortalHtml(
     .play-btn:hover { background: var(--accent-hover); }
     .play-btn.disabled { background: #232938; color: #64748b; cursor: not-allowed; }
     .empty {
+      grid-column: 1 / -1;
       text-align: center;
       padding: 40px 16px;
       color: var(--muted);
@@ -301,6 +312,11 @@ export function renderPortalHtml(
       font-weight: 600;
       cursor: pointer;
     }
+    @media (max-width: 840px) {
+      #portal-list { grid-template-columns: 1fr; }
+      .search-bar input { max-width: none; font-size: 16px; }
+      .wrap { padding: 14px 14px calc(36px + env(safe-area-inset-bottom, 0px)); }
+    }
     @media (max-width: 520px) {
       .card { flex-wrap: wrap; align-items: center; }
       .card-action { width: 100%; }
@@ -311,7 +327,7 @@ export function renderPortalHtml(
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand" href="/lan/">FapTool 書庫</a>
+      <a class="brand" href="/lan/">FapTool 遠端書庫</a>
       <div class="top-actions">
         <button type="button" class="top-btn top-btn-accent" id="btn-pwa-install" style="display:none">加入主畫面</button>
         ${logoutBtn}
@@ -321,11 +337,11 @@ export function renderPortalHtml(
   </header>
   <main class="wrap">
     <div class="sub-line">
-      <strong>無畫面背景伺服</strong> · 手機遊玩時電腦端不彈出遊戲視窗 · PC ↔ 手機存檔自動同步<br />
+      <strong>無畫面背景伺服</strong> · 支援手機與其他電腦瀏覽器 · 主機端不彈出遊戲視窗 · 跨裝置存檔自動同步<br />
       連線入口：${escapeHtml(opts.remoteHttpsUrl || baseUrl)}
     </div>
     <div class="search-bar">
-      <input type="search" id="portal-search" placeholder="搜尋遊戲名稱或 RJ 編號..." aria-label="搜尋遊戲" />
+      <input type="search" id="portal-search" placeholder="搜尋遊戲名稱或 RJ 編號（按 / 快速搜尋）..." aria-label="搜尋遊戲" />
     </div>
     <div id="portal-list">${cardsBlock}</div>
   </main>
@@ -348,21 +364,38 @@ export function renderPortalHtml(
     }
     (function () {
       var search = document.getElementById("portal-search");
+      function applySearchFilter() {
+        if (!search) return;
+        var q = search.value.trim().toLowerCase();
+        document.querySelectorAll("#portal-list .card").forEach(function (el) {
+          var txt = el.getAttribute("data-search") || "";
+          el.style.display = (!q || txt.indexOf(q) !== -1) ? "" : "none";
+        });
+      }
       if (search) {
-        search.addEventListener("input", function () {
-          var q = search.value.trim().toLowerCase();
-          document.querySelectorAll("#portal-list .card").forEach(function (el) {
-            var txt = el.getAttribute("data-search") || "";
-            el.style.display = (!q || txt.indexOf(q) !== -1) ? "" : "none";
-          });
+        search.addEventListener("input", applySearchFilter);
+        window.addEventListener("keydown", function (e) {
+          if (e.key === "/" && document.activeElement !== search && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            e.preventDefault();
+            search.focus();
+          } else if (e.key === "Escape" && document.activeElement === search) {
+            search.value = "";
+            applySearchFilter();
+            search.blur();
+          }
         });
       }
 
       var logoutBtn = document.getElementById("btn-logout");
       if (logoutBtn) {
         logoutBtn.addEventListener("click", function () {
-          fetch("/api/auth/logout", { method: "POST", credentials: "same-origin", headers: { "X-Requested-With": "FapTool" } })
-            .finally(function () { window.location.replace("/unlock?next=%2Flan%2F"); });
+          var clearP = (typeof caches !== "undefined" && caches.delete)
+            ? caches.delete("faptool-game-media-v1").catch(function(){})
+            : Promise.resolve();
+          clearP.finally(function () {
+            fetch("/api/auth/logout", { method: "POST", credentials: "same-origin", headers: { "X-Requested-With": "FapTool" } })
+              .finally(function () { window.location.replace("/unlock?next=%2Flan%2F"); });
+          });
         });
       }
 
@@ -662,22 +695,36 @@ export function renderPlayShellHtml(
       border-color: #fff;
       transform: scale(0.94);
     }
+    .kbd-hint {
+      grid-column: span 2;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: rgba(11, 13, 18, 0.72);
+      border: 1px solid #232938;
+      font-size: 11px;
+      color: #94a3b8;
+      line-height: 1.5;
+    }
+    .kbd-hint strong { color: #e2e8f0; }
+    @media (hover: hover) and (pointer: fine) and (min-width: 901px) {
+      #vpad-toggle { display: none; }
+    }
   </style>
 </head>
 <body>
-  <iframe id="game-frame" src="/game/${safeGid}/" allow="autoplay; fullscreen"></iframe>
+  <iframe id="game-frame" src="/game/${safeGid}/" allow="autoplay; fullscreen" tabindex="0"></iframe>
 
   <div id="outer-qol">
     <div class="dock-row">
-      <button id="qol-toggle" class="dock-btn" type="button" aria-label="展開外掛與存檔選單" title="展開 FapTool 外掛與存檔同步選單">Q</button>
-      <button id="vpad-toggle" class="dock-btn" type="button" aria-label="切換虛擬手把" title="顯示或隱藏手機虛擬按鍵">手把</button>
+      <button id="qol-toggle" class="dock-btn" type="button" aria-label="展開外掛與存檔選單" title="展開 FapTool 外掛、存檔同步與快捷鍵選單">Q</button>
+      <button id="vpad-toggle" class="dock-btn" type="button" aria-label="切換虛擬手把" title="顯示或隱藏觸控虛擬手把">手把</button>
     </div>
     <div id="qol-panel">
       <div class="sync-card" id="sync-status-box">
         存檔同步 (${engineLabel})：<strong id="sync-state-label">已就緒 (${initialSaves} 筆)</strong>
-        <div id="sync-detail-label" style="margin-top:2px;color:#94a3b8">PC ↔ 手機自動雙向同步</div>
+        <div id="sync-detail-label" style="margin-top:2px;color:#94a3b8">主機 ↔ 目前裝置自動雙向同步</div>
       </div>
-      <button class="qol-btn qol-span2" type="button" id="btn-sync-now">立即同步電腦存檔</button>
+      <button class="qol-btn qol-span2" type="button" id="btn-sync-now">立即同步主機存檔</button>
       <button class="qol-btn" type="button" data-act="toggleWalkThrough" title="切換穿牆移動 (Ins)">穿牆開關</button>
       <button class="qol-btn" type="button" data-act="cycleSpeed" title="切換 1x~3x 倍速與快顯對話 (F6)">遊戲倍速</button>
       <button class="qol-btn" type="button" data-act="warpRecollection" title="智慧傳送回想房內部安全點，再按返回原地圖 (F7)">回想傳送</button>
@@ -686,10 +733,14 @@ export function renderPlayShellHtml(
       <button class="qol-btn" type="button" data-act="instantWinBattle" title="戰鬥中直接勝利 (F10)">戰鬥秒勝</button>
       <button class="qol-btn" type="button" data-act="giveGoldAndHeal" title="金幣 +999,999 與全隊滿狀態 (F11)">滿血加錢</button>
       <button class="qol-btn" type="button" data-act="triggerMenu" title="模擬按下 ESC 鍵開啟選單或取消">選單 (ESC)</button>
-      <button class="qol-btn qol-span2" type="button" id="btn-fullscreen">切換全螢幕</button>
-      <div class="opacity-row">
+      <button class="qol-btn" type="button" id="btn-fullscreen">切換全螢幕</button>
+      <button class="qol-btn" type="button" id="btn-vpad-panel-toggle">顯示虛擬手把</button>
+      <div class="opacity-row" id="vpad-opacity-row">
         <span>手把透明度</span>
         <input type="range" id="vpad-opacity" min="25" max="100" value="72" aria-label="虛擬手把透明度" />
+      </div>
+      <div class="kbd-hint">
+        <strong>電腦鍵盤操作：</strong>方向鍵移動 · <strong>Z / Enter</strong> 確定 · <strong>X / ESC</strong> 選單 · <strong>Shift</strong> 加速 · <strong>Ctrl</strong> 快進 · <strong>Ins / F6~F11</strong> 外掛
       </div>
       <a class="qol-back" href="/lan/">返回遊戲書庫</a>
     </div>
@@ -745,7 +796,27 @@ export function renderPlayShellHtml(
     }
     window.addEventListener("pointerdown", unlockMobileAudio, { passive: true });
 
-    // Default show virtual gamepad on touch/narrow viewports, hide on wide desktop unless toggled
+    var vpadPanelToggleBtn = document.getElementById("btn-vpad-panel-toggle");
+    var vpadOpacityRow = document.getElementById("vpad-opacity-row");
+
+    function focusGameFrame() {
+      try {
+        if (document.activeElement && document.activeElement !== frame && typeof document.activeElement.blur === "function") {
+          document.activeElement.blur();
+        }
+        frame.focus();
+        if (frame.contentWindow) frame.contentWindow.focus();
+      } catch (_) {}
+    }
+
+    frame.addEventListener("load", function () {
+      setTimeout(focusGameFrame, 80);
+    });
+    document.addEventListener("fullscreenchange", function () {
+      setTimeout(focusGameFrame, 60);
+    });
+
+    // Default show virtual gamepad on touch/narrow viewports, hide on remote desktop PC unless explicitly toggled
     var isTouchViewport = window.matchMedia("(pointer: coarse)").matches || window.innerWidth <= 900;
     var savedVpadPref = null;
     try { savedVpadPref = localStorage.getItem("faptool_vpad_visible"); } catch (_) {}
@@ -754,18 +825,84 @@ export function renderPlayShellHtml(
     function applyVpadVisibility() {
       vpadLayer.classList.toggle("hidden", !vpadVisible);
       vpadToggleBtn.classList.toggle("active", vpadVisible);
+      if (vpadPanelToggleBtn) {
+        vpadPanelToggleBtn.textContent = vpadVisible ? "隱藏虛擬手把" : "顯示虛擬手把";
+      }
+      if (vpadOpacityRow) {
+        vpadOpacityRow.style.display = vpadVisible ? "flex" : "none";
+      }
       try { localStorage.setItem("faptool_vpad_visible", vpadVisible ? "1" : "0"); } catch (_) {}
     }
     applyVpadVisibility();
 
-    toggleBtn.addEventListener("click", function () { panel.classList.toggle("open"); });
+    toggleBtn.addEventListener("click", function () {
+      var willOpen = !panel.classList.contains("open");
+      panel.classList.toggle("open", willOpen);
+      if (!willOpen) focusGameFrame();
+    });
     vpadToggleBtn.addEventListener("click", function () {
       vpadVisible = !vpadVisible;
       applyVpadVisibility();
+      focusGameFrame();
     });
+    if (vpadPanelToggleBtn) {
+      vpadPanelToggleBtn.addEventListener("click", function () {
+        vpadVisible = !vpadVisible;
+        applyVpadVisibility();
+        focusGameFrame();
+      });
+    }
     opacitySlider.addEventListener("input", function () {
       vpadLayer.style.opacity = String(Number(opacitySlider.value) / 100);
     });
+
+    // Close Q drawer when clicking outside #outer-qol
+    document.addEventListener("pointerdown", function (e) {
+      if (!panel.classList.contains("open")) return;
+      var qolRoot = document.getElementById("outer-qol");
+      if (qolRoot && !qolRoot.contains(e.target)) {
+        panel.classList.remove("open");
+        focusGameFrame();
+      }
+    });
+
+    // Forward remote PC keyboard events to game iframe seamlessly when outer page holds focus
+    function forwardKeyboardToGame(e) {
+      if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+      if (e.type === "keydown" && e.key === "Escape" && panel.classList.contains("open")) {
+        e.preventDefault();
+        panel.classList.remove("open");
+        focusGameFrame();
+        return;
+      }
+      if (panel.classList.contains("open")) return;
+      try {
+        var cw = frame.contentWindow;
+        if (!cw) return;
+        var forwarded = new cw.KeyboardEvent(e.type, {
+          key: e.key,
+          code: e.code,
+          keyCode: e.keyCode,
+          which: e.which,
+          shiftKey: e.shiftKey,
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          metaKey: e.metaKey,
+          repeat: e.repeat,
+          bubbles: true,
+          cancelable: true
+        });
+        Object.defineProperty(forwarded, "keyCode", { get: function () { return e.keyCode; } });
+        Object.defineProperty(forwarded, "which", { get: function () { return e.which; } });
+        cw.document.dispatchEvent(forwarded);
+        cw.dispatchEvent(forwarded);
+        if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," ","Enter","Escape","Insert","F6","F7","F8","F9","F10","F11"].indexOf(e.key) !== -1) {
+          e.preventDefault();
+        }
+      } catch (_) {}
+    }
+    window.addEventListener("keydown", forwardKeyboardToGame);
+    window.addEventListener("keyup", forwardKeyboardToGame);
 
     // Fullscreen toggle
     document.getElementById("btn-fullscreen").addEventListener("click", function () {
@@ -776,20 +913,33 @@ export function renderPlayShellHtml(
       } else if (document.exitFullscreen) {
         document.exitFullscreen().catch(function () {});
       }
+      focusGameFrame();
     });
 
-    // Listen to PC <-> Phone save sync status messages from iframe
+    // Listen to Host <-> Client save sync status messages from iframe
     window.addEventListener("message", function (ev) {
       if (ev.origin !== window.location.origin) return;
       var msg = ev.data;
       if (!msg || msg.type !== "faptool-save-sync") return;
+      if (msg.state === "revoked") {
+        syncBox.classList.add("warn");
+        syncStateEl.textContent = "裝置授權已移除";
+        if (msg.detail) syncDetailEl.textContent = msg.detail;
+        var clearP = (typeof caches !== "undefined" && caches.delete)
+          ? caches.delete("faptool-game-media-v1").catch(function () {})
+          : Promise.resolve();
+        clearP.finally(function () {
+          window.location.replace("/unlock?next=" + encodeURIComponent(window.location.pathname));
+        });
+        return;
+      }
       var cnt = Number(msg.count || 0);
       if (msg.state === "syncing") {
         syncBox.classList.remove("warn");
         syncStateEl.textContent = "同步中...";
       } else if (msg.state === "offline") {
         syncBox.classList.add("warn");
-        syncStateEl.textContent = "暫存於手機 (" + cnt + " 筆)";
+        syncStateEl.textContent = "暫存於本機 (" + cnt + " 筆)";
       } else {
         syncBox.classList.remove("warn");
         syncStateEl.textContent = "已同步 (" + cnt + " 筆)";
@@ -803,17 +953,20 @@ export function renderPlayShellHtml(
         var bridge = cw && cw.__FAPTOOL_SAVE_SYNC__;
         if (!bridge || typeof bridge.syncNow !== "function") {
           showOuterToast("遊戲尚在載入，請稍候再試");
+          focusGameFrame();
           return;
         }
         bridge.syncNow().then(function () {
-          showOuterToast("已與電腦端完成雙向存檔同步");
+          showOuterToast("已與主機完成雙向存檔同步");
+          focusGameFrame();
         });
       } catch (err) {
         showOuterToast("同步失敗：" + err);
+        focusGameFrame();
       }
     });
 
-    // QoL panel buttons
+    // QoL panel buttons (always return focus back to game for remote PC keyboard players)
     document.querySelectorAll(".qol-btn[data-act]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         try {
@@ -821,11 +974,14 @@ export function renderPlayShellHtml(
           var api = cw && cw.__R18_QOL_API__;
           if (!api || typeof api[btn.dataset.act] !== "function") {
             showOuterToast("遊戲尚在載入引擎，請稍候再試");
+            focusGameFrame();
             return;
           }
           api[btn.dataset.act]();
+          focusGameFrame();
         } catch (err) {
           showOuterToast("操作失敗：" + err);
+          focusGameFrame();
         }
       });
     });

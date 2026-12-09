@@ -3,10 +3,11 @@
  * Listens on 0.0.0.0:3000 as required by AI Studio runtime.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
+import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import JSZip from 'jszip';
 
@@ -27,16 +28,17 @@ import {
   GameLibrary,
   getLanIps,
 } from './src/lib/library';
+import { DeviceRegistry } from './src/lib/deviceRegistry';
 import {
   clearSessionCookie,
-  createSessionToken,
   generateQrSvg,
-  getPinFingerprint,
   hashAccessPin,
+  isAccessGateActive,
   isPinLockActive,
   isRequestAuthenticated,
   normalizeRemoteHttpsUrl,
   renderPinUnlockHtml,
+  resolveAuthenticatedDevice,
   setSessionCookie,
   verifyAccessPin,
   verifySameOriginMutation,
@@ -55,7 +57,17 @@ import {
   estimateCostAndTime,
   GEMINI_MODEL_CATALOG,
 } from './src/lib/pricing';
-import { R18_SYSTEM_PROMPT, UI_SYSTEM_PROMPT } from './src/lib/prompts';
+import {
+  composeStylePrompts,
+  DEFAULT_STYLE_ID,
+  getBuiltinPromptStyle,
+  normalizePromptStyles,
+  R18_SYSTEM_PROMPT,
+  resolveActivePromptStyle,
+  sanitizeStyleId,
+  UI_SYSTEM_PROMPT,
+  type PromptStylePreset,
+} from './src/lib/prompts';
 import {
   installMenuHookPlugin,
   MENU_HOOK_PLUGIN_FILE,
@@ -79,6 +91,18 @@ import {
   type TextEntry,
 } from './src/lib/rpgmParser';
 import {
+  detectAppRoot,
+  ensureDataDir,
+  listWindowsDrives,
+  resolveRuntimePaths,
+} from './src/lib/runtimePaths';
+import { TunnelManager } from './src/lib/tunnelManager';
+import {
+  PrivateUpdater,
+  maskSecretToken,
+  validateGithubRepo,
+} from './src/lib/updater';
+import {
   generateGlossaryWithAi,
   parseApiKeys,
   parseGlossaryText,
@@ -90,14 +114,41 @@ import {
   type TranslatorConfig,
 } from './src/lib/translator';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const PORT = Number(process.env.PORT || 3000);
-const HOST = '0.0.0.0';
+const APP_ROOT = detectAppRoot(typeof import.meta !== 'undefined' ? import.meta.url : undefined);
+const PATHS = resolveRuntimePaths({ appRoot: APP_ROOT });
+ensureDataDir(PATHS);
 
-const CONFIG_PATH = path.join(__dirname, 'config.json');
-const ASSETS_DIR = path.join(__dirname, 'assets');
-const LIBRARY = new GameLibrary(path.join(__dirname, 'library.json'));
+const INITIAL_PORT = Number(process.env.PORT || 3000);
+let ACTIVE_PORT = INITIAL_PORT;
+const HOST = (process.env.HOST || '0.0.0.0').trim() || '0.0.0.0';
+
+const CONFIG_PATH = PATHS.configPath;
+const ASSETS_DIR = PATHS.assetsDir;
+const WEB_UI_DIR = PATHS.webUiDir;
+const LIBRARY = new GameLibrary(PATHS.libraryPath, PATHS.coversDir);
+const DEVICES = new DeviceRegistry(PATHS.devicesPath);
+const TUNNEL = new TunnelManager({
+  installRoot: PATHS.installRoot,
+  appRoot: PATHS.appRoot,
+  dataDir: PATHS.dataDir,
+});
+const UPDATER = new PrivateUpdater({
+  appRoot: PATHS.appRoot,
+  installRoot: PATHS.installRoot,
+  isPackagedPortable: PATHS.mode === 'portable',
+  getConfig: () => {
+    const c = loadConfig(CONFIG_PATH);
+    return {
+      update_repo: c.update_repo,
+      update_token: c.update_token,
+      update_auto_check: c.update_auto_check,
+      update_dismissed_version: c.update_dismissed_version,
+    };
+  },
+  saveConfigPatch: (patch) => {
+    saveConfig(CONFIG_PATH, patch);
+  },
+});
 
 interface ServerState {
   activeGameDir: string;
@@ -116,11 +167,15 @@ const STATE: ServerState = {
   running: false,
   done: 0,
   total: 0,
-  logs: ['FapTool 就緒。已預設範例專案 (./demo_game)，點擊「掃描」即可檢視文本與進度。'],
+  logs: [
+    fs.existsSync(path.join(PATHS.demoGameDir, 'data', 'System.json'))
+      ? 'FapTool 就緒。點擊「掃描」即可選擇本機 RPG Maker 遊戲或載入內建範例專案。'
+      : 'FapTool 就緒。請輸入或瀏覽選擇您的 RPG Maker MV/MZ 遊戲資料夾後點擊「掃描」。',
+  ],
   failedEntries: [],
   stopSignal: null,
   lanEnabled: true,
-  lanPort: PORT,
+  lanPort: ACTIVE_PORT,
 };
 
 let LOCAL_HTTPS_ACTIVE = false;
@@ -136,7 +191,7 @@ function appendLog(msg: string): void {
 function resolveGameDir(rawDir: string): string {
   const trimmed = rawDir.trim();
   if (!trimmed) return '';
-  return path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(__dirname, trimmed);
+  return path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(PATHS.appRoot, trimmed);
 }
 
 /**
@@ -157,23 +212,45 @@ function switchActiveGameIfNeeded(resolvedGameDir: string): boolean {
 }
 
 function buildTranslatorConfig(cfg: Partial<AppConfig>): TranslatorConfig {
+  const saved = loadConfig(CONFIG_PATH);
+  const styles =
+    Array.isArray(cfg.prompt_styles) && cfg.prompt_styles.length > 0
+      ? normalizePromptStyles(cfg.prompt_styles, cfg.r18_prompt)
+      : saved.prompt_styles;
+  const requestedStyleId = String(cfg.active_style_id || saved.active_style_id || DEFAULT_STYLE_ID).trim() || DEFAULT_STYLE_ID;
+  const rawOverride = typeof cfg.r18_prompt === 'string' ? cfg.r18_prompt.trim() : '';
+  // Guard against stale r18_prompt from another style overriding an explicit style switch
+  const matchesDifferentStyle =
+    Boolean(rawOverride) &&
+    styles.some((s) => s.id !== requestedStyleId && s.system_prompt.trim() === rawOverride);
+  const activeStyle = resolveActivePromptStyle(
+    styles,
+    requestedStyleId,
+    matchesDifferentStyle ? undefined : rawOverride,
+  );
+  const composed = composeStylePrompts(activeStyle);
+
   return {
-    apiBase: String(cfg.api_base || 'https://generativelanguage.googleapis.com/v1beta/openai/').trim(),
-    apiKeys: parseApiKeys(String(cfg.api_keys_raw || '')),
-    model: String(cfg.model || 'gemini-3.8-flash').trim(),
-    reasoningEffort: String(cfg.reasoning_effort || 'low').trim(),
-    targetLang: String(cfg.target_lang || '繁體中文').trim(),
-    batchSize: Math.max(1, Number(cfg.batch_size || 20)),
-    concurrency: Math.max(1, Number(cfg.concurrency || 15)),
+    apiBase: String(cfg.api_base || saved.api_base || 'https://generativelanguage.googleapis.com/v1beta/openai/').trim(),
+    apiKeys: parseApiKeys(String(cfg.api_keys_raw ?? saved.api_keys_raw ?? '')),
+    model: String(cfg.model || saved.model || 'gemini-3.8-flash').trim(),
+    reasoningEffort: String(cfg.reasoning_effort || saved.reasoning_effort || 'low').trim(),
+    targetLang: String(cfg.target_lang || saved.target_lang || '繁體中文').trim(),
+    batchSize: Math.max(1, Number(cfg.batch_size || saved.batch_size || 20)),
+    concurrency: Math.max(1, Number(cfg.concurrency || saved.concurrency || 15)),
     maxRetries: 3,
     timeoutSec: 60,
     temperature: 0.35,
-    glossary: parseGlossaryText(String(cfg.glossary_raw || '')),
+    glossary: parseGlossaryText(String(cfg.glossary_raw ?? saved.glossary_raw ?? '')),
     uiPromptTemplate: UI_SYSTEM_PROMPT,
-    r18PromptTemplate: String(cfg.r18_prompt || '').trim() || R18_SYSTEM_PROMPT,
-    twoPass: cfg.two_pass !== undefined ? Boolean(cfg.two_pass) : true,
-    polishModel: String(cfg.polish_model || 'gemini-4-hydrogen').trim(),
-    polishReasoningEffort: String(cfg.polish_reasoning_effort || 'low').trim(),
+    r18PromptTemplate: composed.systemPromptTemplate,
+    polishPromptTemplate: composed.polishPromptTemplate,
+    singlePolishPromptTemplate: composed.singlePolishPromptTemplate,
+    styleId: composed.styleId,
+    styleName: composed.styleName,
+    twoPass: cfg.two_pass !== undefined ? Boolean(cfg.two_pass) : saved.two_pass,
+    polishModel: String(cfg.polish_model || saved.polish_model || 'gemini-4-hydrogen').trim(),
+    polishReasoningEffort: String(cfg.polish_reasoning_effort || saved.polish_reasoning_effort || 'low').trim(),
   };
 }
 
@@ -182,14 +259,22 @@ function getLanStatus(req?: Request) {
   const lanIp = lanIps[0];
   const hostHeader = req?.get('host');
   const proto = req?.headers['x-forwarded-proto'] || req?.protocol || 'http';
-  const portalUrl = hostHeader ? `${proto}://${hostHeader}/lan/` : `http://${lanIp}:${PORT}/lan/`;
+  const tunnelStatus = TUNNEL.getStatus();
+  const portalUrl = tunnelStatus.running && tunnelStatus.url
+    ? `${tunnelStatus.url}/lan/`
+    : hostHeader
+      ? `${proto}://${hostHeader}/lan/`
+      : `http://${lanIp}:${ACTIVE_PORT}/lan/`;
   return {
     running: STATE.lanEnabled,
-    port: PORT,
+    port: ACTIVE_PORT,
     lan_ip: lanIp,
     lan_ips: lanIps,
     url: STATE.lanEnabled ? portalUrl : '',
     portal_path: '/lan/',
+    tunnel: tunnelStatus,
+    runtime_mode: PATHS.mode,
+    data_dir: PATHS.dataDir,
   };
 }
 
@@ -249,7 +334,7 @@ function runTranslationTask(cfgDict: Partial<AppConfig>, entriesOverride?: TextE
   STATE.stopSignal = stopSignal;
 
   appendLog(
-    `開始翻譯：共 ${entries.length} 句 | 模型=${tCfg.model} (思考=${tCfg.reasoningEffort}) | ` +
+    `開始翻譯：共 ${entries.length} 句 | 風格=${tCfg.styleName || '預設風格'} | 模型=${tCfg.model} (思考=${tCfg.reasoningEffort}) | ` +
       `Key=${tCfg.apiKeys.length} | 批=${tCfg.batchSize} | 併發=${tCfg.concurrency}`,
   );
 
@@ -297,8 +382,8 @@ function runTranslationTask(cfgDict: Partial<AppConfig>, entriesOverride?: TextE
   })();
 }
 
-// Seed default demo game into library on startup if present
-const DEMO_GAME_DIR = path.join(__dirname, 'demo_game');
+// Seed default demo game into library on startup if present (dev/preview workspace)
+const DEMO_GAME_DIR = PATHS.demoGameDir;
 if (fs.existsSync(path.join(DEMO_GAME_DIR, 'data', 'System.json'))) {
   try {
     const cache = new TranslationCache(getCachePath(DEMO_GAME_DIR));
@@ -317,22 +402,43 @@ app.set('trust proxy', 1);
 app.use(express.json({ limit: '25mb' }));
 app.use(express.text({ limit: '16mb', type: 'text/*' }));
 
+// Global security headers & anti-cache for sensitive endpoints + global Same-Origin CSRF guard on API mutations
+app.use((req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  const p = req.path || '/';
+  if (
+    p.startsWith('/api/') ||
+    p.startsWith('/pair') ||
+    p.startsWith('/unlock') ||
+    p.startsWith('/lan') ||
+    p.startsWith('/play')
+  ) {
+    res.setHeader('Cache-Control', 'no-store');
+  }
+  if (p.startsWith('/api/') && !verifySameOriginMutation(req)) {
+    res.status(403).json({ error: '來源驗證失敗，已拒絕跨站操作' });
+    return;
+  }
+  next();
+});
+
 // PWA Manifest, Service Worker & App Icons (always publicly readable for installability)
 app.get('/manifest.webmanifest', (_req: Request, res: Response) => {
   res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
-  res.sendFile(path.join(__dirname, 'web_ui', 'manifest.webmanifest'));
+  res.sendFile(path.join(WEB_UI_DIR, 'manifest.webmanifest'));
 });
 
 app.get('/sw.js', (_req: Request, res: Response) => {
   res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Service-Worker-Allowed', '/');
-  res.sendFile(path.join(__dirname, 'web_ui', 'sw.js'));
+  res.sendFile(path.join(WEB_UI_DIR, 'sw.js'));
 });
 
 app.get('/icons/:name', (req: Request, res: Response) => {
-  const iconsBase = path.resolve(__dirname, 'web_ui', 'icons');
+  const iconsBase = path.resolve(WEB_UI_DIR, 'icons');
   const fileName = path.basename(String(req.params.name || ''));
   const target = path.resolve(iconsBase, fileName);
   if (!target.startsWith(iconsBase + path.sep) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
@@ -343,97 +449,235 @@ app.get('/icons/:name', (req: Request, res: Response) => {
   res.sendFile(target);
 });
 
-// PIN Lock Unlock Page & Auth APIs
+function checkCallerAuth(req: Request, cfg: AppConfig): boolean {
+  return isRequestAuthenticated(req, cfg.access_pin_hash, {
+    registry: DEVICES,
+    instanceId: cfg.instance_id,
+    strictDeviceLock: cfg.strict_device_lock,
+  });
+}
+
+function ensureCallerRegisteredDevice(
+  req: Request,
+  res: Response,
+  cfg: AppConfig,
+  customName = '',
+): string {
+  const existing = resolveAuthenticatedDevice(req, DEVICES, cfg.instance_id);
+  if (existing) return existing.id;
+  const { record, cookieToken } = DEVICES.registerDevice({
+    instanceId: cfg.instance_id,
+    userAgent: req.get('user-agent') || '',
+    ip: String(req.ip || req.socket.remoteAddress || ''),
+    customName,
+    authMethod: 'owner_auto',
+  });
+  setSessionCookie(res, cookieToken);
+  return record.id;
+}
+
+// Sliding-window rate limit for failed PIN / Pairing attempts (15 attempts / 5 min per IP)
+const LOGIN_FAIL_WINDOW_MS = 5 * 60 * 1000;
+const LOGIN_MAX_FAILS = 15;
+const loginFailures = new Map<string, number[]>();
+
+function getClientIpKey(req: Request): string {
+  return String(req.ip || req.socket.remoteAddress || 'unknown');
+}
+
+function isLoginRateLimited(ipKey: string): boolean {
+  const now = Date.now();
+  const recent = (loginFailures.get(ipKey) || []).filter((t) => now - t < LOGIN_FAIL_WINDOW_MS);
+  if (recent.length === 0) loginFailures.delete(ipKey);
+  else loginFailures.set(ipKey, recent);
+  return recent.length >= LOGIN_MAX_FAILS;
+}
+
+function recordLoginFailure(ipKey: string): void {
+  const now = Date.now();
+  const recent = (loginFailures.get(ipKey) || []).filter((t) => now - t < LOGIN_FAIL_WINDOW_MS);
+  recent.push(now);
+  loginFailures.set(ipKey, recent);
+}
+
+// Dual-mode Device Verification Page (6-digit Single-Use Pair Code + PIN Passcode)
 app.get('/unlock', (req: Request, res: Response) => {
+  const cfg = loadConfig(CONFIG_PATH);
   const nextPath = String(req.query.next || '/lan/');
+  const errCode = String(req.query.err || '');
+  const errorMsg =
+    errCode === 'expired'
+      ? '此一次性配對連結已過期或已被使用，請在主機端重新產生配對 QR 或輸入最新 6 位數配對碼。'
+      : errCode === 'rate'
+        ? '嘗試次數過多，請 5 分鐘後再試。'
+        : '';
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(renderPinUnlockHtml(nextPath));
+  res.send(
+    renderPinUnlockHtml(nextPath, {
+      pinEnabled: isPinLockActive(cfg.access_pin_hash),
+      strictDeviceLock: Boolean(cfg.strict_device_lock),
+      errorMsg,
+    }),
+  );
+});
+
+// Single-use QR / Magic-Link One-Tap Device Pairing Route (expires in 5 min, atomically consumed once)
+app.get('/pair', (req: Request, res: Response) => {
+  const ipKey = getClientIpKey(req);
+  const rawNext = String(req.query.next || '/lan/');
+  const safeNext = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/lan/';
+  if (isLoginRateLimited(ipKey)) {
+    res.redirect(`/unlock?next=${encodeURIComponent(safeNext)}&err=rate`);
+    return;
+  }
+  const code = String(req.query.code || '').trim();
+  const consumed = DEVICES.consumeQrPairToken(code);
+  if (!consumed) {
+    recordLoginFailure(ipKey);
+    res.redirect(`/unlock?next=${encodeURIComponent(safeNext)}&err=expired`);
+    return;
+  }
+  loginFailures.delete(ipKey);
+  const cfg = loadConfig(CONFIG_PATH);
+  const { record, cookieToken } = DEVICES.registerDevice({
+    instanceId: cfg.instance_id,
+    userAgent: req.get('user-agent') || '',
+    ip: String(req.ip || req.socket.remoteAddress || ''),
+    customName: consumed.label,
+    authMethod: 'pair_qr',
+  });
+  setSessionCookie(res, cookieToken);
+  appendLog(`新裝置已透過一次性 QR 完成配對並信任：${record.name} (${record.ip})`);
+  res.redirect(302, safeNext);
+});
+
+// Single-use 6-digit Short Pair Code Redemption (great for second PC without camera)
+app.post('/api/devices/pair_redeem', (req: Request, res: Response) => {
+  const ipKey = getClientIpKey(req);
+  if (isLoginRateLimited(ipKey)) {
+    res.status(429).json({ error: '嘗試次數過多，請 5 分鐘後再試' });
+    return;
+  }
+  const code = String(req.body?.code || '').trim();
+  const deviceName = String(req.body?.device_name || '').trim();
+  const consumed = DEVICES.consumeShortPairCode(code);
+  if (!consumed) {
+    recordLoginFailure(ipKey);
+    res.status(401).json({ error: '配對碼無效或已過期（每組限用一次且 5 分鐘有效）' });
+    return;
+  }
+  loginFailures.delete(ipKey);
+  const cfg = loadConfig(CONFIG_PATH);
+  const { record, cookieToken } = DEVICES.registerDevice({
+    instanceId: cfg.instance_id,
+    userAgent: req.get('user-agent') || '',
+    ip: String(req.ip || req.socket.remoteAddress || ''),
+    customName: deviceName || consumed.label,
+    authMethod: 'pair_code',
+  });
+  setSessionCookie(res, cookieToken);
+  appendLog(`新裝置已透過 6 位數配對碼完成驗證並信任：${record.name} (${record.ip})`);
+  res.json({ ok: true, authenticated: true, device_id: record.id, device_name: record.name });
 });
 
 app.get('/api/auth/status', (req: Request, res: Response) => {
   const cfg = loadConfig(CONFIG_PATH);
-  const pinEnabled = isPinLockActive(cfg.access_pin_hash);
+  const currentDev = resolveAuthenticatedDevice(req, DEVICES, cfg.instance_id);
   res.json({
-    pin_enabled: pinEnabled,
+    pin_enabled: isPinLockActive(cfg.access_pin_hash),
+    strict_device_lock: Boolean(cfg.strict_device_lock),
+    gate_active: isAccessGateActive(cfg),
     env_managed: Boolean((process.env.FAPTOOL_ACCESS_PIN || '').trim()),
-    authenticated: isRequestAuthenticated(req, cfg.access_pin_hash),
+    authenticated: checkCallerAuth(req, cfg),
+    current_device_id: currentDev ? currentDev.id : null,
+    device_count: DEVICES.countDevices(cfg.instance_id),
   });
 });
 
 app.post('/api/auth/login', (req: Request, res: Response) => {
-  if (!verifySameOriginMutation(req)) {
-    res.status(403).json({ error: '來源驗證失敗' });
+  const ipKey = getClientIpKey(req);
+  if (isLoginRateLimited(ipKey)) {
+    res.status(429).json({ error: '嘗試次數過多，請 5 分鐘後再試' });
     return;
   }
   const cfg = loadConfig(CONFIG_PATH);
   if (!isPinLockActive(cfg.access_pin_hash)) {
+    if (cfg.strict_device_lock) {
+      res.status(400).json({ error: '目前未設定 PIN 密碼，請改用 6 位數配對碼或掃描主機 QR 完成驗證' });
+      return;
+    }
     res.json({ ok: true, authenticated: true });
     return;
   }
   const pin = String(req.body?.pin || '');
+  const deviceName = String(req.body?.device_name || '').trim();
   if (!verifyAccessPin(pin, cfg.access_pin_hash)) {
+    recordLoginFailure(ipKey);
     res.status(401).json({ error: '存取密碼錯誤，請再試一次' });
     return;
   }
-  const token = createSessionToken(getPinFingerprint(cfg.access_pin_hash));
-  setSessionCookie(res, token);
-  res.json({ ok: true, authenticated: true });
+  loginFailures.delete(ipKey);
+  const { record, cookieToken } = DEVICES.registerDevice({
+    instanceId: cfg.instance_id,
+    userAgent: req.get('user-agent') || '',
+    ip: String(req.ip || req.socket.remoteAddress || ''),
+    customName: deviceName,
+    authMethod: 'pin',
+  });
+  setSessionCookie(res, cookieToken);
+  appendLog(`裝置已通過 PIN 驗證並加入信任清單：${record.name} (${record.ip})`);
+  res.json({ ok: true, authenticated: true, device_id: record.id, device_name: record.name });
 });
 
 app.post('/api/auth/logout', (req: Request, res: Response) => {
-  if (!verifySameOriginMutation(req)) {
-    res.status(403).json({ error: '來源驗證失敗' });
-    return;
+  const cfg = loadConfig(CONFIG_PATH);
+  const currentDev = resolveAuthenticatedDevice(req, DEVICES, cfg.instance_id);
+  if (currentDev) {
+    DEVICES.revokeDevice(currentDev.id, cfg.instance_id);
+    appendLog(`裝置已主動登出並移出信任清單：${currentDev.name}`);
   }
   clearSessionCookie(res);
   res.json({ ok: true });
 });
 
 app.post('/api/auth/pin', (req: Request, res: Response) => {
-  if (!verifySameOriginMutation(req)) {
-    res.status(403).json({ error: '來源驗證失敗' });
-    return;
-  }
   const cfg = loadConfig(CONFIG_PATH);
   if ((process.env.FAPTOOL_ACCESS_PIN || '').trim()) {
     res.status(400).json({ error: '目前由環境變數 FAPTOOL_ACCESS_PIN 控管密碼，請修改 .env 設定' });
     return;
   }
-  if (isPinLockActive(cfg.access_pin_hash) && !isRequestAuthenticated(req, cfg.access_pin_hash)) {
-    res.status(401).json({ error: '請先通過原存取密碼驗證後再修改' });
+  if (isAccessGateActive(cfg) && !checkCallerAuth(req, cfg)) {
+    res.status(401).json({ error: '請先通過原裝置或密碼驗證後再修改' });
     return;
   }
   const action = String(req.body?.action || 'set');
   if (action === 'clear') {
     saveConfig(CONFIG_PATH, { access_pin_hash: '' });
-    clearSessionCookie(res);
-    appendLog('已停用手機書庫存取密碼鎖。');
-    res.json({ ok: true, pin_enabled: false });
+    if (!cfg.strict_device_lock) {
+      clearSessionCookie(res);
+    }
+    appendLog('已停用存取 PIN 密碼鎖。');
+    res.json({ ok: true, pin_enabled: false, strict_device_lock: Boolean(cfg.strict_device_lock) });
     return;
   }
   try {
     const pin = String(req.body?.pin || '');
     const hash = hashAccessPin(pin);
-    saveConfig(CONFIG_PATH, { access_pin_hash: hash });
-    // Automatically authenticate current caller so owner stays signed in seamlessly
-    const token = createSessionToken(getPinFingerprint(hash));
-    setSessionCookie(res, token);
-    appendLog('已啟用手機書庫存取密碼鎖（scrypt 雜湊加密保護）。');
-    res.json({ ok: true, pin_enabled: true });
+    saveConfig(CONFIG_PATH, { access_pin_hash: hash, strict_device_lock: true });
+    // Automatically register & trust current caller so owner stays signed in seamlessly
+    const devId = ensureCallerRegisteredDevice(req, res, cfg);
+    appendLog('已啟用私密存取密碼鎖與裝置白名單保護（scrypt 雜湊加密）。');
+    res.json({ ok: true, pin_enabled: true, strict_device_lock: true, current_device_id: devId });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 
-// Middleware enforcing PIN Lock on mobile portal, game streaming, covers, and save sync routes
+// Global Access Gate enforcement: when PIN lock or strict device allowlist is active, protects ALL routes
 function requireMobileAuth(mode: 'redirect' | 'json') {
   return (req: Request, res: Response, next: NextFunction): void => {
     const cfg = loadConfig(CONFIG_PATH);
-    if (!isPinLockActive(cfg.access_pin_hash)) {
-      next();
-      return;
-    }
-    if (isRequestAuthenticated(req, cfg.access_pin_hash)) {
+    if (!isAccessGateActive(cfg) || checkCallerAuth(req, cfg)) {
       next();
       return;
     }
@@ -441,20 +685,384 @@ function requireMobileAuth(mode: 'redirect' | 'json') {
       res.redirect(`/unlock?next=${encodeURIComponent(req.originalUrl || '/lan/')}`);
       return;
     }
-    res.status(401).json({ error: '請先解鎖私密書庫密碼' });
+    res.status(401).json({ error: '此裝置尚未通過驗證或授權已移除，請重新驗證' });
+  };
+}
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const cfg = loadConfig(CONFIG_PATH);
+  if (!isAccessGateActive(cfg) || checkCallerAuth(req, cfg)) {
+    next();
+    return;
+  }
+  const p = req.path || '/';
+  if (p.startsWith('/api/') || p.startsWith('/game/') || p.startsWith('/cover/')) {
+    res.status(401).json({ error: '此裝置尚未通過驗證或授權已移除，請重新驗證' });
+    return;
+  }
+  res.redirect(`/unlock?next=${encodeURIComponent(req.originalUrl || '/')}`);
+});
+
+// ---- Authenticated Trusted Device Management APIs ----
+app.get('/api/devices', (req: Request, res: Response) => {
+  const cfg = loadConfig(CONFIG_PATH);
+  const currentDev = resolveAuthenticatedDevice(req, DEVICES, cfg.instance_id);
+  res.json({
+    devices: DEVICES.listDevices(cfg.instance_id, currentDev?.id || null),
+    current_device_id: currentDev ? currentDev.id : null,
+    strict_device_lock: Boolean(cfg.strict_device_lock),
+    pin_enabled: isPinLockActive(cfg.access_pin_hash),
+    instance_id_short: cfg.instance_id.slice(0, 12),
+  });
+});
+
+app.post('/api/devices/lock', (req: Request, res: Response) => {
+  const cfg = loadConfig(CONFIG_PATH);
+  const enabled = Boolean(req.body?.enabled);
+  if (enabled) {
+    const devId = ensureCallerRegisteredDevice(req, res, cfg);
+    saveConfig(CONFIG_PATH, { strict_device_lock: true });
+    appendLog('已啟用「僅允許已驗證裝置」白名單鎖定，陌生連線將自動攔截。');
+    res.json({
+      ok: true,
+      strict_device_lock: true,
+      current_device_id: devId,
+      devices: DEVICES.listDevices(cfg.instance_id, devId),
+    });
+    return;
+  }
+  saveConfig(CONFIG_PATH, { strict_device_lock: false });
+  appendLog('已關閉裝置白名單鎖定。');
+  const currentDev = resolveAuthenticatedDevice(req, DEVICES, cfg.instance_id);
+  res.json({
+    ok: true,
+    strict_device_lock: false,
+    current_device_id: currentDev?.id || null,
+    devices: DEVICES.listDevices(cfg.instance_id, currentDev?.id || null),
+  });
+});
+
+app.post('/api/devices/pair_token', async (req: Request, res: Response) => {
+  try {
+    const cfg = loadConfig(CONFIG_PATH);
+    const label = String(req.body?.label || '').trim();
+    const targetGameId = String(req.body?.game_id || '').trim();
+    const autoLock = req.body?.enable_lock !== false;
+
+    // Ensure caller's own machine is registered as trusted BEFORE activating strict lock
+    const ownerDevId = ensureCallerRegisteredDevice(req, res, cfg);
+    if (autoLock && !cfg.strict_device_lock) {
+      saveConfig(CONFIG_PATH, { strict_device_lock: true });
+    }
+
+    const updatedCfg = loadConfig(CONFIG_PATH);
+    const ticket = DEVICES.issuePairingTicket(label);
+    const baseInfo = await buildMobileConnectPayload(req, targetGameId);
+    const requestedScheme = String(req.body?.scheme || '').toUpperCase();
+    const chosenUrl =
+      requestedScheme === 'A'
+        ? (baseInfo.local_https_active ? baseInfo.scheme_a_https_url : baseInfo.scheme_a_http_url)
+        : requestedScheme === 'B'
+          ? (baseInfo.scheme_b_url || baseInfo.preferred_url)
+          : baseInfo.preferred_url;
+    const baseOrigin = (chosenUrl || '')
+      .replace(/\/(lan|play\/[^/]+)\/?$/i, '')
+      .replace(/\/+$/, '');
+    const nextPath = baseInfo.target_play_path || '/lan/';
+    const pairUrl = `${baseOrigin}/pair?code=${encodeURIComponent(ticket.qr_token)}&next=${encodeURIComponent(nextPath)}`;
+    const qrSvg = await generateQrSvg(pairUrl);
+
+    res.json({
+      ok: true,
+      pair_url: pairUrl,
+      short_code: ticket.short_code,
+      expires_at: ticket.expires_at,
+      ttl_seconds: ticket.ttl_seconds,
+      qr_svg: qrSvg,
+      strict_device_lock: Boolean(updatedCfg.strict_device_lock),
+      current_device_id: ownerDevId,
+      devices: DEVICES.listDevices(updatedCfg.instance_id, ownerDevId),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.post('/api/devices/rename', (req: Request, res: Response) => {
+  try {
+    const cfg = loadConfig(CONFIG_PATH);
+    const id = String(req.body?.id || '').trim();
+    const name = String(req.body?.name || '').trim();
+    if (!id) {
+      res.status(400).json({ error: '缺少裝置 ID' });
+      return;
+    }
+    const updated = DEVICES.renameDevice(id, cfg.instance_id, name);
+    if (!updated) {
+      res.status(404).json({ error: '找不到指定的已驗證裝置' });
+      return;
+    }
+    const currentDev = resolveAuthenticatedDevice(req, DEVICES, cfg.instance_id);
+    res.json({ ok: true, devices: DEVICES.listDevices(cfg.instance_id, currentDev?.id || null) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.post('/api/devices/revoke', (req: Request, res: Response) => {
+  const cfg = loadConfig(CONFIG_PATH);
+  const id = String(req.body?.id || '').trim();
+  if (!id) {
+    res.status(400).json({ error: '缺少裝置 ID' });
+    return;
+  }
+  const currentDev = resolveAuthenticatedDevice(req, DEVICES, cfg.instance_id);
+  const removed = DEVICES.revokeDevice(id, cfg.instance_id);
+  if (!removed) {
+    res.status(404).json({ error: '找不到該裝置或已移除' });
+    return;
+  }
+  const revokedSelf = Boolean(currentDev && currentDev.id === id);
+  if (revokedSelf) {
+    clearSessionCookie(res);
+  }
+  appendLog(`已手動移除已驗證裝置：${id}`);
+  res.json({
+    ok: true,
+    revoked_self: revokedSelf,
+    devices: DEVICES.listDevices(cfg.instance_id, revokedSelf ? null : currentDev?.id || null),
+  });
+});
+
+app.post('/api/devices/revoke_others', (req: Request, res: Response) => {
+  const cfg = loadConfig(CONFIG_PATH);
+  const currentDev = resolveAuthenticatedDevice(req, DEVICES, cfg.instance_id);
+  const keepId = currentDev ? currentDev.id : ensureCallerRegisteredDevice(req, res, cfg);
+  const removedCount = DEVICES.revokeOtherDevices(keepId, cfg.instance_id);
+  appendLog(`已強制移除其他 ${removedCount} 台已驗證裝置，僅保留目前裝置。`);
+  res.json({
+    ok: true,
+    removed_count: removedCount,
+    devices: DEVICES.listDevices(cfg.instance_id, keepId),
+  });
+});
+
+function requireLanEnabled(mode: 'html' | 'json') {
+  return (_req: Request, res: Response, next: NextFunction): void => {
+    if (STATE.lanEnabled) {
+      next();
+      return;
+    }
+    if (mode === 'json') {
+      res.status(503).json({ error: '遠端背景遊戲伺服已暫停，請至工作台重新開啟' });
+      return;
+    }
+    res.status(503).setHeader('Content-Type', 'text/html; charset=utf-8').send(`<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>遠端伺服已暫停 · FapTool</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0d12;color:#f3f4f6;font-family:system-ui,sans-serif;padding:24px}
+.box{max-width:400px;width:100%;background:#131720;border:1px solid #232938;border-radius:14px;padding:24px;text-align:center}
+h1{margin:0 0 10px;font-size:18px}p{margin:0 0 18px;font-size:13.5px;color:#8b94a7;line-height:1.6}
+a{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:0 18px;border-radius:8px;background:#e11d48;color:#fff;text-decoration:none;font-weight:600;font-size:14px}</style>
+</head><body><div class="box"><h1>遠端背景遊戲伺服已暫停</h1><p>目前書庫串流處於停止狀態，請返回 FapTool 工作台 → 遊戲書庫點擊「開啟伺服」。</p><a href="/">前往工作台</a></div></body></html>`);
   };
 }
 
 // Main Web UI
 app.get(['/', '/index.html'], (_req: Request, res: Response) => {
-  res.sendFile(path.join(__dirname, 'web_ui', 'index.html'));
+  res.sendFile(path.join(WEB_UI_DIR, 'index.html'));
 });
 
-app.get('/api/default_prompt', (_req: Request, res: Response) => {
-  res.json({ r18_prompt: R18_SYSTEM_PROMPT });
+app.get('/api/default_prompt', (req: Request, res: Response) => {
+  const id = String(req.query.id || DEFAULT_STYLE_ID).trim() || DEFAULT_STYLE_ID;
+  const builtin = getBuiltinPromptStyle(id) || getBuiltinPromptStyle(DEFAULT_STYLE_ID);
+  res.json({
+    r18_prompt: builtin ? builtin.system_prompt : R18_SYSTEM_PROMPT,
+    polish_prompt: builtin ? builtin.polish_prompt || '' : '',
+    style: builtin,
+  });
 });
 
-// Config endpoints (never return server-side PIN hash)
+// ---------------------------------------------------------------------------
+// Translation Prompt Style Presets Management (Built-in + User Extensible)
+// ---------------------------------------------------------------------------
+app.get('/api/styles', (_req: Request, res: Response) => {
+  const cfg = loadConfig(CONFIG_PATH);
+  res.json({
+    active_style_id: cfg.active_style_id,
+    styles: cfg.prompt_styles,
+  });
+});
+
+app.post('/api/styles/select', (req: Request, res: Response) => {
+  const id = String(req.body?.id || '').trim();
+  const cfg = loadConfig(CONFIG_PATH);
+  const found = cfg.prompt_styles.find((s) => s.id === id);
+  if (!found) {
+    res.status(404).json({ error: '找不到指定的翻譯風格' });
+    return;
+  }
+  saveConfig(CONFIG_PATH, {
+    active_style_id: found.id,
+    r18_prompt: found.system_prompt,
+  });
+  const updated = loadConfig(CONFIG_PATH);
+  res.json({
+    ok: true,
+    active_style_id: updated.active_style_id,
+    active_style: found,
+    styles: updated.prompt_styles,
+  });
+});
+
+app.post('/api/styles/save', (req: Request, res: Response) => {
+  try {
+    const body = (req.body || {}) as {
+      id?: string;
+      name?: string;
+      subtitle?: string;
+      description?: string;
+      system_prompt?: string;
+      polish_prompt?: string;
+      set_active?: boolean;
+    };
+    const name = String(body.name || '').trim().slice(0, 40);
+    const subtitle = String(body.subtitle || '').trim().slice(0, 60);
+    const description = String(body.description || '').trim().slice(0, 220);
+    const systemPrompt = String(body.system_prompt || '').trim();
+    const polishPrompt = String(body.polish_prompt || '').trim();
+
+    if (!name) {
+      res.status(400).json({ error: '請輸入風格名稱' });
+      return;
+    }
+    if (systemPrompt.length < 10) {
+      res.status(400).json({ error: '主力翻譯提示詞內容過短（至少 10 個字元）' });
+      return;
+    }
+
+    const cfg = loadConfig(CONFIG_PATH);
+    const styles = [...cfg.prompt_styles];
+    const requestedId = sanitizeStyleId(String(body.id || ''));
+    const existingIdx = requestedId ? styles.findIndex((s) => s.id === requestedId) : -1;
+    const nowIso = new Date().toISOString();
+
+    let savedStyle: PromptStylePreset;
+    if (existingIdx >= 0) {
+      const prev = styles[existingIdx];
+      savedStyle = {
+        ...prev,
+        name,
+        subtitle,
+        description,
+        system_prompt: systemPrompt,
+        polish_prompt: polishPrompt,
+        // If a user edits a built-in's system_prompt or polish_prompt, clear static single_polish_prompt if it no longer matches built-in default unless built-in kept unchanged
+        single_polish_prompt:
+          prev.builtin && systemPrompt === prev.system_prompt && polishPrompt === (prev.polish_prompt || '')
+            ? prev.single_polish_prompt
+            : prev.builtin && systemPrompt === getBuiltinPromptStyle(prev.id)?.system_prompt
+              ? getBuiltinPromptStyle(prev.id)?.single_polish_prompt
+              : '',
+        updated_at: nowIso,
+      };
+      styles[existingIdx] = savedStyle;
+    } else {
+      if (styles.length >= 30) {
+        res.status(400).json({ error: '自訂風格數量已達上限（最多 30 組），請先刪除不需要的風格' });
+        return;
+      }
+      const baseSlug = sanitizeStyleId(name) || 'style';
+      let newId = `custom_${baseSlug}_${crypto.randomBytes(3).toString('hex')}`;
+      while (styles.some((s) => s.id === newId)) {
+        newId = `custom_${baseSlug}_${crypto.randomBytes(4).toString('hex')}`;
+      }
+      savedStyle = {
+        id: newId,
+        name,
+        subtitle: subtitle || '自訂翻譯風格',
+        description,
+        builtin: false,
+        system_prompt: systemPrompt,
+        polish_prompt: polishPrompt,
+        single_polish_prompt: '',
+        updated_at: nowIso,
+      };
+      styles.push(savedStyle);
+    }
+
+    const nextActiveId = body.set_active ? savedStyle.id : cfg.active_style_id;
+    const activeObj = styles.find((s) => s.id === nextActiveId) || styles[0];
+    saveConfig(CONFIG_PATH, {
+      prompt_styles: styles,
+      active_style_id: activeObj.id,
+      r18_prompt: activeObj.system_prompt,
+    });
+    const updated = loadConfig(CONFIG_PATH);
+    res.json({
+      ok: true,
+      style: updated.prompt_styles.find((s) => s.id === savedStyle.id) || savedStyle,
+      active_style_id: updated.active_style_id,
+      styles: updated.prompt_styles,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.post('/api/styles/delete', (req: Request, res: Response) => {
+  const id = String(req.body?.id || '').trim();
+  const cfg = loadConfig(CONFIG_PATH);
+  const target = cfg.prompt_styles.find((s) => s.id === id);
+  if (!target) {
+    res.status(404).json({ error: '找不到指定的翻譯風格' });
+    return;
+  }
+  if (target.builtin) {
+    res.status(400).json({ error: '內建風格無法刪除，您可以選擇「還原內建」恢復原始內容' });
+    return;
+  }
+  const nextStyles = cfg.prompt_styles.filter((s) => s.id !== id);
+  const nextActiveId = cfg.active_style_id === id ? DEFAULT_STYLE_ID : cfg.active_style_id;
+  const activeObj = nextStyles.find((s) => s.id === nextActiveId) || nextStyles[0];
+  saveConfig(CONFIG_PATH, {
+    prompt_styles: nextStyles,
+    active_style_id: activeObj.id,
+    r18_prompt: activeObj.system_prompt,
+  });
+  const updated = loadConfig(CONFIG_PATH);
+  res.json({
+    ok: true,
+    active_style_id: updated.active_style_id,
+    styles: updated.prompt_styles,
+  });
+});
+
+app.post('/api/styles/reset_builtin', (req: Request, res: Response) => {
+  const id = String(req.body?.id || '').trim();
+  const factory = getBuiltinPromptStyle(id);
+  if (!factory) {
+    res.status(400).json({ error: '僅內建風格支援還原出廠預設' });
+    return;
+  }
+  const cfg = loadConfig(CONFIG_PATH);
+  const nextStyles = cfg.prompt_styles.map((s) => (s.id === id ? { ...factory } : s));
+  const activeObj = nextStyles.find((s) => s.id === cfg.active_style_id) || nextStyles[0];
+  saveConfig(CONFIG_PATH, {
+    prompt_styles: nextStyles,
+    active_style_id: activeObj.id,
+    r18_prompt: activeObj.system_prompt,
+  });
+  const updated = loadConfig(CONFIG_PATH);
+  res.json({
+    ok: true,
+    style: updated.prompt_styles.find((s) => s.id === id) || factory,
+    active_style_id: updated.active_style_id,
+    styles: updated.prompt_styles,
+  });
+});
+
+// Config endpoints (never return server-side PIN hash or raw private GitHub update token)
 app.get('/api/config', (_req: Request, res: Response) => {
   const cfg = loadConfig(CONFIG_PATH);
   const activeResolved = resolveGameDir(cfg.game_dir);
@@ -463,16 +1071,27 @@ app.get('/api/config', (_req: Request, res: Response) => {
     const profile = loadGameProfile(activeResolved);
     if (profile.glossary_raw !== undefined) cfg.glossary_raw = profile.glossary_raw;
   }
-  const { access_pin_hash, ...safeCfg } = cfg;
+  const { access_pin_hash, update_token, ...safeCfg } = cfg;
   res.json({
     ...safeCfg,
     has_access_pin: isPinLockActive(access_pin_hash),
+    pin_enabled: isPinLockActive(access_pin_hash),
+    strict_device_lock: Boolean(cfg.strict_device_lock),
+    has_update_token: Boolean(update_token || process.env.FAPTOOL_GITHUB_TOKEN),
+    update_token_masked: maskSecretToken(process.env.FAPTOOL_GITHUB_TOKEN || update_token || ''),
   });
 });
 
 app.post('/api/config', (req: Request, res: Response) => {
   const body = { ...((req.body || {}) as Partial<AppConfig>) };
   delete body.access_pin_hash; // Only mutable via /api/auth/pin
+  delete body.instance_id; // Immutable host isolation ID
+  delete body.strict_device_lock; // Only mutable via /api/devices/lock or /api/auth/pin
+  delete body.update_repo; // Only mutable via /api/update/config
+  delete body.update_token; // Only mutable via /api/update/config
+  delete body.update_auto_check; // Only mutable via /api/update/config
+  delete body.update_dismissed_version; // Only mutable via /api/update/dismiss
+  delete body.prompt_styles; // Managed via /api/styles/*
   if (body.remote_https_url !== undefined) {
     try {
       body.remote_https_url = normalizeRemoteHttpsUrl(String(body.remote_https_url || ''));
@@ -489,6 +1108,101 @@ app.post('/api/config', (req: Request, res: Response) => {
     saveGameProfile(gdir, body);
   }
   res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Private GitHub Release Dual-Track Auto-Updater (User-Confirmed Only)
+// ---------------------------------------------------------------------------
+app.get('/api/update/status', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(UPDATER.getPublicStatus());
+});
+
+app.post('/api/update/config', (req: Request, res: Response) => {
+  try {
+    const body = (req.body || {}) as {
+      repo?: string;
+      token?: string;
+      clear_token?: boolean;
+      auto_check?: boolean;
+    };
+    const patch: Partial<AppConfig> = {};
+    if (body.repo !== undefined) {
+      patch.update_repo = validateGithubRepo(String(body.repo || ''));
+    }
+    if (body.clear_token === true) {
+      patch.update_token = '';
+    } else if (typeof body.token === 'string' && body.token.trim()) {
+      const cleanToken = body.token.trim();
+      if (cleanToken.length < 12 || /\s/.test(cleanToken)) {
+        res.status(400).json({ error: 'GitHub Token 格式不正確（不可含空白字元）' });
+        return;
+      }
+      patch.update_token = cleanToken;
+    }
+    if (body.auto_check !== undefined) {
+      patch.update_auto_check = Boolean(body.auto_check);
+    }
+    saveConfig(CONFIG_PATH, patch);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, status: UPDATER.getPublicStatus() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.post('/api/update/check', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await UPDATER.checkForUpdate({ manual: true });
+    if (result.update_available) {
+      console.log(`FAPTOOL_UPDATE_AVAILABLE version=${result.latest_version} track=${result.track}`);
+    }
+    res.json({ ok: true, result, status: UPDATER.getPublicStatus() });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : String(err),
+      status: UPDATER.getPublicStatus(),
+    });
+  }
+});
+
+app.post('/api/update/dismiss', (req: Request, res: Response) => {
+  const version = String((req.body as { version?: string } | undefined)?.version || '').trim();
+  UPDATER.dismissVersion(version);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, status: UPDATER.getPublicStatus() });
+});
+
+app.post('/api/update/apply', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (STATE.running) {
+    res.status(409).json({ error: '目前有翻譯任務正在執行中，請先暫停或等待完成後再進行更新。' });
+    return;
+  }
+  try {
+    const result = await UPDATER.applyCheckedUpdate();
+    res.json(result);
+    // Give HTTP response time to flush cleanly before signaling FapTool.exe to restart/swap
+    setTimeout(() => {
+      try {
+        TUNNEL.stop();
+      } catch {
+        // ignore
+      }
+      if (result.restart_code === 42) {
+        console.log(`FAPTOOL_RESTART_REQUESTED code=42 version=${result.target_version}`);
+      } else {
+        console.log(`FAPTOOL_FULL_UPDATE_REQUESTED code=43 version=${result.target_version}`);
+      }
+      process.exit(result.restart_code);
+    }, 450);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : String(err),
+      status: UPDATER.getPublicStatus(),
+    });
+  }
 });
 
 app.get('/api/models', (_req: Request, res: Response) => {
@@ -526,7 +1240,11 @@ app.get('/api/fs/browse', (req: Request, res: Response) => {
   try {
     const rawDir = String(req.query.dir || '').trim();
     const q = String(req.query.q || '').trim().normalize('NFKC').toLowerCase();
-    const targetDir = rawDir ? resolveGameDir(rawDir) : __dirname;
+    const defaultStartDir =
+      process.platform === 'win32' && PATHS.mode !== 'workspace'
+        ? os.homedir()
+        : PATHS.appRoot;
+    const targetDir = rawDir ? resolveGameDir(rawDir) : defaultStartDir;
 
     if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
       res.status(400).json({ error: `找不到目錄：${targetDir}` });
@@ -535,6 +1253,7 @@ app.get('/api/fs/browse', (req: Request, res: Response) => {
 
     const parent = path.dirname(targetDir);
     const hasParent = parent !== targetDir;
+    const drives = listWindowsDrives();
 
     const subdirs: Array<{
       name: string;
@@ -574,7 +1293,9 @@ app.get('/api/fs/browse', (req: Request, res: Response) => {
 
     subdirs.sort((a, b) => Number(b.is_rpgm) - Number(a.is_rpgm) || a.name.localeCompare(b.name));
 
-    const discoveredAll = discoverRpgmGames([targetDir, __dirname], 3, DEMO_GAME_DIR);
+    const scanRoots = [targetDir];
+    if (fs.existsSync(DEMO_GAME_DIR)) scanRoots.push(PATHS.appRoot);
+    const discoveredAll = discoverRpgmGames(scanRoots, 3, DEMO_GAME_DIR);
     const detectedGames = q
       ? discoveredAll.filter(
           (g) =>
@@ -591,6 +1312,8 @@ app.get('/api/fs/browse', (req: Request, res: Response) => {
     res.json({
       current_dir: targetDir,
       parent_dir: hasParent ? parent : '',
+      drives,
+      platform: process.platform,
       current_is_rpgm: curHasRpgm,
       current_engine: curHasRpgm ? detectRpgmEngine(targetDir) : '',
       subdirs: subdirs.slice(0, 120),
@@ -635,19 +1358,25 @@ async function buildMobileConnectPayload(req: Request, targetGameId = '') {
   const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
     .split(',')[0]
     .trim();
-  const currentOrigin = hostHeader ? `${protoHeader}://${hostHeader}` : `http://${lanIp}:${PORT}`;
+  const currentOrigin = hostHeader ? `${protoHeader}://${hostHeader}` : `http://${lanIp}:${ACTIVE_PORT}`;
   const isCurrentHttps = protoHeader === 'https';
 
   const targetGame = targetGameId ? LIBRARY.getGame(targetGameId) : null;
   const targetPath = targetGame ? `/play/${encodeURIComponent(targetGame.id)}/` : '/lan/';
 
+  const tunnelStatus = TUNNEL.getStatus();
+  const activeTunnelOrigin = tunnelStatus.running && tunnelStatus.url ? tunnelStatus.url : '';
+
   const lanHttpsPort = Number(cfg.lan_https_port || LOCAL_HTTPS_PORT || 3443);
   const schemeAHttpsUrl = `https://${lanIp}:${lanHttpsPort}${targetPath}`;
-  const schemeAHttpUrl = `http://${lanIp}:${PORT}${targetPath}`;
+  const schemeAHttpUrl = `http://${lanIp}:${ACTIVE_PORT}${targetPath}`;
   const configuredRemote = cfg.remote_https_url
     ? `${cfg.remote_https_url.replace(/\/+$/, '')}${targetPath}`
     : '';
-  const schemeBUrl = configuredRemote || (isCurrentHttps ? `${currentOrigin}${targetPath}` : '');
+  const schemeBUrl =
+    (activeTunnelOrigin ? `${activeTunnelOrigin}${targetPath}` : '') ||
+    configuredRemote ||
+    (isCurrentHttps ? `${currentOrigin}${targetPath}` : '');
 
   const preferredUrl =
     schemeBUrl ||
@@ -662,7 +1391,7 @@ async function buildMobileConnectPayload(req: Request, targetGameId = '') {
     running: STATE.lanEnabled,
     headless_pc_mode: true,
     save_sync_enabled: true,
-    port: PORT,
+    port: ACTIVE_PORT,
     lan_ip: lanIp,
     lan_ips: lanIps,
     local_https_active: LOCAL_HTTPS_ACTIVE,
@@ -676,18 +1405,69 @@ async function buildMobileConnectPayload(req: Request, targetGameId = '') {
     target_play_path: targetPath,
     target_game_title: targetGame ? targetGame.title : '',
     pin_enabled: isPinLockActive(cfg.access_pin_hash),
+    strict_device_lock: Boolean(cfg.strict_device_lock),
+    gate_active: isAccessGateActive(cfg),
+    trusted_device_count: DEVICES.countDevices(cfg.instance_id),
+    instance_id_short: cfg.instance_id.slice(0, 12),
     pin_env_managed: Boolean((process.env.FAPTOOL_ACCESS_PIN || '').trim()),
+    tunnel: tunnelStatus,
+    runtime_mode: PATHS.mode,
+    data_dir: PATHS.dataDir,
     qr_svg: qrPreferredSvg,
     qr_lan_svg: qrLanSvg,
     qr_remote_svg: qrRemoteSvg,
     commands: {
       scheme_a_mkcert: `mkcert -key-file lan-key.pem -cert-file lan-cert.pem ${lanIp} localhost 127.0.0.1`,
       scheme_a_run: `HTTPS_CERT_PATH=./lan-cert.pem HTTPS_KEY_PATH=./lan-key.pem HTTPS_PORT=${lanHttpsPort} npm run start`,
-      scheme_b_tailscale: `tailscale serve --bg http://localhost:${PORT}`,
-      scheme_b_cloudflare: `cloudflared tunnel --url http://localhost:${PORT}`,
+      scheme_b_tailscale: `tailscale serve --bg http://localhost:${ACTIVE_PORT}`,
+      scheme_b_cloudflare: `cloudflared tunnel --url http://127.0.0.1:${ACTIVE_PORT}`,
     },
   };
 }
+
+// ---- One-Click External HTTPS Tunnel APIs (Authenticated & Same-Origin Protected) ----
+app.get('/api/tunnel/status', (_req: Request, res: Response) => {
+  res.json(TUNNEL.getStatus());
+});
+
+app.post('/api/tunnel/start', async (req: Request, res: Response) => {
+  try {
+    const cfg = loadConfig(CONFIG_PATH);
+    const autoLock = req.body?.enable_lock !== false;
+    const gameId = String(req.body?.game_id || '').trim();
+
+    // Auto-trust caller's device & enable strict device allowlist BEFORE exposing public HTTPS tunnel
+    const ownerDevId = ensureCallerRegisteredDevice(req, res, cfg);
+    if (autoLock && !cfg.strict_device_lock) {
+      saveConfig(CONFIG_PATH, { strict_device_lock: true });
+    }
+    STATE.lanEnabled = true;
+
+    const tunnel = await TUNNEL.start(ACTIVE_PORT);
+    appendLog(`已一鍵開啟外網加密通道 (Cloudflare HTTPS)：${tunnel.url}（已自動鎖定僅限已驗證裝置連線）`);
+
+    const connect = await buildMobileConnectPayload(req, gameId);
+    res.json({
+      ok: true,
+      tunnel,
+      connect,
+      current_device_id: ownerDevId,
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : String(err),
+      tunnel: TUNNEL.getStatus(),
+    });
+  }
+});
+
+app.post('/api/tunnel/stop', async (req: Request, res: Response) => {
+  const gameId = String(req.body?.game_id || '').trim();
+  const tunnel = TUNNEL.stop();
+  appendLog('已關閉一鍵外網加密通道。');
+  const connect = await buildMobileConnectPayload(req, gameId);
+  res.json({ ok: true, tunnel, connect });
+});
 
 app.get('/api/mobile/connect', async (req: Request, res: Response) => {
   try {
@@ -716,8 +1496,20 @@ app.post('/api/mobile/settings', async (req: Request, res: Response) => {
   }
 });
 
-// PC <-> Phone Bidirectional Save Auto-Sync APIs
+// Host <-> Device Bidirectional Save Auto-Sync APIs (strict instance isolation + conflict guard)
+function verifySaveInstanceHeader(req: Request, res: Response): AppConfig | null {
+  const cfg = loadConfig(CONFIG_PATH);
+  const reqInstance = String(req.headers['x-faptool-instance'] || '').trim();
+  if (reqInstance && reqInstance !== cfg.instance_id) {
+    res.status(409).json({ error: '主機識別碼不符，已攔截跨主機存檔操作' });
+    return null;
+  }
+  return cfg;
+}
+
 app.get('/api/saves/:gid', requireMobileAuth('json'), (req: Request, res: Response) => {
+  const cfg = verifySaveInstanceHeader(req, res);
+  if (!cfg) return;
   const gid = String(req.params.gid || '').trim();
   const game = gid ? LIBRARY.getGame(gid) : null;
   if (!game || !fs.existsSync(game.game_dir)) {
@@ -725,13 +1517,15 @@ app.get('/api/saves/:gid', requireMobileAuth('json'), (req: Request, res: Respon
     return;
   }
   try {
-    res.json(listSaveSlots(game.game_dir));
+    res.json({ ...listSaveSlots(game.game_dir), instanceId: cfg.instance_id });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 
 app.get('/api/saves/:gid/bundle', requireMobileAuth('json'), (req: Request, res: Response) => {
+  const cfg = verifySaveInstanceHeader(req, res);
+  if (!cfg) return;
   const gid = String(req.params.gid || '').trim();
   const game = gid ? LIBRARY.getGame(gid) : null;
   if (!game || !fs.existsSync(game.game_dir)) {
@@ -740,13 +1534,15 @@ app.get('/api/saves/:gid/bundle', requireMobileAuth('json'), (req: Request, res:
   }
   try {
     res.setHeader('Cache-Control', 'no-store');
-    res.json(readSaveBundle(game.game_dir));
+    res.json({ ...readSaveBundle(game.game_dir), instanceId: cfg.instance_id });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 
 app.get('/api/saves/:gid/:slot', requireMobileAuth('json'), (req: Request, res: Response) => {
+  const cfg = verifySaveInstanceHeader(req, res);
+  if (!cfg) return;
   const gid = String(req.params.gid || '').trim();
   const slot = String(req.params.slot || '').trim();
   const game = gid ? LIBRARY.getGame(gid) : null;
@@ -761,17 +1557,15 @@ app.get('/api/saves/:gid/:slot', requireMobileAuth('json'), (req: Request, res: 
       return;
     }
     res.setHeader('Cache-Control', 'no-store');
-    res.json(rec);
+    res.json({ ...rec, instanceId: cfg.instance_id });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 
 app.put('/api/saves/:gid/:slot', requireMobileAuth('json'), (req: Request, res: Response) => {
-  if (!verifySameOriginMutation(req)) {
-    res.status(403).json({ error: '來源驗證失敗' });
-    return;
-  }
+  const cfg = verifySaveInstanceHeader(req, res);
+  if (!cfg) return;
   const gid = String(req.params.gid || '').trim();
   const slot = String(req.params.slot || '').trim();
   const game = gid ? LIBRARY.getGame(gid) : null;
@@ -785,18 +1579,28 @@ app.put('/api/saves/:gid/:slot', requireMobileAuth('json'), (req: Request, res: 
       res.status(400).json({ error: '缺少有效的存檔資料字串' });
       return;
     }
+    const baseMtimeMs = Number(req.body?.baseMtimeMs || 0);
+    if (baseMtimeMs > 0) {
+      const existing = readSaveSlot(game.game_dir, slot);
+      if (existing && existing.mtimeMs > baseMtimeMs + 1500) {
+        res.status(409).json({
+          error: '主機已有更新的存檔版本，已阻止舊分頁覆蓋',
+          latest: existing,
+          instanceId: cfg.instance_id,
+        });
+        return;
+      }
+    }
     const meta = writeSaveSlot(game.game_dir, slot, data);
-    res.json({ ok: true, ...meta });
+    res.json({ ok: true, ...meta, instanceId: cfg.instance_id });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 
 app.delete('/api/saves/:gid/:slot', requireMobileAuth('json'), (req: Request, res: Response) => {
-  if (!verifySameOriginMutation(req)) {
-    res.status(403).json({ error: '來源驗證失敗' });
-    return;
-  }
+  const cfg = verifySaveInstanceHeader(req, res);
+  if (!cfg) return;
   const gid = String(req.params.gid || '').trim();
   const slot = String(req.params.slot || '').trim();
   const game = gid ? LIBRARY.getGame(gid) : null;
@@ -806,7 +1610,7 @@ app.delete('/api/saves/:gid/:slot', requireMobileAuth('json'), (req: Request, re
   }
   try {
     const removed = deleteSaveSlot(game.game_dir, slot);
-    res.json({ ok: true, removed });
+    res.json({ ok: true, removed, instanceId: cfg.instance_id });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
@@ -1127,7 +1931,7 @@ app.post('/api/preview_r18', async (req: Request, res: Response) => {
       return;
     }
     const samples = await previewR18Samples(entries, tCfg, 3);
-    res.json({ samples });
+    res.json({ samples, style_id: tCfg.styleId, style_name: tCfg.styleName });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
   }
@@ -1218,7 +2022,7 @@ app.post('/api/translate/polish_existing', (req: Request, res: Response) => {
     STATE.total = entries.length;
     const stopSignal: StopSignal = { stopped: false };
     STATE.stopSignal = stopSignal;
-    appendLog(`開始批量潤色已翻譯劇情文本 (模型=${tCfg.polishModel || tCfg.model})...`);
+    appendLog(`開始批量潤色已翻譯劇情文本 (風格=${tCfg.styleName || '預設風格'} | 模型=${tCfg.polishModel || tCfg.model})...`);
 
     void (async () => {
       const cache = new TranslationCache(getCachePath(gameDir));
@@ -1414,7 +2218,11 @@ app.post('/api/editor/save', (req: Request, res: Response) => {
 app.post('/api/editor/ai_polish', async (req: Request, res: Response) => {
   try {
     const cfg = loadConfig(CONFIG_PATH);
-    const tCfg = buildTranslatorConfig(cfg);
+    const activeStyleId =
+      typeof req.body?.active_style_id === 'string' && req.body.active_style_id.trim()
+        ? req.body.active_style_id.trim()
+        : cfg.active_style_id;
+    const tCfg = buildTranslatorConfig({ ...cfg, active_style_id: activeStyleId });
     if (tCfg.apiKeys.length === 0) {
       res.status(400).json({ error: '請先輸入有效的 Gemini API Key' });
       return;
@@ -1427,7 +2235,7 @@ app.post('/api/editor/ai_polish', async (req: Request, res: Response) => {
       const cache = new TranslationCache(getCachePath(gameDir));
       cache.set(src, tCfg.targetLang, polished, 'ai_polish');
     }
-    res.json({ polished });
+    res.json({ polished, style_id: tCfg.styleId, style_name: tCfg.styleName });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
   }
@@ -1548,20 +2356,26 @@ app.post('/api/browse_dir', (_req: Request, res: Response) => {
   });
 });
 
-// Mobile HTTPS Game Portal & Headless HTML5 Play Shell (never opens any window on PC!)
-app.get(['/lan', '/lan/'], requireMobileAuth('redirect'), (req: Request, res: Response) => {
+// Remote HTTPS Game Portal & Headless HTML5 Play Shell (supports both phones & remote PCs; host PC stays headless!)
+app.get(['/lan', '/lan/'], requireMobileAuth('redirect'), requireLanEnabled('html'), (req: Request, res: Response) => {
   const cfg = loadConfig(CONFIG_PATH);
   const status = getLanStatus(req);
+  const tunnelOrigin = TUNNEL.getActiveUrl();
+  const effectiveRemoteHttps = tunnelOrigin
+    ? `${tunnelOrigin}/lan/`
+    : cfg.remote_https_url
+      ? `${cfg.remote_https_url.replace(/\/+$/, '')}/lan/`
+      : '';
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.send(
-    renderPortalHtml(LIBRARY, status.url || `http://${status.lan_ip}:${PORT}/lan/`, {
-      pinProtected: isPinLockActive(cfg.access_pin_hash),
-      remoteHttpsUrl: cfg.remote_https_url ? `${cfg.remote_https_url.replace(/\/+$/, '')}/lan/` : '',
+    renderPortalHtml(LIBRARY, status.url || `http://${status.lan_ip}:${ACTIVE_PORT}/lan/`, {
+      pinProtected: isAccessGateActive(cfg),
+      remoteHttpsUrl: effectiveRemoteHttps,
     }),
   );
 });
 
-app.get(['/play/:gid', '/play/:gid/'], requireMobileAuth('redirect'), (req: Request, res: Response) => {
+app.get(['/play/:gid', '/play/:gid/'], requireMobileAuth('redirect'), requireLanEnabled('html'), (req: Request, res: Response) => {
   const gid = String(req.params.gid || '').trim();
   const game = gid ? LIBRARY.getGame(gid) : null;
   if (!game) {
@@ -1585,7 +2399,7 @@ app.get(['/play/:gid', '/play/:gid/'], requireMobileAuth('redirect'), (req: Requ
 
 const STATIC_GAME_MEDIA_RE = /\.(png|jpg|jpeg|webp|gif|ogg|m4a|mp3|wav|woff|woff2|ttf|otf|rpgmvp|rpgmvo|ogg_|png_)$/i;
 
-app.use('/game/:gid', requireMobileAuth('json'), (req: Request, res: Response) => {
+app.use('/game/:gid', requireMobileAuth('json'), requireLanEnabled('json'), (req: Request, res: Response) => {
   const gid = String(req.params.gid || '').trim();
   const basePath = `/game/${gid}`;
   if (req.originalUrl === basePath) {
@@ -1600,10 +2414,11 @@ app.use('/game/:gid', requireMobileAuth('json'), (req: Request, res: Response) =
   const relRaw = decodeURIComponent(req.path || '/').replace(/^\/+/, '') || 'index.html';
 
   if (relRaw === '__r18_save_sync.js') {
+    const cfg = loadConfig(CONFIG_PATH);
     const eng = detectRpgmEngine(game.game_dir) === 'MV' ? 'MV' : 'MZ';
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.send(renderSaveSyncBridgeJs(gid, eng));
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(renderSaveSyncBridgeJs(gid, eng, cfg.instance_id));
     return;
   }
 
@@ -1662,9 +2477,44 @@ app.use('/game/:gid', requireMobileAuth('json'), (req: Request, res: Response) =
   res.sendFile(target);
 });
 
-app.listen(PORT, HOST, () => {
-  console.log(`FapTool Web UI 已啟動（背景無畫面伺服）：http://${HOST}:${PORT}/`);
-});
+const ALLOW_PORT_FALLBACK =
+  (process.env.FAPTOOL_AUTO_PORT || '').trim() === '1' || PATHS.mode === 'windows_installed' || PATHS.mode === 'portable';
+
+function startHttpServer(port: number, retriesLeft: number): void {
+  const server = app.listen(port, HOST, () => {
+    ACTIVE_PORT = port;
+    STATE.lanPort = port;
+    console.log(`FapTool Web UI 已啟動（背景無畫面伺服）：http://${HOST}:${port}/`);
+    console.log(`FAPTOOL_READY port=${port} mode=${PATHS.mode} data=${PATHS.dataDir}`);
+    // Non-intrusive background update check (notification ONLY; never applies automatically)
+    setTimeout(() => {
+      const st = UPDATER.getPublicStatus();
+      if (!st.configured || !st.auto_check) return;
+      UPDATER.checkForUpdate({ manual: false })
+        .then((res) => {
+          if (res.update_available && !res.dismissed) {
+            console.log(`FAPTOOL_UPDATE_AVAILABLE version=${res.latest_version} track=${res.track}`);
+          }
+        })
+        .catch(() => {
+          // Silent on startup background check; errors are visible inside the Update modal
+        });
+    }, 6000);
+  });
+
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE' && ALLOW_PORT_FALLBACK && retriesLeft > 0) {
+      const nextPort = port + 1;
+      console.warn(`埠 ${port} 已被佔用，自動改用埠 ${nextPort}...`);
+      startHttpServer(nextPort, retriesLeft - 1);
+      return;
+    }
+    console.error(`無法監聽埠 ${port}：`, err);
+    process.exit(1);
+  });
+}
+
+startHttpServer(INITIAL_PORT, 20);
 
 // Optional Scheme A native local HTTPS server when PC cert & key are provided via env
 const certPath = (process.env.HTTPS_CERT_PATH || '').trim();
@@ -1685,6 +2535,25 @@ if (certPath && keyPath && fs.existsSync(certPath) && fs.existsSync(keyPath)) {
       console.log(`FapTool 區網 HTTPS 已啟動：https://${HOST}:${LOCAL_HTTPS_PORT}/lan/`);
     });
   } catch (err) {
-    console.warn(`本地 HTTPS 啟動失敗（仍保留埠 ${PORT} 運作）：`, err);
+    console.warn(`本地 HTTPS 啟動失敗（仍保留埠 ${ACTIVE_PORT} 運作）：`, err);
   }
 }
+
+function handleShutdown(): void {
+  try {
+    TUNNEL.stop();
+  } catch {
+    // ignore
+  }
+  process.exit(0);
+}
+
+process.on('SIGINT', handleShutdown);
+process.on('SIGTERM', handleShutdown);
+process.on('exit', () => {
+  try {
+    TUNNEL.stop();
+  } catch {
+    // ignore
+  }
+});

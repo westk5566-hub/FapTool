@@ -1,12 +1,13 @@
 {
   "name": "rpgm-translator-web",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
     "start": "tsx server.ts",
     "build": "tsc --noEmit",
+    "bundle": "node scripts/build-bundle.mjs",
     "lint": "tsc --noEmit",
     "test": "tsx --test src/lib/pipeline.test.ts"
   },
@@ -19,5 +20,8 @@
     "qrcode": "^1.5.4",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }
