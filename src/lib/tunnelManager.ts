@@ -36,7 +36,8 @@ export function buildCloudflaredArgs(port: number): string[] {
   if (!Number.isFinite(safePort) || safePort < 1 || safePort > 65535) {
     throw new Error('無效的本機服務埠號');
   }
-  return ['tunnel', '--url', `http://127.0.0.1:${safePort}`, '--no-autoupdate'];
+  // Use --protocol http2 (TCP 443) so Windows firewalls / home routers blocking UDP QUIC connect reliably
+  return ['tunnel', '--url', `http://127.0.0.1:${safePort}`, '--protocol', 'http2', '--no-autoupdate'];
 }
 
 /**
@@ -127,6 +128,7 @@ export class TunnelManager {
   private startedAt: string | null = null;
   private lastError = '';
   private startPromise: Promise<TunnelStatus> | null = null;
+  private cancelStartFn: ((reason?: string) => void) | null = null;
 
   constructor(opts: FindBinaryOptions) {
     this.findOpts = opts;
@@ -164,7 +166,7 @@ export class TunnelManager {
     };
   }
 
-  async start(port: number, timeoutMs = 20000): Promise<TunnelStatus> {
+  async start(port: number, timeoutMs = 30000): Promise<TunnelStatus> {
     if (this.child && this.activeUrl) {
       return this.getStatus();
     }
@@ -175,7 +177,7 @@ export class TunnelManager {
     const binPath = findCloudflaredBinary(this.findOpts);
     if (!binPath) {
       this.lastError =
-        '尚未偵測到 cloudflared 執行檔（Windows 正式打包版已內建；開發環境可執行下方指令一鍵安裝）';
+        '尚未偵測到 cloudflared 執行檔（Windows 正式隨身版已內建；開發環境可複製下方指令安裝）';
       throw new Error(this.lastError);
     }
 
@@ -187,6 +189,8 @@ export class TunnelManager {
 
     this.startPromise = new Promise<TunnelStatus>((resolve, reject) => {
       let settled = false;
+      const stderrLines: string[] = [];
+
       const finishOk = (url: string) => {
         if (settled) return;
         settled = true;
@@ -196,22 +200,31 @@ export class TunnelManager {
         this.startedAt = new Date().toISOString();
         this.lastError = '';
         this.startPromise = null;
+        this.cancelStartFn = null;
         resolve(this.getStatus());
       };
 
-      const finishErr = (message: string) => {
+      const finishErr = (message: string, skipStop = false) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         this.starting = false;
         this.lastError = message;
         this.startPromise = null;
-        this.stop();
+        this.cancelStartFn = null;
+        if (!skipStop) {
+          this.killChild();
+        }
         reject(new Error(message));
       };
 
+      this.cancelStartFn = (reason = '已取消開啟外網通道') => {
+        finishErr(reason, true);
+      };
+
       const timer = setTimeout(() => {
-        finishErr('外網 HTTPS 通道啟動逾時，請確認網路連線後再試一次');
+        const hint = stderrLines.length > 0 ? `（${stderrLines[stderrLines.length - 1].slice(0, 140)}）` : '';
+        finishErr(`外網 HTTPS 通道啟動逾時，請確認網路連線或防火牆是否允許連線 Cloudflare${hint}`);
       }, timeoutMs);
 
       let proc: ChildProcess;
@@ -230,6 +243,13 @@ export class TunnelManager {
 
       const onOutput = (buf: Buffer) => {
         const text = buf.toString('utf8');
+        for (const rawLine of text.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (line && /(err|error|failed|unable|refused|timeout|denied)/i.test(line)) {
+            stderrLines.push(line.replace(/\s+/g, ' ').slice(0, 180));
+            if (stderrLines.length > 6) stderrLines.shift();
+          }
+        }
         if (!this.activeUrl) {
           const parsedUrl = extractQuickTunnelUrl(text);
           if (parsedUrl) {
@@ -252,7 +272,8 @@ export class TunnelManager {
           this.startedAt = null;
         }
         if (!settled) {
-          finishErr(`外網通道意外結束 (code=${String(code ?? 'null')})，請稍後再試`);
+          const detail = stderrLines.length > 0 ? `：${stderrLines[stderrLines.length - 1].slice(0, 140)}` : '';
+          finishErr(`外網通道啟動中斷 (code=${String(code ?? 'null')})${detail}`);
         }
       });
     });
@@ -260,13 +281,11 @@ export class TunnelManager {
     return this.startPromise;
   }
 
-  stop(): TunnelStatus {
+  private killChild(): void {
     const proc = this.child;
     this.child = null;
-    this.starting = false;
     this.activeUrl = '';
     this.startedAt = null;
-    this.startPromise = null;
     if (proc) {
       try {
         proc.kill('SIGTERM');
@@ -280,6 +299,19 @@ export class TunnelManager {
           // ignore
         }
       }, 1500).unref();
+    }
+  }
+
+  stop(): TunnelStatus {
+    const cancel = this.cancelStartFn;
+    this.cancelStartFn = null;
+    this.starting = false;
+    this.startPromise = null;
+    this.killChild();
+    if (cancel) {
+      cancel('已取消開啟外網通道');
+      // Clear error after user-initiated cancel so UI stays clean
+      this.lastError = '';
     }
     return this.getStatus();
   }

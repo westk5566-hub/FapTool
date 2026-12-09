@@ -19,6 +19,9 @@ import type { TextEntry } from './rpgmParser';
 
 const JSON_FENCE_RE = /```(?:json)?\s*([\s\S]*?)\s*```/i;
 
+export const DEFAULT_DEEPSEEK_API_BASE = 'https://api.deepseek.com';
+export const DEFAULT_DEEPSEEK_MODEL = 'deepseek-chat';
+
 export interface TranslatorConfig {
   apiBase: string;
   apiKeys: string[];
@@ -40,6 +43,9 @@ export interface TranslatorConfig {
   twoPass: boolean;
   polishModel: string;
   polishReasoningEffort: string;
+  fallbackApiBase?: string;
+  fallbackApiKeys?: string[];
+  fallbackModel?: string;
 }
 
 export function isPlaceholderApiKey(key: string): boolean {
@@ -49,7 +55,7 @@ export function isPlaceholderApiKey(key: string): boolean {
   if (/^(my|your|example|test|sample|dummy|fake|placeholder|change|replace)[_-]?.*(api[_-]?key|key|token)$/i.test(k)) {
     return true;
   }
-  if (/^(api[_-]?key|gemini[_-]?api[_-]?key|placeholder|changeme|todo|none|null|undefined)$/i.test(k)) {
+  if (/^(api[_-]?key|gemini[_-]?api[_-]?key|deepseek[_-]?api[_-]?key|placeholder|changeme|todo|none|null|undefined)$/i.test(k)) {
     return true;
   }
   return false;
@@ -68,6 +74,25 @@ export function parseApiKeys(raw: string): string[] {
     }
   }
   return keys;
+}
+
+export function parseFallbackApiKeys(raw: string): string[] {
+  const keys = raw
+    .trim()
+    .split(/[\r\n,]+/)
+    .map((k) => k.trim())
+    .filter((k) => k && !isPlaceholderApiKey(k));
+  if (keys.length === 0) {
+    const envKey = process.env.DEEPSEEK_API_KEY?.trim() || '';
+    if (envKey && !isPlaceholderApiKey(envKey)) {
+      return [envKey];
+    }
+  }
+  return keys;
+}
+
+export function isDeepSeekEndpoint(apiBase: string, model: string): boolean {
+  return /deepseek\.com/i.test(apiBase) || /^deepseek-/i.test(model.trim());
 }
 
 export class ApiRequestError extends Error {
@@ -199,18 +224,32 @@ async function callChatCompletion(opts: {
     headers.Authorization = `Bearer ${opts.apiKey}`;
   }
 
+  const isDeepSeek = isDeepSeekEndpoint(opts.apiBase, opts.model);
+  const isDeepSeekReasoner = /^deepseek-reasoner/i.test(opts.model.trim());
+  const useJsonMode = opts.jsonMode ?? true;
+
+  // DeepSeek JSON Output requires the word "json" in messages when response_format=json_object
+  let systemPrompt = opts.systemPrompt;
+  if (isDeepSeek && useJsonMode && !/json/i.test(systemPrompt) && !/json/i.test(opts.userText)) {
+    systemPrompt = `${systemPrompt}\n\n請以標準 JSON 物件格式回覆。`;
+  }
+
   const payload: Record<string, unknown> = {
     model: opts.model,
-    temperature: opts.temperature,
     messages: [
-      { role: 'system', content: opts.systemPrompt },
+      { role: 'system', content: systemPrompt },
       { role: 'user', content: opts.userText },
     ],
   };
-  if (opts.reasoningEffort && opts.reasoningEffort !== 'default') {
+  // DeepSeek reasoner ignores/rejects temperature; other models use temperature normally
+  if (!isDeepSeekReasoner) {
+    payload.temperature = opts.temperature;
+  }
+  // Never send Gemini/OpenAI reasoning_effort parameter to DeepSeek endpoints
+  if (!isDeepSeek && opts.reasoningEffort && opts.reasoningEffort !== 'default') {
     payload.reasoning_effort = opts.reasoningEffort;
   }
-  if (opts.jsonMode ?? true) {
+  if (useJsonMode) {
     payload.response_format = { type: 'json_object' };
   }
 
@@ -307,11 +346,24 @@ export async function translateEntries(
 
   if (pending.length === 0) return results;
 
-  const keys = config.apiKeys.length > 0 ? config.apiKeys : [''];
+  const keys = config.apiKeys.length > 0 ? config.apiKeys : [];
   let keyCursor = 0;
   const nextKey = () => {
+    if (keys.length === 0) return '';
     const k = keys[keyCursor % keys.length];
     keyCursor++;
+    return k;
+  };
+
+  const fallbackKeys = (config.fallbackApiKeys || []).filter((k) => k && !isPlaceholderApiKey(k));
+  const fallbackEnabled = fallbackKeys.length > 0;
+  const fallbackApiBase = (config.fallbackApiBase || DEFAULT_DEEPSEEK_API_BASE).trim() || DEFAULT_DEEPSEEK_API_BASE;
+  const fallbackModel = (config.fallbackModel || DEFAULT_DEEPSEEK_MODEL).trim() || DEFAULT_DEEPSEEK_MODEL;
+  let fbKeyCursor = 0;
+  const nextFallbackKey = () => {
+    if (fallbackKeys.length === 0) return '';
+    const k = fallbackKeys[fbKeyCursor % fallbackKeys.length];
+    fbKeyCursor++;
     return k;
   };
 
@@ -350,19 +402,20 @@ export async function translateEntries(
     batches.push({ mode: 'r18', batch: storyPending.slice(i, i + bsize) });
   }
 
-  const translateSingleRetry = async (
+  const translateSingleOnEndpoint = async (
     entry: TextEntry,
     sysPrompt: string,
+    ep: { apiBase: string; getKey: () => string; model: string; reasoningEffort: string; label: string },
   ): Promise<{ src: string; dst: string }> => {
     const { masked, tags } = protectControlCodes(entry.text);
-    let lastReason = '翻譯失敗';
-    // Layer 1: plain text without JSON wrapper on main model
+    let lastReason = `${ep.label} 翻譯失敗`;
+    // Layer 1: plain text without JSON wrapper
     try {
       const raw = await callChatCompletion({
-        apiBase: config.apiBase,
-        apiKey: nextKey(),
-        model: config.model,
-        reasoningEffort: config.reasoningEffort,
+        apiBase: ep.apiBase,
+        apiKey: ep.getKey(),
+        model: ep.model,
+        reasoningEffort: ep.reasoningEffort,
         temperature: config.temperature,
         maxRetries: 1,
         timeoutSec: config.timeoutSec,
@@ -375,19 +428,19 @@ export async function translateEntries(
       if (check1.ok) {
         return { src: entry.text, dst: restored };
       }
-      lastReason = check1.detail || 'Layer 1 輸出遭過濾';
+      lastReason = check1.detail || `${ep.label} Layer 1 輸出遭過濾`;
     } catch (err1) {
       if (err1 instanceof ApiRequestError && err1.isAuthError) throw err1;
       lastReason = err1 instanceof Error ? err1.message : String(err1);
     }
 
-    // Layer 2: neutral faithful prompt on main model
+    // Layer 2: neutral faithful prompt
     try {
       const rawSafe = await callChatCompletion({
-        apiBase: config.apiBase,
-        apiKey: nextKey(),
-        model: config.model,
-        reasoningEffort: config.reasoningEffort,
+        apiBase: ep.apiBase,
+        apiKey: ep.getKey(),
+        model: ep.model,
+        reasoningEffort: ep.reasoningEffort,
         temperature: 0.2,
         maxRetries: 1,
         timeoutSec: config.timeoutSec,
@@ -400,7 +453,7 @@ export async function translateEntries(
       if (check2.ok) {
         return { src: entry.text, dst: restored2 };
       }
-      lastReason = check2.detail || 'Layer 2 輸出遭過濾';
+      lastReason = check2.detail || `${ep.label} Layer 2 輸出遭過濾`;
     } catch (err2) {
       if (err2 instanceof ApiRequestError && err2.isAuthError) throw err2;
       lastReason = err2 instanceof Error ? err2.message : String(err2);
@@ -428,107 +481,264 @@ export async function translateEntries(
       });
 
       const userPayload = JSON.stringify({ items: maskedItems });
-      let translatedPairs: Array<[string, string]> = [];
+      let translatedItems: Array<{ src: string; dst: string; provider: 'main' | 'fallback' }> = [];
 
       const rejectedEntries: TextEntry[] = [];
-      try {
-        // Speedup: UI strings skip deep thinking for lower latency
-        const batchReasoning = mode === 'ui' ? 'none' : config.reasoningEffort;
-        const raw = await callChatCompletion({
-          apiBase: config.apiBase,
-          apiKey: nextKey(),
-          model: config.model,
-          reasoningEffort: batchReasoning,
-          temperature: mode === 'ui' ? 0.15 : config.temperature,
-          maxRetries: config.maxRetries,
-          timeoutSec: config.timeoutSec,
-          systemPrompt: sysPrompt,
-          userText: userPayload,
-          jsonMode: true,
-        });
-        const idMap = extractJsonItems(
-          raw,
-          batch.map((_, i) => i),
-        );
-        batch.forEach((entry, idx) => {
-          const restored = restoreControlCodes(idMap.get(idx) ?? '', tagsMap.get(idx) ?? []);
-          const check = validateTranslation(entry.text, restored, config.targetLang);
-          if (check.ok) {
-            translatedPairs.push([entry.text, restored]);
-          } else {
-            rejectedEntries.push(entry);
-            progressCb?.(
-              completed,
-              total,
-              '',
-              `攔截異常譯文 (${check.detail})，轉入單句重試：${entry.text.slice(0, 28)}`,
-            );
-          }
-        });
-      } catch (batchErr) {
-        if (batchErr instanceof ApiRequestError && batchErr.isAuthError) {
-          if (stopSignal) stopSignal.stopped = true;
-          progressCb?.(
-            completed,
-            total,
-            '',
-            `API Key 無效或權限不足，已自動中止翻譯 (${batchErr.message})`,
-          );
-          return;
-        }
-        progressCb?.(
-          completed,
-          total,
-          '',
-          `批次處理異常 (${String(batchErr)})，自動降級為並行單句重試...`,
-        );
-        rejectedEntries.push(...batch);
-      }
+      const mainFailedRecords: Array<{ entry: TextEntry; reason: string }> = [];
 
-      // Bounded parallel single-sentence retry on main model
-      if (rejectedEntries.length > 0 && !stopSignal?.stopped) {
-        let rejCursor = 0;
-        const retryWorkers = Math.min(4, rejectedEntries.length);
-        const runRetryWorker = async () => {
-          while (rejCursor < rejectedEntries.length) {
-            if (stopSignal?.stopped) return;
-            const entry = rejectedEntries[rejCursor++];
-            try {
-              const { src, dst } = await translateSingleRetry(entry, sysPrompt);
-              translatedPairs.push([src, dst]);
-            } catch (singleErr) {
-              if (singleErr instanceof ApiRequestError && singleErr.isAuthError) {
-                if (stopSignal) stopSignal.stopped = true;
-                progressCb?.(
-                  completed,
-                  total,
-                  '',
-                  `API Key 無效或權限不足，已自動中止翻譯 (${singleErr.message})`,
-                );
-                return;
-              }
-              const reasonMsg = singleErr instanceof Error ? singleErr.message : String(singleErr);
-              cache.set(entry.text, config.targetLang, entry.text, '__FAILED__', reasonMsg);
-              failedOut?.push(entry);
+      // Stage 1: Main Model (Pass 1)
+      if (keys.length > 0) {
+        let mainAuthFailed = false;
+        try {
+          // Speedup: UI strings skip deep thinking for lower latency
+          const batchReasoning = mode === 'ui' ? 'none' : config.reasoningEffort;
+          const raw = await callChatCompletion({
+            apiBase: config.apiBase,
+            apiKey: nextKey(),
+            model: config.model,
+            reasoningEffort: batchReasoning,
+            temperature: mode === 'ui' ? 0.15 : config.temperature,
+            maxRetries: config.maxRetries,
+            timeoutSec: config.timeoutSec,
+            systemPrompt: sysPrompt,
+            userText: userPayload,
+            jsonMode: true,
+          });
+          const idMap = extractJsonItems(
+            raw,
+            batch.map((_, i) => i),
+          );
+          batch.forEach((entry, idx) => {
+            const restored = restoreControlCodes(idMap.get(idx) ?? '', tagsMap.get(idx) ?? []);
+            const check = validateTranslation(entry.text, restored, config.targetLang);
+            if (check.ok) {
+              translatedItems.push({ src: entry.text, dst: restored, provider: 'main' });
+            } else {
+              rejectedEntries.push(entry);
               progressCb?.(
                 completed,
                 total,
                 '',
-                `單句失敗已隔離 (__FAILED__): ${entry.text.slice(0, 25)} -> ${reasonMsg}`,
+                `攔截異常譯文 (${check.detail})，轉入單句重試：${entry.text.slice(0, 28)}`,
               );
             }
+          });
+        } catch (batchErr) {
+          if (batchErr instanceof ApiRequestError && batchErr.isAuthError) {
+            mainAuthFailed = true;
+            if (!fallbackEnabled) {
+              if (stopSignal) stopSignal.stopped = true;
+              progressCb?.(
+                completed,
+                total,
+                '',
+                `API Key 無效或權限不足，已自動中止翻譯 (${batchErr.message})`,
+              );
+              return;
+            }
+            progressCb?.(
+              completed,
+              total,
+              '',
+              `主力模型授權失敗 (${batchErr.message})，轉交 DeepSeek 備援模型 (${fallbackModel}) 處理...`,
+            );
+            for (const entry of batch) {
+              mainFailedRecords.push({ entry, reason: batchErr.message });
+            }
+          } else {
+            progressCb?.(
+              completed,
+              total,
+              '',
+              `批次處理異常 (${String(batchErr)})，自動降級為並行單句重試...`,
+            );
+            rejectedEntries.push(...batch);
           }
-        };
-        await Promise.all(Array.from({ length: retryWorkers }, () => runRetryWorker()));
+        }
+
+        // Bounded parallel single-sentence retry on main model
+        if (!mainAuthFailed && rejectedEntries.length > 0 && !stopSignal?.stopped) {
+          let rejCursor = 0;
+          const retryWorkers = Math.min(4, rejectedEntries.length);
+          const runRetryWorker = async () => {
+            while (rejCursor < rejectedEntries.length) {
+              if (stopSignal?.stopped) return;
+              const entry = rejectedEntries[rejCursor++];
+              try {
+                const { src, dst } = await translateSingleOnEndpoint(entry, sysPrompt, {
+                  apiBase: config.apiBase,
+                  getKey: nextKey,
+                  model: config.model,
+                  reasoningEffort: config.reasoningEffort,
+                  label: '主力模型',
+                });
+                translatedItems.push({ src, dst, provider: 'main' });
+              } catch (singleErr) {
+                if (singleErr instanceof ApiRequestError && singleErr.isAuthError && !fallbackEnabled) {
+                  if (stopSignal) stopSignal.stopped = true;
+                  progressCb?.(
+                    completed,
+                    total,
+                    '',
+                    `API Key 無效或權限不足，已自動中止翻譯 (${singleErr.message})`,
+                  );
+                  return;
+                }
+                const reasonMsg = singleErr instanceof Error ? singleErr.message : String(singleErr);
+                mainFailedRecords.push({ entry, reason: reasonMsg });
+              }
+            }
+          };
+          await Promise.all(Array.from({ length: retryWorkers }, () => runRetryWorker()));
+        }
+      } else if (fallbackEnabled) {
+        // No Gemini keys provided, route straight to DeepSeek fallback
+        for (const entry of batch) {
+          mainFailedRecords.push({ entry, reason: '未設定主力 API Key' });
+        }
       }
 
-      // Speedup: In Pass 2 polish, only send substantial story lines (skip ultra-short <=5 char exclamations)
-      if (config.twoPass && mode === 'r18' && translatedPairs.length > 0 && !stopSignal?.stopped) {
+      // Stage 1.5: DeepSeek Fallback Model Rescue (for any entries that failed Main Model)
+      if (mainFailedRecords.length > 0 && !stopSignal?.stopped) {
+        if (fallbackEnabled) {
+          const fbEntries = mainFailedRecords.map((r) => r.entry);
+          const fbReasonByText = new Map(mainFailedRecords.map((r) => [r.entry.text, r.reason]));
+          progressCb?.(
+            completed,
+            total,
+            '',
+            `主力模型有 ${fbEntries.length} 句失敗，啟用 DeepSeek 備援 (${fallbackModel}) 接手翻譯...`,
+          );
+
+          const fbSingleRetryList: TextEntry[] = [];
+          let fbRescuedCount = 0;
+
+          if (fbEntries.length > 1) {
+            const fbMasked: Array<{ id: number; text: string }> = [];
+            const fbTags = new Map<number, string[]>();
+            fbEntries.forEach((entry, idx) => {
+              const { masked, tags } = protectControlCodes(entry.text);
+              fbMasked.push({ id: idx, text: masked });
+              fbTags.set(idx, tags);
+            });
+            try {
+              const rawFb = await callChatCompletion({
+                apiBase: fallbackApiBase,
+                apiKey: nextFallbackKey(),
+                model: fallbackModel,
+                reasoningEffort: 'default',
+                temperature: mode === 'ui' ? 0.15 : config.temperature,
+                maxRetries: Math.min(2, config.maxRetries),
+                timeoutSec: config.timeoutSec,
+                systemPrompt: sysPrompt,
+                userText: JSON.stringify({ items: fbMasked }),
+                jsonMode: true,
+              });
+              const fbIdMap = extractJsonItems(
+                rawFb,
+                fbEntries.map((_, i) => i),
+              );
+              fbEntries.forEach((entry, idx) => {
+                const restored = restoreControlCodes(fbIdMap.get(idx) ?? '', fbTags.get(idx) ?? []);
+                const check = validateTranslation(entry.text, restored, config.targetLang);
+                if (check.ok) {
+                  translatedItems.push({ src: entry.text, dst: restored, provider: 'fallback' });
+                  fbRescuedCount++;
+                } else {
+                  fbSingleRetryList.push(entry);
+                }
+              });
+            } catch (fbBatchErr) {
+              if (fbBatchErr instanceof ApiRequestError && fbBatchErr.isAuthError) {
+                progressCb?.(
+                  completed,
+                  total,
+                  '',
+                  `DeepSeek 備援 API Key 無效或餘額不足 (${fbBatchErr.message})`,
+                );
+                for (const entry of fbEntries) {
+                  const reason = `主力失敗 (${fbReasonByText.get(entry.text) || ''})；DeepSeek 備援失敗 (${fbBatchErr.message})`;
+                  cache.set(entry.text, config.targetLang, entry.text, '__FAILED__', reason);
+                  failedOut?.push(entry);
+                }
+              } else {
+                fbSingleRetryList.push(...fbEntries);
+              }
+            }
+          } else {
+            fbSingleRetryList.push(...fbEntries);
+          }
+
+          if (fbSingleRetryList.length > 0 && !stopSignal?.stopped) {
+            let fbCursor = 0;
+            const fbWorkers = Math.min(4, fbSingleRetryList.length);
+            const runFbWorker = async () => {
+              while (fbCursor < fbSingleRetryList.length) {
+                if (stopSignal?.stopped) return;
+                const entry = fbSingleRetryList[fbCursor++];
+                try {
+                  const { src, dst } = await translateSingleOnEndpoint(entry, sysPrompt, {
+                    apiBase: fallbackApiBase,
+                    getKey: nextFallbackKey,
+                    model: fallbackModel,
+                    reasoningEffort: 'default',
+                    label: `DeepSeek 備援 (${fallbackModel})`,
+                  });
+                  translatedItems.push({ src, dst, provider: 'fallback' });
+                  fbRescuedCount++;
+                } catch (fbSingleErr) {
+                  const fbErrMsg = fbSingleErr instanceof Error ? fbSingleErr.message : String(fbSingleErr);
+                  const mainErrMsg = fbReasonByText.get(entry.text) || '翻譯失敗';
+                  const combined = `主力失敗 (${mainErrMsg})；DeepSeek 備援失敗 (${fbErrMsg})`;
+                  cache.set(entry.text, config.targetLang, entry.text, '__FAILED__', combined);
+                  failedOut?.push(entry);
+                  progressCb?.(
+                    completed,
+                    total,
+                    '',
+                    `主力與 DeepSeek 備援皆失敗已隔離 (__FAILED__): ${entry.text.slice(0, 22)} -> ${fbErrMsg}`,
+                  );
+                }
+              }
+            };
+            await Promise.all(Array.from({ length: fbWorkers }, () => runFbWorker()));
+          }
+
+          if (fbRescuedCount > 0) {
+            const polishSuffix =
+              config.twoPass && mode === 'r18' && keys.length > 0
+                ? `，接續送交潤色模型 (${config.polishModel || 'gemini-4-hydrogen'}) 潤色`
+                : '';
+            progressCb?.(
+              completed,
+              total,
+              '',
+              `DeepSeek 備援 (${fallbackModel}) 成功補譯 ${fbRescuedCount} 句${polishSuffix}`,
+            );
+          }
+        } else {
+          // Fallback not configured -> quarantine main failures as before
+          for (const rec of mainFailedRecords) {
+            cache.set(rec.entry.text, config.targetLang, rec.entry.text, '__FAILED__', rec.reason);
+            failedOut?.push(rec.entry);
+            progressCb?.(
+              completed,
+              total,
+              '',
+              `單句失敗已隔離 (__FAILED__): ${rec.entry.text.slice(0, 25)} -> ${rec.reason}`,
+            );
+          }
+        }
+      }
+
+      // Stage 2: Pass 2 Polish (runs on BOTH Main Model AND DeepSeek Fallback results!)
+      let didPolish = false;
+      if (config.twoPass && mode === 'r18' && translatedItems.length > 0 && !stopSignal?.stopped) {
         const polishIndices: number[] = [];
         const polishItems: Array<{ id: number; text: string }> = [];
         const polishTags = new Map<number, string[]>();
-        translatedPairs.forEach(([, zhText], idx) => {
-          const { masked, tags } = protectControlCodes(zhText);
+        translatedItems.forEach((item, idx) => {
+          const { masked, tags } = protectControlCodes(item.dst);
           const cleanLen = masked.replace(/__TAG_\d+__/g, '').replace(/\s+/g, '').length;
           if (cleanLen >= 6 || (cleanLen >= 4 && /[♥♡]/.test(masked))) {
             polishIndices.push(idx);
@@ -537,7 +747,7 @@ export async function translateEntries(
           }
         });
 
-        if (polishItems.length > 0) {
+        if (polishItems.length > 0 && keys.length > 0) {
           try {
             const rawPolish = await callChatCompletion({
               apiBase: config.apiBase,
@@ -552,32 +762,43 @@ export async function translateEntries(
               jsonMode: true,
             });
             const polishedMap = extractJsonItems(rawPolish, polishIndices);
-            translatedPairs = translatedPairs.map(([src, prevZh], idx) => {
-              if (!polishedMap.has(idx)) return [src, prevZh];
+            didPolish = true;
+            translatedItems = translatedItems.map((item, idx) => {
+              if (!polishedMap.has(idx)) return item;
               const candidate = restoreControlCodes(polishedMap.get(idx) ?? '', polishTags.get(idx) ?? []);
-              const check = validateTranslation(src, candidate, config.targetLang);
-              return [src, check.ok ? candidate : prevZh];
+              const check = validateTranslation(item.src, candidate, config.targetLang);
+              return { ...item, dst: check.ok ? candidate : item.dst };
             });
           } catch (polishErr) {
             progressCb?.(
               completed,
               total,
               '',
-              `Pass 2 潤色失敗，保留 Pass 1 結果 (${String(polishErr)})`,
+              `Pass 2 潤色失敗，保留 Pass 1 / 備援譯文 (${String(polishErr)})`,
             );
           }
         }
       }
 
-      if (translatedPairs.length > 0) {
-        const modelTag =
-          config.twoPass && mode === 'r18' ? `${config.model}+${config.polishModel}` : config.model;
-        cache.setMany(translatedPairs, config.targetLang, modelTag);
-        for (const [src, dst] of translatedPairs) results[src] = dst;
-        completed += translatedPairs.length;
-        const last = translatedPairs.at(-1);
+      if (translatedItems.length > 0) {
+        const mainPairs: Array<[string, string]> = [];
+        const fbPairs: Array<[string, string]> = [];
+        for (const item of translatedItems) {
+          if (item.provider === 'fallback') fbPairs.push([item.src, item.dst]);
+          else mainPairs.push([item.src, item.dst]);
+          results[item.src] = item.dst;
+        }
+        const polishTagSuffix = didPolish ? `+${config.polishModel || 'gemini-4-hydrogen'}` : '';
+        if (mainPairs.length > 0) {
+          cache.setMany(mainPairs, config.targetLang, `${config.model}${polishTagSuffix}`);
+        }
+        if (fbPairs.length > 0) {
+          cache.setMany(fbPairs, config.targetLang, `${fallbackModel}${polishTagSuffix}`);
+        }
+        completed += translatedItems.length;
+        const last = translatedItems.at(-1);
         if (last) {
-          progressCb?.(completed, total, last[0], last[1]);
+          progressCb?.(completed, total, last.src, last.dst);
         }
       }
     }
@@ -720,28 +941,77 @@ export async function previewR18Samples(
   });
 
   const apiKey = config.apiKeys[0] || '';
-  const raw = await callChatCompletion({
-    apiBase: config.apiBase,
-    apiKey,
-    model: config.model,
-    reasoningEffort: config.reasoningEffort,
-    temperature: config.temperature,
-    maxRetries: config.maxRetries,
-    timeoutSec: config.timeoutSec,
-    systemPrompt: r18Prompt,
-    userText: JSON.stringify({ items: maskedItems }),
-    jsonMode: true,
-  });
+  const fallbackKeys = (config.fallbackApiKeys || []).filter((k) => k && !isPlaceholderApiKey(k));
+  const fallbackEnabled = fallbackKeys.length > 0;
+  const fallbackApiBase = (config.fallbackApiBase || DEFAULT_DEEPSEEK_API_BASE).trim() || DEFAULT_DEEPSEEK_API_BASE;
+  const fallbackModel = (config.fallbackModel || DEFAULT_DEEPSEEK_MODEL).trim() || DEFAULT_DEEPSEEK_MODEL;
 
-  const idMap = extractJsonItems(
-    raw,
-    samples.map((_, i) => i),
-  );
-  let outTexts = samples.map((s, idx) =>
-    restoreControlCodes(idMap.get(idx) ?? s.text, tagsMap.get(idx) ?? []),
-  );
+  let outTexts: string[] = [];
+  let mainFailedIndices: number[] = [];
 
-  if (config.twoPass) {
+  if (apiKey) {
+    try {
+      const raw = await callChatCompletion({
+        apiBase: config.apiBase,
+        apiKey,
+        model: config.model,
+        reasoningEffort: config.reasoningEffort,
+        temperature: config.temperature,
+        maxRetries: config.maxRetries,
+        timeoutSec: config.timeoutSec,
+        systemPrompt: r18Prompt,
+        userText: JSON.stringify({ items: maskedItems }),
+        jsonMode: true,
+      });
+      const idMap = extractJsonItems(
+        raw,
+        samples.map((_, i) => i),
+      );
+      outTexts = samples.map((s, idx) => {
+        const restored = restoreControlCodes(idMap.get(idx) ?? '', tagsMap.get(idx) ?? []);
+        const check = validateTranslation(s.text, restored, config.targetLang);
+        if (!check.ok) {
+          mainFailedIndices.push(idx);
+          return s.text;
+        }
+        return restored;
+      });
+    } catch (err) {
+      if (!fallbackEnabled) throw err;
+      outTexts = samples.map((s) => s.text);
+      mainFailedIndices = samples.map((_, i) => i);
+    }
+  } else if (fallbackEnabled) {
+    outTexts = samples.map((s) => s.text);
+    mainFailedIndices = samples.map((_, i) => i);
+  } else {
+    throw new Error('請先輸入有效的 Gemini API Key 或 DeepSeek 備援 API Key');
+  }
+
+  // DeepSeek fallback rescue for any preview samples failed by Main Model
+  if (mainFailedIndices.length > 0 && fallbackEnabled) {
+    const fbMasked = mainFailedIndices.map((idx) => maskedItems[idx]);
+    const rawFb = await callChatCompletion({
+      apiBase: fallbackApiBase,
+      apiKey: fallbackKeys[0],
+      model: fallbackModel,
+      reasoningEffort: 'default',
+      temperature: config.temperature,
+      maxRetries: Math.min(2, config.maxRetries),
+      timeoutSec: config.timeoutSec,
+      systemPrompt: r18Prompt,
+      userText: JSON.stringify({ items: fbMasked }),
+      jsonMode: true,
+    });
+    const fbMap = extractJsonItems(rawFb, mainFailedIndices);
+    for (const idx of mainFailedIndices) {
+      const restored = restoreControlCodes(fbMap.get(idx) ?? '', tagsMap.get(idx) ?? []);
+      if (restored) outTexts[idx] = restored;
+    }
+  }
+
+  // Pass 2 Polish runs on both Main and DeepSeek-rescued preview lines when twoPass is ON
+  if (config.twoPass && apiKey) {
     const pItems: Array<{ id: number; text: string }> = [];
     const pTags = new Map<number, string[]>();
     outTexts.forEach((zh, idx) => {

@@ -58,8 +58,10 @@ import {
 } from './rpgmParser';
 import {
   extractJsonItems,
+  isDeepSeekEndpoint,
   isPlaceholderApiKey,
   parseApiKeys,
+  parseFallbackApiKeys,
   parseGlossaryText,
   polishSingleWithAi,
   previewR18Samples,
@@ -78,11 +80,15 @@ import {
   writeSaveSlot,
 } from './saveSync';
 import {
+  clearSessionCookie,
   createSessionToken,
   generateQrSvg,
   getPinFingerprint,
   hashAccessPin,
+  isDirectLocalHostRequest,
   normalizeRemoteHttpsUrl,
+  renderPinUnlockHtml,
+  setSessionCookie,
   verifyAccessPin,
   verifySessionToken,
 } from './mobileAccess';
@@ -1066,11 +1072,13 @@ test('one-click HTTPS tunnel manager strictly validates trycloudflare URLs, loop
     TunnelManager,
   } = await import('./tunnelManager');
 
-  // Hardcoded loopback-only args
+  // Hardcoded loopback-only args (including --protocol http2 for reliable Windows firewall traversal)
   assert.deepEqual(buildCloudflaredArgs(3000), [
     'tunnel',
     '--url',
     'http://127.0.0.1:3000',
+    '--protocol',
+    'http2',
     '--no-autoupdate',
   ]);
   assert.throws(() => buildCloudflaredArgs(0));
@@ -1566,6 +1574,268 @@ test('v2.7.0 release readiness: topbar amber Usage Guide button, 6 guide chapter
   assert.ok(html.includes('5. 遠端連線遊玩'));
   assert.ok(html.includes('6. 隨身版、更新與排錯'));
 });
+
+test('DeepSeek fallback model rescues failed main translations and hands off to Pass 2 Polish Model cleanly', async () => {
+  // 1. Key parsing, endpoint detection, and role catalog checks
+  assert.deepEqual(parseFallbackApiKeys('sk-ds-key1, sk-ds-key2\nsk-ds-key3'), [
+    'sk-ds-key1',
+    'sk-ds-key2',
+    'sk-ds-key3',
+  ]);
+  assert.deepEqual(parseFallbackApiKeys('YOUR_DEEPSEEK_API_KEY'), []);
+  assert.equal(isDeepSeekEndpoint('https://api.deepseek.com', 'deepseek-chat'), true);
+  assert.equal(isDeepSeekEndpoint('https://custom.proxy.local/v1', 'deepseek-reasoner'), true);
+  assert.equal(
+    isDeepSeekEndpoint('https://generativelanguage.googleapis.com/v1beta/openai/', 'gemini-3.8-flash'),
+    false,
+  );
+
+  const catalogs = buildRoleModelCatalogs([]);
+  assert.equal(catalogs.fallback.default_model, 'deepseek-chat');
+  assert.ok(catalogs.fallback.recommended.some((m) => m.model_id === 'deepseek-chat'));
+  assert.ok(catalogs.fallback.recommended.some((m) => m.model_id === 'deepseek-reasoner'));
+  assert.equal(DEFAULT_CONFIG.fallback_api_base, 'https://api.deepseek.com');
+  assert.equal(DEFAULT_CONFIG.fallback_model, 'deepseek-chat');
+
+  // 2. Mock Main/Polish Server (Pass 1 main model fails with 500; Pass 2 polish model succeeds)
+  const mainPayloads: Array<Record<string, unknown>> = [];
+  const mainServer = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      const parsed = JSON.parse(body || '{}') as Record<string, unknown>;
+      mainPayloads.push(parsed);
+      const model = String(parsed.model || '');
+      if (model === 'gemini-3.8-flash') {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Main model simulated safety/server failure' } }));
+        return;
+      }
+      // Pass 2 Polish Model receives DeepSeek's draft and polishes it
+      const messages = (parsed.messages || []) as Array<{ role: string; content: string }>;
+      const userMsg = (messages.find((m) => m.role === 'user')?.content || '').trim();
+      let content = '【潤色精修】這是深求備援模型完整翻譯好的繁體中文句子♥';
+      if (userMsg.startsWith('[') || userMsg.startsWith('{')) {
+        const parsedPayload = JSON.parse(userMsg) as
+          | Array<{ id: number; text: string }>
+          | { items?: Array<{ id: number; text: string }> };
+        const arr = Array.isArray(parsedPayload)
+          ? parsedPayload
+          : Array.isArray(parsedPayload.items)
+            ? parsedPayload.items
+            : [];
+        content = JSON.stringify({
+          items: arr.map((it) => ({
+            id: it.id,
+            text: `【潤色精修】${it.text}`,
+          })),
+        });
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content } }],
+        }),
+      );
+    });
+  });
+
+  // 3. Mock DeepSeek Fallback Server
+  const deepseekPayloads: Array<Record<string, unknown>> = [];
+  const deepseekServer = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      const parsed = JSON.parse(body || '{}') as Record<string, unknown>;
+      deepseekPayloads.push(parsed);
+      const messages = (parsed.messages || []) as Array<{ role: string; content: string }>;
+      const userMsg = (messages.find((m) => m.role === 'user')?.content || '').trim();
+      let content = '這是深求備援模型完整翻譯好的繁體中文句子編號0♥';
+      if (userMsg.startsWith('[') || userMsg.startsWith('{')) {
+        const parsedPayload = JSON.parse(userMsg) as
+          | Array<{ id: number; text: string }>
+          | { items?: Array<{ id: number; text: string }> };
+        const arr = Array.isArray(parsedPayload)
+          ? parsedPayload
+          : Array.isArray(parsedPayload.items)
+            ? parsedPayload.items
+            : [];
+        content = JSON.stringify({
+          items: arr.map((it) => ({
+            id: it.id,
+            text: `這是深求備援模型完整翻譯好的繁體中文句子編號${it.id}♥`,
+          })),
+        });
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content } }],
+        }),
+      );
+    });
+  });
+
+  await Promise.all([
+    new Promise<void>((resolve) => mainServer.listen(0, '127.0.0.1', () => resolve())),
+    new Promise<void>((resolve) => deepseekServer.listen(0, '127.0.0.1', () => resolve())),
+  ]);
+  const mainAddr = mainServer.address();
+  const dsAddr = deepseekServer.address();
+  assert.ok(mainAddr && typeof mainAddr === 'object');
+  assert.ok(dsAddr && typeof dsAddr === 'object');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-ds-fallback-'));
+  try {
+    const entries = [
+      {
+        text: 'あっ♥ おちんちんが奥まで当たって、すごく気持ちいいのっ……！もう我慢できないよぉ♥',
+        file: 'Map001.json',
+        category: 'r18' as const,
+        context: 'event',
+      },
+    ];
+
+    const cfg: TranslatorConfig = {
+      apiBase: `http://127.0.0.1:${mainAddr.port}/v1`,
+      apiKeys: ['AIzaSyMainKeySimulated1234567890'],
+      model: 'gemini-3.8-flash',
+      reasoningEffort: 'low',
+      targetLang: '繁體中文',
+      batchSize: 10,
+      concurrency: 1,
+      maxRetries: 1,
+      timeoutSec: 15,
+      temperature: 0.3,
+      glossary: {},
+      twoPass: true,
+      polishModel: 'gemini-4-hydrogen',
+      polishReasoningEffort: 'low',
+      fallbackApiBase: `http://127.0.0.1:${dsAddr.port}`,
+      fallbackApiKeys: ['sk-deepseek-test-key-1234567890'],
+      fallbackModel: 'deepseek-chat',
+    };
+
+    const cache = new TranslationCache(path.join(tmpDir, 'cache_ds.json'));
+    const results = await translateEntries(entries, cfg, cache);
+
+    assert.equal(cache.countFailed('繁體中文'), 0);
+    assert.equal(results[entries[0].text], '【潤色精修】這是深求備援模型完整翻譯好的繁體中文句子編號0♥');
+
+    // DeepSeek request MUST omit reasoning_effort and keep temperature for deepseek-chat
+    assert.ok(deepseekPayloads.length >= 1);
+    assert.equal(deepseekPayloads[0].model, 'deepseek-chat');
+    assert.equal('reasoning_effort' in deepseekPayloads[0], false);
+    assert.equal(deepseekPayloads[0].temperature, 0.3);
+
+    // Pass 2 Polish Model MUST have received DeepSeek's draft and polished it!
+    const polishReq = mainPayloads.find((p) => p.model === 'gemini-4-hydrogen');
+    assert.ok(polishReq, 'Expected Pass 2 polish request after DeepSeek fallback');
+    const finalText = cache.get(entries[0].text, '繁體中文');
+    assert.equal(finalText, '【潤色精修】這是深求備援模型完整翻譯好的繁體中文句子編號0♥');
+
+    // Cache provenance records deepseek-chat + polish model
+    const rawCache = JSON.parse(fs.readFileSync(path.join(tmpDir, 'cache_ds.json'), 'utf8'));
+    const firstEntry = Object.values(rawCache)[0] as { model: string };
+    assert.equal(firstEntry.model, 'deepseek-chat+gemini-4-hydrogen');
+
+    // 4. Verify deepseek-reasoner omits BOTH temperature and reasoning_effort + works in previewR18Samples
+    deepseekPayloads.length = 0;
+    const reasonerCfg: TranslatorConfig = { ...cfg, fallbackModel: 'deepseek-reasoner' };
+    const previews = await previewR18Samples(entries, reasonerCfg, 1);
+    assert.equal(previews.length, 1);
+    assert.equal(previews[0].translated, '【潤色精修】這是深求備援模型完整翻譯好的繁體中文句子編號0♥');
+    assert.ok(deepseekPayloads.length >= 1);
+    assert.equal(deepseekPayloads[0].model, 'deepseek-reasoner');
+    assert.equal('temperature' in deepseekPayloads[0], false);
+    assert.equal('reasoning_effort' in deepseekPayloads[0], false);
+  } finally {
+    mainServer.close();
+    deepseekServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('protocol-aware session cookies, strict direct-localhost detection, and /unlock return buttons prevent PC lockout', () => {
+  // 1. Protocol-aware cookies: plain HTTP localhost omits Secure/Partitioned; HTTPS keeps Secure; SameSite=None; Partitioned
+  const capturedCookies: string[] = [];
+  const mockRes = {
+    setHeader(_name: string, val: string) {
+      capturedCookies.push(val);
+    },
+  } as unknown as import('express').Response;
+
+  const httpLocalReq = {
+    secure: false,
+    headers: { host: '127.0.0.1:3000' },
+    socket: { remoteAddress: '127.0.0.1' },
+  } as unknown as import('express').Request;
+
+  const httpsTunnelReq = {
+    secure: false,
+    headers: {
+      host: 'warm-demo.trycloudflare.com',
+      'x-forwarded-proto': 'https',
+      'cf-connecting-ip': '203.0.113.42',
+    },
+    socket: { remoteAddress: '127.0.0.1' },
+  } as unknown as import('express').Request;
+
+  setSessionCookie(mockRes, 'tok_http', httpLocalReq);
+  assert.ok(capturedCookies[0].includes('SameSite=Lax'));
+  assert.equal(capturedCookies[0].includes('Secure'), false);
+  assert.equal(capturedCookies[0].includes('Partitioned'), false);
+
+  setSessionCookie(mockRes, 'tok_https', httpsTunnelReq);
+  assert.ok(capturedCookies[1].includes('SameSite=None'));
+  assert.ok(capturedCookies[1].includes('Secure'));
+  assert.ok(capturedCookies[1].includes('Partitioned'));
+
+  clearSessionCookie(mockRes, httpLocalReq);
+  assert.ok(capturedCookies[2].includes('Max-Age=0'));
+  assert.equal(capturedCookies[2].includes('Secure'), false);
+
+  // 2. Strict direct-localhost detection blocks Cloudflare tunnel, LAN peers, and reverse proxies
+  assert.equal(isDirectLocalHostRequest(httpLocalReq), true);
+  assert.equal(isDirectLocalHostRequest(httpsTunnelReq), false);
+  assert.equal(
+    isDirectLocalHostRequest({
+      headers: { host: '192.168.1.10:3000' },
+      socket: { remoteAddress: '192.168.1.50' },
+    } as unknown as import('express').Request),
+    false,
+  );
+  assert.equal(
+    isDirectLocalHostRequest({
+      headers: { host: '127.0.0.1:3000', 'x-forwarded-for': '8.8.8.8' },
+      socket: { remoteAddress: '127.0.0.1' },
+    } as unknown as import('express').Request),
+    false,
+  );
+  assert.equal(
+    isDirectLocalHostRequest({
+      headers: { host: 'localhost:3000' },
+      socket: { remoteAddress: '::ffff:127.0.0.1' },
+    } as unknown as import('express').Request),
+    true,
+  );
+
+  // 3. /unlock HTML renders local recovery button ONLY for direct local host, and back button for all visitors
+  const localHtml = renderPinUnlockHtml('/', { isDirectLocalHost: true });
+  assert.ok(localHtml.includes('id="btn-local-return"'));
+  assert.ok(localHtml.includes('返回本機工作台'));
+  assert.ok(localHtml.includes('id="btn-unlock-back"'));
+  assert.ok(localHtml.includes('返回上一頁'));
+
+  const remoteHtml = renderPinUnlockHtml('/', { isDirectLocalHost: false });
+  assert.equal(remoteHtml.includes('id="btn-local-return"'), false);
+  assert.ok(remoteHtml.includes('id="btn-unlock-back"'));
+});
+
 
 
 

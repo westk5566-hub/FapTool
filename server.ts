@@ -34,6 +34,7 @@ import {
   generateQrSvg,
   hashAccessPin,
   isAccessGateActive,
+  isDirectLocalHostRequest,
   isPinLockActive,
   isRequestAuthenticated,
   normalizeRemoteHttpsUrl,
@@ -103,8 +104,11 @@ import {
   validateGithubRepo,
 } from './src/lib/updater';
 import {
+  DEFAULT_DEEPSEEK_API_BASE,
+  DEFAULT_DEEPSEEK_MODEL,
   generateGlossaryWithAi,
   parseApiKeys,
+  parseFallbackApiKeys,
   parseGlossaryText,
   polishExistingEntries,
   polishSingleWithAi,
@@ -251,6 +255,9 @@ function buildTranslatorConfig(cfg: Partial<AppConfig>): TranslatorConfig {
     twoPass: cfg.two_pass !== undefined ? Boolean(cfg.two_pass) : saved.two_pass,
     polishModel: String(cfg.polish_model || saved.polish_model || 'gemini-4-hydrogen').trim(),
     polishReasoningEffort: String(cfg.polish_reasoning_effort || saved.polish_reasoning_effort || 'low').trim(),
+    fallbackApiBase: String(cfg.fallback_api_base || saved.fallback_api_base || DEFAULT_DEEPSEEK_API_BASE).trim(),
+    fallbackApiKeys: parseFallbackApiKeys(String(cfg.fallback_api_keys_raw ?? saved.fallback_api_keys_raw ?? '')),
+    fallbackModel: String(cfg.fallback_model || saved.fallback_model || DEFAULT_DEEPSEEK_MODEL).trim(),
   };
 }
 
@@ -333,8 +340,12 @@ function runTranslationTask(cfgDict: Partial<AppConfig>, entriesOverride?: TextE
   const stopSignal: StopSignal = { stopped: false };
   STATE.stopSignal = stopSignal;
 
+  const fbTag =
+    tCfg.fallbackApiKeys && tCfg.fallbackApiKeys.length > 0
+      ? ` | 備援=${tCfg.fallbackModel || DEFAULT_DEEPSEEK_MODEL} (${tCfg.fallbackApiKeys.length} Key)`
+      : '';
   appendLog(
-    `開始翻譯：共 ${entries.length} 句 | 風格=${tCfg.styleName || '預設風格'} | 模型=${tCfg.model} (思考=${tCfg.reasoningEffort}) | ` +
+    `開始翻譯：共 ${entries.length} 句 | 風格=${tCfg.styleName || '預設風格'} | 模型=${tCfg.model} (思考=${tCfg.reasoningEffort})${fbTag} | ` +
       `Key=${tCfg.apiKeys.length} | 批=${tCfg.batchSize} | 併發=${tCfg.concurrency}`,
   );
 
@@ -472,7 +483,7 @@ function ensureCallerRegisteredDevice(
     customName,
     authMethod: 'owner_auto',
   });
-  setSessionCookie(res, cookieToken);
+  setSessionCookie(res, cookieToken, req);
   return record.id;
 }
 
@@ -516,9 +527,22 @@ app.get('/unlock', (req: Request, res: Response) => {
     renderPinUnlockHtml(nextPath, {
       pinEnabled: isPinLockActive(cfg.access_pin_hash),
       strictDeviceLock: Boolean(cfg.strict_device_lock),
+      isDirectLocalHost: isDirectLocalHostRequest(req),
       errorMsg,
     }),
   );
+});
+
+// Direct Local PC Host Recovery (strictly loopback with ZERO proxy headers -> never callable via tunnel/LAN)
+app.post('/api/auth/local_recover', (req: Request, res: Response) => {
+  if (!isDirectLocalHostRequest(req)) {
+    res.status(403).json({ error: '僅限本機主機直接存取時使用，遠端裝置請透過配對碼或 QR 驗證' });
+    return;
+  }
+  const cfg = loadConfig(CONFIG_PATH);
+  const devId = ensureCallerRegisteredDevice(req, res, cfg, '本機主機');
+  appendLog('本機主機已透過本機直接返回工作台並更新信任憑證。');
+  res.json({ ok: true, authenticated: true, device_id: devId, redirect: '/' });
 });
 
 // Single-use QR / Magic-Link One-Tap Device Pairing Route (expires in 5 min, atomically consumed once)
@@ -546,7 +570,7 @@ app.get('/pair', (req: Request, res: Response) => {
     customName: consumed.label,
     authMethod: 'pair_qr',
   });
-  setSessionCookie(res, cookieToken);
+  setSessionCookie(res, cookieToken, req);
   appendLog(`新裝置已透過一次性 QR 完成配對並信任：${record.name} (${record.ip})`);
   res.redirect(302, safeNext);
 });
@@ -575,7 +599,7 @@ app.post('/api/devices/pair_redeem', (req: Request, res: Response) => {
     customName: deviceName || consumed.label,
     authMethod: 'pair_code',
   });
-  setSessionCookie(res, cookieToken);
+  setSessionCookie(res, cookieToken, req);
   appendLog(`新裝置已透過 6 位數配對碼完成驗證並信任：${record.name} (${record.ip})`);
   res.json({ ok: true, authenticated: true, device_id: record.id, device_name: record.name });
 });
@@ -624,7 +648,7 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
     customName: deviceName,
     authMethod: 'pin',
   });
-  setSessionCookie(res, cookieToken);
+  setSessionCookie(res, cookieToken, req);
   appendLog(`裝置已通過 PIN 驗證並加入信任清單：${record.name} (${record.ip})`);
   res.json({ ok: true, authenticated: true, device_id: record.id, device_name: record.name });
 });
@@ -636,7 +660,7 @@ app.post('/api/auth/logout', (req: Request, res: Response) => {
     DEVICES.revokeDevice(currentDev.id, cfg.instance_id);
     appendLog(`裝置已主動登出並移出信任清單：${currentDev.name}`);
   }
-  clearSessionCookie(res);
+  clearSessionCookie(res, req);
   res.json({ ok: true });
 });
 
@@ -654,7 +678,7 @@ app.post('/api/auth/pin', (req: Request, res: Response) => {
   if (action === 'clear') {
     saveConfig(CONFIG_PATH, { access_pin_hash: '' });
     if (!cfg.strict_device_lock) {
-      clearSessionCookie(res);
+      clearSessionCookie(res, req);
     }
     appendLog('已停用存取 PIN 密碼鎖。');
     res.json({ ok: true, pin_enabled: false, strict_device_lock: Boolean(cfg.strict_device_lock) });
@@ -692,6 +716,13 @@ function requireMobileAuth(mode: 'redirect' | 'json') {
 app.use((req: Request, res: Response, next: NextFunction) => {
   const cfg = loadConfig(CONFIG_PATH);
   if (!isAccessGateActive(cfg) || checkCallerAuth(req, cfg)) {
+    next();
+    return;
+  }
+  // Never ambush the PC owner on direct local loopback (127.0.0.1 / localhost with ZERO proxy headers)
+  // unless an explicit PIN passcode lock was configured. Remote/tunnel/LAN visitors ALWAYS hit the gate.
+  if (isDirectLocalHostRequest(req) && !isPinLockActive(cfg.access_pin_hash)) {
+    ensureCallerRegisteredDevice(req, res, cfg, '本機主機');
     next();
     return;
   }
@@ -824,7 +855,7 @@ app.post('/api/devices/revoke', (req: Request, res: Response) => {
   }
   const revokedSelf = Boolean(currentDev && currentDev.id === id);
   if (revokedSelf) {
-    clearSessionCookie(res);
+    clearSessionCookie(res, req);
   }
   appendLog(`已手動移除已驗證裝置：${id}`);
   res.json({
@@ -1436,14 +1467,14 @@ app.post('/api/tunnel/start', async (req: Request, res: Response) => {
     const autoLock = req.body?.enable_lock !== false;
     const gameId = String(req.body?.game_id || '').trim();
 
-    // Auto-trust caller's device & enable strict device allowlist BEFORE exposing public HTTPS tunnel
+    // Start Cloudflare HTTPS tunnel FIRST; only lock device allowlist after tunnel actually comes online
+    const tunnel = await TUNNEL.start(ACTIVE_PORT);
     const ownerDevId = ensureCallerRegisteredDevice(req, res, cfg);
     if (autoLock && !cfg.strict_device_lock) {
       saveConfig(CONFIG_PATH, { strict_device_lock: true });
     }
     STATE.lanEnabled = true;
 
-    const tunnel = await TUNNEL.start(ACTIVE_PORT);
     appendLog(`已一鍵開啟外網加密通道 (Cloudflare HTTPS)：${tunnel.url}（已自動鎖定僅限已驗證裝置連線）`);
 
     const connect = await buildMobileConnectPayload(req, gameId);
@@ -1926,8 +1957,8 @@ app.post('/api/preview_r18', async (req: Request, res: Response) => {
     saveConfig(CONFIG_PATH, body);
     const entries = extractEntries(gameDir);
     const tCfg = buildTranslatorConfig(body);
-    if (tCfg.apiKeys.length === 0) {
-      res.status(400).json({ error: '請先輸入有效的 Gemini API Key' });
+    if (tCfg.apiKeys.length === 0 && (!tCfg.fallbackApiKeys || tCfg.fallbackApiKeys.length === 0)) {
+      res.status(400).json({ error: '請先輸入有效的 Gemini API Key 或 DeepSeek 備援 API Key' });
       return;
     }
     const samples = await previewR18Samples(entries, tCfg, 3);
@@ -1948,8 +1979,8 @@ app.post('/api/translate/start', (req: Request, res: Response) => {
     switchActiveGameIfNeeded(gameDir);
     saveConfig(CONFIG_PATH, body);
     const tCfg = buildTranslatorConfig(body);
-    if (tCfg.apiKeys.length === 0) {
-      res.status(400).json({ error: '請先輸入有效的 Gemini API Key' });
+    if (tCfg.apiKeys.length === 0 && (!tCfg.fallbackApiKeys || tCfg.fallbackApiKeys.length === 0)) {
+      res.status(400).json({ error: '請先輸入有效的 Gemini API Key 或 DeepSeek 備援 API Key' });
       return;
     }
     runTranslationTask(body);
@@ -1972,8 +2003,8 @@ app.post('/api/translate/retry_failed', (req: Request, res: Response) => {
     const scanJs = Boolean(body.scan_plugins_js);
 
     const tCfg = buildTranslatorConfig(body);
-    if (tCfg.apiKeys.length === 0) {
-      res.status(400).json({ error: '請先輸入有效的 Gemini API Key' });
+    if (tCfg.apiKeys.length === 0 && (!tCfg.fallbackApiKeys || tCfg.fallbackApiKeys.length === 0)) {
+      res.status(400).json({ error: '請先輸入有效的 Gemini API Key 或 DeepSeek 備援 API Key' });
       return;
     }
 
@@ -2063,8 +2094,8 @@ app.post('/api/translate/retranslate_all', (req: Request, res: Response) => {
     switchActiveGameIfNeeded(gameDir);
     saveConfig(CONFIG_PATH, body);
     const tCfg = buildTranslatorConfig(body);
-    if (tCfg.apiKeys.length === 0) {
-      res.status(400).json({ error: '請先輸入有效的 Gemini API Key' });
+    if (tCfg.apiKeys.length === 0 && (!tCfg.fallbackApiKeys || tCfg.fallbackApiKeys.length === 0)) {
+      res.status(400).json({ error: '請先輸入有效的 Gemini API Key 或 DeepSeek 備援 API Key' });
       return;
     }
     const cachePath = getCachePath(gameDir);

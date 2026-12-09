@@ -75,8 +75,29 @@ export const GEMINI_MODEL_CATALOG: ModelSpec[] = [
   },
 ];
 
+export const DEEPSEEK_MODEL_CATALOG: ModelSpec[] = [
+  {
+    model_id: 'deepseek-chat',
+    label: 'deepseek-chat（推薦預設 · DeepSeek V3 通用備援 · $0.28 / $0.42）',
+    input_per_1m: 0.28,
+    output_per_1m: 0.42,
+    recommended_reasoning: 'none',
+    note: '主力翻譯失敗時自動接手翻譯，速度快、支援 JSON 模式且極少誤觸拒答，翻完自動送潤色',
+    recommended: true,
+  },
+  {
+    model_id: 'deepseek-reasoner',
+    label: 'deepseek-reasoner（深度推理 · DeepSeek 思考模式 · $0.28 / $0.42）',
+    input_per_1m: 0.28,
+    output_per_1m: 0.42,
+    recommended_reasoning: 'high',
+    note: '附帶深度推理過程，適合複雜長句與難譯語境備援，翻完同樣自動送交潤色模型',
+    recommended: true,
+  },
+];
+
 const MODEL_MAP = new Map<string, ModelSpec>(
-  GEMINI_MODEL_CATALOG.map((m) => [m.model_id, m]),
+  [...GEMINI_MODEL_CATALOG, ...DEEPSEEK_MODEL_CATALOG].map((m) => [m.model_id, m]),
 );
 
 const THINKING_MULTIPLIER: Record<string, number> = {
@@ -137,6 +158,7 @@ export interface RoleModelCatalog {
 export interface AllRoleCatalogs {
   main: RoleModelCatalog;
   polish: RoleModelCatalog;
+  fallback: RoleModelCatalog;
   discovered_count: number;
   all_discovered: string[];
 }
@@ -201,6 +223,11 @@ export function buildRoleModelCatalogs(discoveredRawIds: string[]): AllRoleCatal
   return {
     main: buildForRole('main', 'gemini-3.8-flash'),
     polish: buildForRole('polish', 'gemini-4-hydrogen'),
+    fallback: {
+      recommended: DEEPSEEK_MODEL_CATALOG.map((m) => ({ ...m })),
+      available: [],
+      default_model: 'deepseek-chat',
+    },
     discovered_count: cleanDiscovered.length,
     all_discovered: cleanDiscovered,
   };

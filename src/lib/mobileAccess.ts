@@ -119,30 +119,79 @@ export function getPinFingerprint(storedHash: string): string {
   return envPin ? `env:${envPin}` : storedHash;
 }
 
-export function setSessionCookie(res: Response, token: string): void {
-  // Emit HttpOnly; Secure; SameSite=None; Partitioned directly so it works cleanly inside HTTPS tunnels & iframes
+export function isSecureRequest(req?: Request): boolean {
+  if (!req) return true;
+  if (req.secure) return true;
+  const xfProto = String(req.headers?.['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (xfProto === 'https') return true;
+  const origin = String(req.headers?.origin || '').trim().toLowerCase();
+  if (origin.startsWith('https://')) return true;
+  return false;
+}
+
+const LOOPBACK_HOST_RE = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+
+/**
+ * Strictly detects a direct local PC browser request (127.0.0.1 / localhost).
+ * Returns false for ANY proxied / Cloudflare Tunnel / LAN request so external
+ * visitors can NEVER bypass device verification.
+ */
+export function isDirectLocalHostRequest(req?: Request): boolean {
+  if (!req) return false;
+  const headers = req.headers || {};
+  const proxyHeaders = [
+    'cf-connecting-ip',
+    'cf-ray',
+    'cf-visitor',
+    'x-forwarded-for',
+    'x-forwarded-host',
+    'x-forwarded-proto',
+    'forwarded',
+    'via',
+  ];
+  for (const h of proxyHeaders) {
+    if (headers[h]) return false;
+  }
+  const host = String(headers.host || '').trim();
+  if (!LOOPBACK_HOST_RE.test(host)) return false;
+  const rawAddr = String(req.socket?.remoteAddress || req.ip || '').trim();
+  return rawAddr === '127.0.0.1' || rawAddr === '::1' || rawAddr === '::ffff:127.0.0.1';
+}
+
+export function setSessionCookie(res: Response, token: string, req?: Request): void {
+  const secure = isSecureRequest(req);
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
     `Max-Age=${SESSION_MAX_AGE_SEC}`,
     'HttpOnly',
-    'Secure',
-    'SameSite=None',
-    'Partitioned',
   ];
+  if (secure) {
+    // Emit Secure; SameSite=None; Partitioned on HTTPS tunnels & iframes
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    // Plain HTTP (e.g. http://127.0.0.1:3000 on Windows portable launcher) requires SameSite=Lax without Secure
+    parts.push('SameSite=Lax');
+  }
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
-export function clearSessionCookie(res: Response): void {
+export function clearSessionCookie(res: Response, req?: Request): void {
+  const secure = isSecureRequest(req);
   const parts = [
     `${SESSION_COOKIE_NAME}=`,
     'Path=/',
     'Max-Age=0',
     'HttpOnly',
-    'Secure',
-    'SameSite=None',
-    'Partitioned',
   ];
+  if (secure) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
@@ -251,12 +300,14 @@ function escapeHtml(s: string): string {
 export interface UnlockPageOptions {
   pinEnabled?: boolean;
   strictDeviceLock?: boolean;
+  isDirectLocalHost?: boolean;
   errorMsg?: string;
 }
 
 export function renderPinUnlockHtml(nextPath: string, opts: UnlockPageOptions = {}): string {
   const safeNext = nextPath && nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/lan/';
   const pinEnabled = opts.pinEnabled !== false;
+  const isDirectLocalHost = Boolean(opts.isDirectLocalHost);
   const defaultTab = pinEnabled ? 'pin' : 'pair';
   const initialErr = opts.errorMsg ? escapeHtml(opts.errorMsg) : '';
 
@@ -271,7 +322,7 @@ export function renderPinUnlockHtml(nextPath: string, opts: UnlockPageOptions = 
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
   <title>裝置驗證 · FapTool</title>
   <style>
-    :root { --bg: #0b0d12; --surface: #131720; --border: #232938; --text: #f3f4f6; --muted: #8b94a7; --accent: #e11d48; --accent-hover: #f43f5e; }
+    :root { --bg: #0b0d12; --surface: #131720; --border: #232938; --border-strong: #323b50; --text: #f3f4f6; --muted: #8b94a7; --accent: #e11d48; --accent-hover: #f43f5e; }
     * { box-sizing: border-box; }
     html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); font-family: "Plus Jakarta Sans", "Noto Sans TC", system-ui, sans-serif; }
     body { display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
@@ -289,6 +340,12 @@ export function renderPinUnlockHtml(nextPath: string, opts: UnlockPageOptions = 
     button.submit-btn { width: 100%; min-height: 48px; margin-top: 6px; border: none; border-radius: 10px; background: var(--accent); color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
     button.submit-btn:hover { background: var(--accent-hover); }
     button.submit-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .secondary-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+    button.back-btn { width: 100%; min-height: 42px; border-radius: 10px; border: 1px solid var(--border-strong); background: #181e2c; color: var(--text); font-size: 13.5px; font-weight: 600; cursor: pointer; font-family: inherit; transition: background-color 140ms ease, border-color 140ms ease; }
+    button.back-btn:hover { background: #222a3d; border-color: #46516b; }
+    button.back-btn.local-btn { border-color: rgba(52, 211, 153, 0.45); background: rgba(16, 185, 129, 0.12); color: #6ee7b7; }
+    button.back-btn.local-btn:hover { background: rgba(16, 185, 129, 0.22); }
+    button.back-btn:disabled { opacity: 0.6; cursor: not-allowed; }
     .err { margin-top: 12px; font-size: 13px; color: #fca5a5; min-height: 20px; line-height: 1.5; }
     .hint { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); line-height: 1.55; }
     .pane { display: none; }
@@ -328,6 +385,12 @@ export function renderPinUnlockHtml(nextPath: string, opts: UnlockPageOptions = 
       </div>
 
       <button type="submit" class="submit-btn" id="unlock-btn">驗證並信任此裝置</button>
+
+      <div class="secondary-actions">
+        ${isDirectLocalHost ? `<button type="button" class="back-btn local-btn" id="btn-local-return">← 返回本機工作台（本機主機免輸入）</button>` : ''}
+        <button type="button" class="back-btn" id="btn-unlock-back">← 返回上一頁</button>
+      </div>
+
       <div class="err" id="err-msg" role="alert">${initialErr}</div>
     </form>
 
@@ -357,6 +420,39 @@ export function renderPinUnlockHtml(nextPath: string, opts: UnlockPageOptions = 
       tabs.forEach(function (b) {
         b.addEventListener("click", function () { setMode(b.getAttribute("data-mode") || "pair"); });
       });
+
+      var localReturnBtn = document.getElementById("btn-local-return");
+      if (localReturnBtn) {
+        localReturnBtn.addEventListener("click", async function () {
+          localReturnBtn.disabled = true;
+          errEl.textContent = "";
+          try {
+            var res = await fetch("/api/auth/local_recover", {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json", "X-Requested-With": "FapTool" },
+              body: JSON.stringify({})
+            });
+            var data = await res.json().catch(function () { return {}; });
+            if (!res.ok) throw new Error(data.error || "無法直接返回，請重新驗證");
+            window.location.replace(data.redirect || "/");
+          } catch (ex) {
+            errEl.textContent = ex.message || "返回失敗";
+            localReturnBtn.disabled = false;
+          }
+        });
+      }
+
+      var backBtn = document.getElementById("btn-unlock-back");
+      if (backBtn) {
+        backBtn.addEventListener("click", function () {
+          if (window.history.length > 1) {
+            window.history.back();
+          } else {
+            window.location.assign("/");
+          }
+        });
+      }
 
       document.getElementById("unlock-form").addEventListener("submit", async function (e) {
         e.preventDefault();

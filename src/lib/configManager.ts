@@ -27,6 +27,9 @@ export interface AppConfig {
   two_pass: boolean;
   polish_model: string;
   polish_reasoning_effort: string;
+  fallback_api_base: string;
+  fallback_api_keys_raw: string;
+  fallback_model: string;
   auto_replace_font: boolean;
   custom_font_path: string;
   install_qol_plugin: boolean;
@@ -60,6 +63,9 @@ export const DEFAULT_CONFIG: AppConfig = {
   two_pass: true,
   polish_model: 'gemini-4-hydrogen',
   polish_reasoning_effort: 'low',
+  fallback_api_base: 'https://api.deepseek.com',
+  fallback_api_keys_raw: '',
+  fallback_model: 'deepseek-chat',
   auto_replace_font: true,
   custom_font_path: '',
   install_qol_plugin: true,
