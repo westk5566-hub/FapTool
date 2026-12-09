@@ -1,0 +1,32 @@
+{
+  "id": "/",
+  "name": "FapTool 行動遊戲書庫與工作台",
+  "short_name": "FapTool",
+  "description": "RPG Maker MV/MZ 翻譯、PC 與手機雙向自動存檔同步，以及行動端安全 HTTPS 無畫面串流遊玩平台。",
+  "start_url": "/lan/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0d12",
+  "theme_color": "#0b0d12",
+  "icons": [
+    {
+      "src": "/icons/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

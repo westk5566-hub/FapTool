@@ -1,0 +1,122 @@
+/**
+ * Persistent configuration manager (config.json) + Per-Game Profile (rpgm_game_profile.json).
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { R18_SYSTEM_PROMPT } from './prompts';
+
+export interface AppConfig {
+  game_dir: string;
+  api_base: string;
+  api_keys_raw: string;
+  model: string;
+  reasoning_effort: string;
+  target_lang: string;
+  batch_size: number;
+  concurrency: number;
+  wrap_width: number;
+  two_pass: boolean;
+  polish_model: string;
+  polish_reasoning_effort: string;
+  auto_replace_font: boolean;
+  custom_font_path: string;
+  install_qol_plugin: boolean;
+  scan_plugins_js: boolean;
+  auto_glossary_on_translate: boolean;
+  glossary_raw: string;
+  r18_prompt: string;
+  remote_https_url: string;
+  lan_https_port: number;
+  access_pin_hash: string;
+}
+
+export const DEFAULT_CONFIG: AppConfig = {
+  game_dir: '',
+  api_base: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+  api_keys_raw: '',
+  model: 'gemini-3.8-flash',
+  reasoning_effort: 'low',
+  target_lang: '繁體中文',
+  batch_size: 20,
+  concurrency: 15,
+  wrap_width: 24,
+  two_pass: true,
+  polish_model: 'gemini-4-hydrogen',
+  polish_reasoning_effort: 'low',
+  auto_replace_font: true,
+  custom_font_path: '',
+  install_qol_plugin: true,
+  scan_plugins_js: false,
+  auto_glossary_on_translate: true,
+  glossary_raw: '# 範例：\n# ハルカ=遙\n',
+  r18_prompt: R18_SYSTEM_PROMPT,
+  remote_https_url: '',
+  lan_https_port: 3443,
+  access_pin_hash: '',
+};
+
+const PER_GAME_KEYS: Array<keyof AppConfig> = [
+  'glossary_raw',
+  'target_lang',
+  'wrap_width',
+  'scan_plugins_js',
+];
+
+export function loadConfig(configPath: string): AppConfig {
+  const cfg: AppConfig = { ...DEFAULT_CONFIG };
+  try {
+    if (fs.existsSync(configPath)) {
+      const saved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      if (saved && typeof saved === 'object') {
+        Object.assign(cfg, saved);
+      }
+    }
+  } catch {
+    // Fallback to defaults
+  }
+  return cfg;
+}
+
+export function saveConfig(configPath: string, data: Partial<AppConfig>): void {
+  const existing = loadConfig(configPath);
+  const merged: AppConfig = { ...existing, ...data };
+  fs.writeFileSync(configPath, JSON.stringify(merged, null, 2), 'utf8');
+}
+
+export function loadGameProfile(gameDir: string): Partial<AppConfig> {
+  const result: Partial<AppConfig> = {};
+  if (!gameDir) return result;
+  const profilePath = path.join(gameDir, 'rpgm_game_profile.json');
+  const glossaryPath = path.join(gameDir, 'glossary.txt');
+  try {
+    if (fs.existsSync(profilePath)) {
+      const data = JSON.parse(fs.readFileSync(profilePath, 'utf8'));
+      if (data && typeof data === 'object') {
+        Object.assign(result, data);
+      }
+    } else if (fs.existsSync(glossaryPath)) {
+      result.glossary_raw = fs.readFileSync(glossaryPath, 'utf8');
+    }
+  } catch {
+    // Ignore read error
+  }
+  return result;
+}
+
+export function saveGameProfile(gameDir: string, data: Partial<AppConfig>): void {
+  if (!gameDir || !fs.existsSync(gameDir) || !fs.statSync(gameDir).isDirectory()) {
+    return;
+  }
+  const profile: Record<string, unknown> = {};
+  for (const k of PER_GAME_KEYS) {
+    if (k in data) {
+      profile[k] = data[k];
+    }
+  }
+  fs.writeFileSync(
+    path.join(gameDir, 'rpgm_game_profile.json'),
+    JSON.stringify(profile, null, 2),
+    'utf8',
+  );
+}

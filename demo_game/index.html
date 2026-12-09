@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>星辰の迷宮サンプル (Demo MZ)</title>
+  <style>
+    body { margin: 0; min-height: 100vh; padding: 28px 16px; background: radial-gradient(circle at top, #1e293b, #020617); color: #f8fafc; font-family: "Noto Sans TC", sans-serif; box-sizing: border-box; }
+    .wrap { max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+    .box { padding: 22px 24px; border-radius: 14px; background: rgba(15, 23, 42, 0.92); border: 1px solid #334155; }
+    h1 { margin: 0 0 8px; font-size: 21px; color: #f472b6; }
+    h2 { margin: 0 0 12px; font-size: 15px; color: #a5b4fc; border-bottom: 1px solid #1e293b; padding-bottom: 8px; }
+    p { color: #cbd5e1; line-height: 1.65; font-size: 14px; margin: 0 0 10px; }
+    .tag { display: inline-block; padding: 3px 10px; border-radius: 999px; background: rgba(99, 102, 241, 0.2); color: #a5b4fc; font-size: 12px; margin-bottom: 10px; }
+    .line { padding: 10px 12px; border-radius: 8px; background: rgba(2, 6, 23, 0.55); border: 1px solid rgba(51, 65, 85, 0.65); margin-bottom: 8px; font-size: 14px; line-height: 1.65; white-space: pre-wrap; color: #e2e8f0; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="box">
+      <div class="tag">RPG Maker MZ Demo Preview</div>
+      <h1 id="demo-title">星辰の迷宮サンプル</h1>
+      <p id="demo-dialog">本範例包含「一般日常對話」、「含蓄羞恥場景」與「超重口墮落場景」（皆含第一人稱與第三人稱）。翻譯並寫回後重新整理即可檢閱完整成果。</p>
+    </div>
+    <div id="scenes"></div>
+  </div>
+  <script>
+    fetch('data/System.json').then(r => r.json()).then(d => {
+      if (d && d.gameTitle) document.getElementById('demo-title').textContent = d.gameTitle;
+    }).catch(() => {});
+    fetch('data/Map001.json').then(r => r.json()).then(map => {
+      const root = document.getElementById('scenes');
+      if (!map || !Array.isArray(map.events)) return;
+      for (const ev of map.events) {
+        if (!ev || !ev.pages || !ev.pages[0]) continue;
+        const card = document.createElement('div');
+        card.className = 'box';
+        const h2 = document.createElement('h2');
+        h2.textContent = ev.name || ('Event #' + ev.id);
+        card.appendChild(h2);
+        for (const cmd of ev.pages[0].list || []) {
+          if (cmd.code === 401 && cmd.parameters && cmd.parameters[0]) {
+            const div = document.createElement('div');
+            div.className = 'line';
+            div.textContent = String(cmd.parameters[0]).replace(/\\C\[\d+\]/g, '').replace(/\\N\[1\]/g, '遙');
+            card.appendChild(div);
+          }
+        }
+        root.appendChild(card);
+      }
+    }).catch(() => {});
+  </script>
+</body>
+</html>

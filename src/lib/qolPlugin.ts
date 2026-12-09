@@ -1,0 +1,740 @@
+/**
+ * FapTool RPG Maker MV/MZ Safe QoL Plugin Injector:
+ * - [Ins] WalkThrough
+ * - [F6] Speed (1x~3x)
+ * - [F7] Smart Recollection Warp (static Transfer-201 spawn analysis + runtime walkable-tile BFS + return-to-previous-map)
+ * - [F8] Safe Recollection/CG Unlock (strictly excludes Autorun/Parallel switches to prevent infinite cutscene loops, with 1-click Undo snapshot)
+ * - [F9] GodMode | [F10] InstantWin | [F11] Gold+Heal
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { findDataDir } from './rpgmParser';
+
+const RECOLLECTION_NAME_RE =
+  /(回想|CG|ギャラリー|Gallery|Recollection|シーン|Extra|特典|鑑賞|思い出)/i;
+
+const SAFE_CG_SWITCH_NAME_RE =
+  /(回想|CG|シーン|Hイベント|Hシーン|エッチ|解放|開放|ギャラリー|Gallery|Recollection|Scene|閲覧|実績|トロフィー|コンプ|見た|既読|Album)/i;
+
+const DANGER_SWITCH_NAME_RE =
+  /(自動|並列|ループ|loop|auto|parallel|強制|進行中|演出|再生中|禁止|移動不可|操作不可|バトル|戦闘中|敗北|ゲームオーバー|gameover|エンディング|ending|導入|プロローグ|prologue|OP|チュートリアル|暗転|フェード|fade|会話中|イベント中)/i;
+
+export interface RecollectionMapInfo {
+  id: number;
+  name: string;
+  spawnX: number;
+  spawnY: number;
+  spawnDir: number;
+}
+
+export interface QolGameAnalysis {
+  recollectionMaps: RecollectionMapInfo[];
+  safeRecollectionSwitches: number[];
+  dangerSwitches: number[];
+}
+
+function readJsonSafe(filePath: string): unknown {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function findRecollectionMaps(gameRoot: string): Array<{ id: number; name: string }> {
+  const dataDir = findDataDir(gameRoot);
+  const data = readJsonSafe(path.join(dataDir, 'MapInfos.json'));
+  const matches: Array<{ id: number; name: string }> = [];
+  if (Array.isArray(data)) {
+    for (const item of data) {
+      if (item && typeof item === 'object' && typeof item.name === 'string') {
+        if (RECOLLECTION_NAME_RE.test(item.name)) {
+          matches.push({ id: Number(item.id), name: item.name });
+        }
+      }
+    }
+  }
+  return matches;
+}
+
+function collectTransferTargetsFromList(
+  list: unknown,
+  targetMapIds: Set<number>,
+  found: Map<number, { x: number; y: number; dir: number }>,
+): void {
+  if (!Array.isArray(list)) return;
+  for (const cmd of list) {
+    if (!cmd || typeof cmd !== 'object') continue;
+    const rec = cmd as Record<string, unknown>;
+    // Code 201: Transfer Player -> [designation(0=direct), mapId, x, y, dir, fade]
+    if (rec.code === 201 && Array.isArray(rec.parameters) && rec.parameters.length >= 4) {
+      const mode = Number(rec.parameters[0]);
+      const mapId = Number(rec.parameters[1]);
+      const x = Number(rec.parameters[2]);
+      const y = Number(rec.parameters[3]);
+      const dir = Number(rec.parameters[4] || 2);
+      if (mode === 0 && targetMapIds.has(mapId) && !found.has(mapId)) {
+        found.set(mapId, { x, y, dir: dir || 2 });
+      }
+    }
+  }
+}
+
+/**
+ * Inspects MapXXX.json to estimate a safe interior spawn point when no direct Transfer(201) exists.
+ */
+function inferInteriorSpawnFromMap(
+  mapData: Record<string, unknown>,
+): { x: number; y: number; dir: number } {
+  const width = Math.max(3, Number(mapData.width || 17));
+  const height = Math.max(3, Number(mapData.height || 13));
+  const events = Array.isArray(mapData.events) ? mapData.events : [];
+
+  const occupied = new Set<string>();
+  const exitCoords: Array<{ x: number; y: number }> = [];
+  const allCoords: Array<{ x: number; y: number }> = [];
+
+  for (const ev of events) {
+    if (!ev || typeof ev !== 'object') continue;
+    const obj = ev as Record<string, unknown>;
+    const ex = Number(obj.x);
+    const ey = Number(obj.y);
+    if (!Number.isFinite(ex) || !Number.isFinite(ey)) continue;
+    occupied.add(`${ex},${ey}`);
+    allCoords.push({ x: ex, y: ey });
+
+    const pages = Array.isArray(obj.pages) ? obj.pages : [];
+    for (const p of pages) {
+      if (!p || typeof p !== 'object') continue;
+      const list = (p as Record<string, unknown>).list;
+      if (Array.isArray(list) && list.some((c) => c && typeof c === 'object' && (c as Record<string, unknown>).code === 201)) {
+        exitCoords.push({ x: ex, y: ey });
+        break;
+      }
+    }
+  }
+
+  const inInnerBounds = (x: number, y: number) => x >= 1 && x <= width - 2 && y >= 1 && y <= height - 2;
+
+  // Prefer an unoccupied tile immediately adjacent to an exit/door event
+  for (const door of exitCoords) {
+    for (const [dx, dy] of [
+      [0, -1],
+      [0, 1],
+      [-1, 0],
+      [1, 0],
+    ]) {
+      const nx = door.x + dx;
+      const ny = door.y + dy;
+      if (inInnerBounds(nx, ny) && !occupied.has(`${nx},${ny}`)) {
+        return { x: nx, y: ny, dir: 8 };
+      }
+    }
+  }
+
+  // Otherwise pick an unoccupied tile near the centroid of events (or map center)
+  let cx = Math.floor(width / 2);
+  let cy = Math.floor(height / 2);
+  if (allCoords.length > 0) {
+    cx = Math.round(allCoords.reduce((s, c) => s + c.x, 0) / allCoords.length);
+    cy = Math.round(allCoords.reduce((s, c) => s + c.y, 0) / allCoords.length);
+  }
+  for (let r = 0; r <= Math.max(width, height); r++) {
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (inInnerBounds(nx, ny) && !occupied.has(`${nx},${ny}`)) {
+          return { x: nx, y: ny, dir: 2 };
+        }
+      }
+    }
+  }
+
+  return { x: Math.floor(width / 2), y: Math.floor(height / 2), dir: 2 };
+}
+
+/**
+ * Analyzes RPG Maker data files to find:
+ * 1) Exact recollection map spawn points (via Transfer 201 or interior event centroid)
+ * 2) Danger switches (Autorun/Parallel event triggers that cause infinite loops if enabled)
+ * 3) Safe recollection/CG switches (Action-button event conditions in recollection maps + CG-named switches minus danger switches)
+ */
+export function analyzeGameQolMetadata(gameRoot: string): QolGameAnalysis {
+  const dataDir = findDataDir(gameRoot);
+  const rawMaps = findRecollectionMaps(gameRoot);
+  const targetMapIds = new Set<number>(rawMaps.map((m) => m.id));
+  const transferSpawns = new Map<number, { x: number; y: number; dir: number }>();
+
+  const dangerSwitches = new Set<number>();
+  const safeRecollectionSwitches = new Set<number>();
+
+  // 1. Inspect System.json switch names
+  const sysData = readJsonSafe(path.join(dataDir, 'System.json'));
+  const rawSwitches =
+    sysData && typeof sysData === 'object' ? (sysData as Record<string, unknown>).switches : null;
+  if (Array.isArray(rawSwitches)) {
+    for (let i = 1; i < rawSwitches.length; i++) {
+      const name = typeof rawSwitches[i] === 'string' ? rawSwitches[i].trim() : '';
+      if (!name) continue;
+      if (DANGER_SWITCH_NAME_RE.test(name)) {
+        dangerSwitches.add(i);
+      } else if (SAFE_CG_SWITCH_NAME_RE.test(name)) {
+        safeRecollectionSwitches.add(i);
+      }
+    }
+  }
+
+  // 2. Inspect CommonEvents.json: Autorun (1) / Parallel (2) switches are strictly dangerous
+  const commonEvents = readJsonSafe(path.join(dataDir, 'CommonEvents.json'));
+  if (Array.isArray(commonEvents)) {
+    for (const ce of commonEvents) {
+      if (!ce || typeof ce !== 'object') continue;
+      const obj = ce as Record<string, unknown>;
+      const trigger = Number(obj.trigger || 0);
+      const swId = Number(obj.switchId || 0);
+      if ((trigger === 1 || trigger === 2) && swId > 0) {
+        dangerSwitches.add(swId);
+      }
+      collectTransferTargetsFromList(obj.list, targetMapIds, transferSpawns);
+    }
+  }
+
+  // 3. Scan all Map*.json files
+  const files = fs.readdirSync(dataDir).sort();
+  for (const fname of files) {
+    if (!/^Map\d+\.json$/i.test(fname)) continue;
+    const mapId = Number(fname.slice(3, -5));
+    const mapData = readJsonSafe(path.join(dataDir, fname));
+    if (!mapData || typeof mapData !== 'object') continue;
+    const events = (mapData as Record<string, unknown>).events;
+    if (!Array.isArray(events)) continue;
+
+    const isRecollectionMap = targetMapIds.has(mapId);
+    for (const ev of events) {
+      if (!ev || typeof ev !== 'object') continue;
+      const pages = (ev as Record<string, unknown>).pages;
+      if (!Array.isArray(pages)) continue;
+      for (const page of pages) {
+        if (!page || typeof page !== 'object') continue;
+        const pObj = page as Record<string, unknown>;
+        const trigger = Number(pObj.trigger || 0);
+        const cond = (pObj.conditions || {}) as Record<string, unknown>;
+        const pageSwitches: number[] = [];
+        if (cond.switch1Valid && Number(cond.switch1Id) > 0) pageSwitches.push(Number(cond.switch1Id));
+        if (cond.switch2Valid && Number(cond.switch2Id) > 0) pageSwitches.push(Number(cond.switch2Id));
+
+        // Map event triggers: 3 = Autorun, 4 = Parallel -> ALWAYS dangerous!
+        if (trigger === 3 || trigger === 4) {
+          for (const sw of pageSwitches) dangerSwitches.add(sw);
+        } else if (isRecollectionMap && trigger === 0) {
+          // Action-button event inside recollection map -> safe CG unlock condition!
+          for (const sw of pageSwitches) safeRecollectionSwitches.add(sw);
+        }
+
+        collectTransferTargetsFromList(pObj.list, targetMapIds, transferSpawns);
+      }
+    }
+  }
+
+  // Strictly remove any danger switches from the safe whitelist
+  for (const d of dangerSwitches) {
+    safeRecollectionSwitches.delete(d);
+  }
+
+  // 4. Resolve spawn coordinates for every recollection map
+  const recollectionMaps: RecollectionMapInfo[] = rawMaps.map((m) => {
+    const direct = transferSpawns.get(m.id);
+    if (direct) {
+      return { id: m.id, name: m.name, spawnX: direct.x, spawnY: direct.y, spawnDir: direct.dir };
+    }
+    const mapFile = path.join(dataDir, `Map${String(m.id).padStart(3, '0')}.json`);
+    const mapData = readJsonSafe(mapFile);
+    if (mapData && typeof mapData === 'object') {
+      const inferred = inferInteriorSpawnFromMap(mapData as Record<string, unknown>);
+      return {
+        id: m.id,
+        name: m.name,
+        spawnX: inferred.x,
+        spawnY: inferred.y,
+        spawnDir: inferred.dir,
+      };
+    }
+    return { id: m.id, name: m.name, spawnX: 8, spawnY: 6, spawnDir: 2 };
+  });
+
+  return {
+    recollectionMaps,
+    safeRecollectionSwitches: Array.from(safeRecollectionSwitches).sort((a, b) => a - b),
+    dangerSwitches: Array.from(dangerSwitches).sort((a, b) => a - b),
+  };
+}
+
+export const PLUGIN_JS_TEMPLATE = `//=============================================================================
+// R18Translator_QoL.js - Auto-generated by FapTool
+//=============================================================================
+/*:
+ * @plugindesc FapTool QoL: [Ins]穿牆 | [F6]倍速 | [F7]智慧回想房 | [F8]安全解鎖回想(可還原) | [F9]無敵 | [F10]秒勝 | [F11]滿狀態
+ * @author FapTool
+ */
+(function() {
+    if (window.__R18_QOL_LOADED__) return;
+    window.__R18_QOL_LOADED__ = true;
+
+    var QOL_META = __QOL_META_JSON__;
+    var RECOLLECTION_MAPS = Array.isArray(QOL_META.recollectionMaps) ? QOL_META.recollectionMaps : [];
+    var SAFE_SWITCHES = Array.isArray(QOL_META.safeRecollectionSwitches) ? QOL_META.safeRecollectionSwitches : [];
+    var DANGER_SET = {};
+    (Array.isArray(QOL_META.dangerSwitches) ? QOL_META.dangerSwitches : []).forEach(function(id) { DANGER_SET[id] = true; });
+
+    var TITLE_SUFFIX = " [FapTool: Ins穿牆 | F6倍速 | F7回想房 | F8安全全CG | F9無敵 | F10秒勝 | F11滿狀態]";
+    var SPEEDS = [1, 1.5, 2, 3];
+    var speedIdx = 0;
+    var speedAcc = 0;
+    var godMode = false;
+    var walkThrough = false;
+    var hooksInstalled = false;
+    var pendingRecollectionVerify = false;
+    var prevLocation = null;
+    var recollectionCursor = 0;
+    var switchSnapshot = null;
+
+    function showToast(text) {
+        var host = document.body || document.documentElement;
+        if (!host) return;
+        var el = document.getElementById("r18_qol_toast");
+        if (!el) {
+            el = document.createElement("div");
+            el.id = "r18_qol_toast";
+            el.style.cssText = "position:fixed;top:12px;right:12px;z-index:2147483647;background:rgba(15,23,42,0.94);color:#fda4af;padding:9px 14px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:600;border:1px solid #e11d48;pointer-events:none;transition:opacity 0.25s;max-width:340px;line-height:1.4;";
+            host.appendChild(el);
+        }
+        el.textContent = text;
+        el.style.opacity = "1";
+        clearTimeout(el._timer);
+        el._timer = setTimeout(function() { el.style.opacity = "0"; }, 3000);
+    }
+
+    function isTileSafeForPlayer(x, y) {
+        if (typeof $gameMap === "undefined" || !$gameMap) return false;
+        if (!$gameMap.isValid(x, y)) return false;
+        var passDirs = 0;
+        var dirs = [2, 4, 6, 8];
+        for (var i = 0; i < dirs.length; i++) {
+            var d = dirs[i];
+            if ($gameMap.isPassable(x, y, d)) passDirs++;
+        }
+        if (passDirs === 0) return false;
+        if ($gameMap.eventsXyNt) {
+            var evs = $gameMap.eventsXyNt(x, y);
+            for (var j = 0; j < evs.length; j++) {
+                if (evs[j] && evs[j].isNormalPriority && evs[j].isNormalPriority()) return false;
+            }
+        }
+        return true;
+    }
+
+    function ensureSafeLandingOnMap() {
+        if (!pendingRecollectionVerify) return;
+        pendingRecollectionVerify = false;
+        if (typeof $gameMap === "undefined" || !$gameMap || typeof $gamePlayer === "undefined" || !$gamePlayer) return;
+
+        var px = $gamePlayer.x;
+        var py = $gamePlayer.y;
+        if (isTileSafeForPlayer(px, py)) return;
+
+        // Compute interior anchor from visible events or map center
+        var w = $gameMap.width();
+        var h = $gameMap.height();
+        var evs = ($gameMap.events ? $gameMap.events() : []).filter(function(e) { return e && e.x >= 0 && e.y >= 0; });
+        var cx = Math.floor(w / 2);
+        var cy = Math.floor(h / 2);
+        if (evs.length > 0) {
+            var sx = 0, sy = 0;
+            for (var i = 0; i < evs.length; i++) { sx += evs[i].x; sy += evs[i].y; }
+            cx = Math.round(sx / evs.length);
+            cy = Math.round(sy / evs.length);
+        }
+
+        var maxR = Math.max(w, h);
+        for (var r = 0; r <= maxR; r++) {
+            for (var dy = -r; dy <= r; dy++) {
+                for (var dx = -r; dx <= r; dx++) {
+                    if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                    var nx = cx + dx;
+                    var ny = cy + dy;
+                    if (isTileSafeForPlayer(nx, ny)) {
+                        $gamePlayer.locate(nx, ny);
+                        showToast("已自動調整至室內可行走座標 (" + nx + ", " + ny + ")");
+                        return;
+                    }
+                }
+            }
+        }
+        // Last resort: enable walkThrough temporarily so player is never trapped
+        walkThrough = true;
+        showToast("地圖碰撞特殊，已自動開啟穿牆防卡點 (按 Ins 可關閉)");
+    }
+
+    function installEngineHooks() {
+        if (hooksInstalled) return;
+        if (typeof SceneManager === "undefined" || typeof Scene_Boot === "undefined") return;
+        hooksInstalled = true;
+
+        if (Scene_Boot.prototype && Scene_Boot.prototype.updateDocumentTitle) {
+            var _Scene_Boot_updateDocumentTitle = Scene_Boot.prototype.updateDocumentTitle;
+            Scene_Boot.prototype.updateDocumentTitle = function() {
+                _Scene_Boot_updateDocumentTitle.call(this);
+                if (document.title && document.title.indexOf("[FapTool:") === -1) {
+                    document.title += TITLE_SUFFIX;
+                }
+            };
+        }
+
+        if (typeof Scene_Map !== "undefined" && Scene_Map.prototype && Scene_Map.prototype.onMapLoaded) {
+            var _Scene_Map_onMapLoaded = Scene_Map.prototype.onMapLoaded;
+            Scene_Map.prototype.onMapLoaded = function() {
+                _Scene_Map_onMapLoaded.call(this);
+                ensureSafeLandingOnMap();
+            };
+        }
+
+        if (SceneManager.updateScene) {
+            var _SceneManager_updateScene = SceneManager.updateScene;
+            SceneManager.updateScene = function() {
+                var mult = SPEEDS[speedIdx];
+                if (mult === 1) {
+                    _SceneManager_updateScene.call(this);
+                    return;
+                }
+                speedAcc += mult;
+                while (speedAcc >= 1) {
+                    _SceneManager_updateScene.call(this);
+                    speedAcc -= 1;
+                }
+            };
+        }
+
+        if (typeof Window_Message !== "undefined" && Window_Message.prototype && Window_Message.prototype.updateShowFast) {
+            var _Window_Message_updateShowFast = Window_Message.prototype.updateShowFast;
+            Window_Message.prototype.updateShowFast = function() {
+                _Window_Message_updateShowFast.call(this);
+                if (SPEEDS[speedIdx] > 1) {
+                    this._showFast = true;
+                }
+            };
+        }
+
+        if (typeof Game_Player !== "undefined" && Game_Player.prototype) {
+            var _Game_Player_isDebugThrough = Game_Player.prototype.isDebugThrough;
+            Game_Player.prototype.isDebugThrough = function() {
+                return walkThrough || (_Game_Player_isDebugThrough ? _Game_Player_isDebugThrough.call(this) : false);
+            };
+        }
+
+        if (typeof Game_Actor !== "undefined" && Game_Actor.prototype && Game_Actor.prototype.gainHp) {
+            var _Game_Actor_gainHp = Game_Actor.prototype.gainHp;
+            Game_Actor.prototype.gainHp = function(value) {
+                if (godMode && value < 0) value = 0;
+                _Game_Actor_gainHp.call(this, value);
+                if (godMode && this._hp < 1) this._hp = 1;
+            };
+        }
+
+        if (typeof Game_BattlerBase !== "undefined" && Game_BattlerBase.prototype && Game_BattlerBase.prototype.die) {
+            var _Game_BattlerBase_die = Game_BattlerBase.prototype.die;
+            Game_BattlerBase.prototype.die = function() {
+                if (godMode && this.isActor && this.isActor()) {
+                    this._hp = 1;
+                    return;
+                }
+                _Game_BattlerBase_die.call(this);
+            };
+        }
+    }
+    installEngineHooks();
+
+    function toggleWalkThrough() {
+        walkThrough = !walkThrough;
+        showToast("穿牆模式: " + (walkThrough ? "開啟 (ON)" : "關閉 (OFF)"));
+    }
+
+    function cycleSpeed() {
+        speedIdx = (speedIdx + 1) % SPEEDS.length;
+        speedAcc = 0;
+        showToast("遊戲速度: " + SPEEDS[speedIdx] + "x" + (SPEEDS[speedIdx] > 1 ? " (對話瞬顯)" : ""));
+    }
+
+    function warpRecollection() {
+        if (typeof $gamePlayer === "undefined" || !$gamePlayer || typeof $gameMap === "undefined" || !$gameMap) {
+            showToast("請先進入遊戲畫面後再使用回想傳送");
+            return;
+        }
+        if (RECOLLECTION_MAPS.length === 0) {
+            showToast("此遊戲未偵測到回想房地圖");
+            return;
+        }
+        var curMapId = $gameMap.mapId();
+        var inRecollection = RECOLLECTION_MAPS.some(function(m) { return m.id === curMapId; });
+
+        if (!inRecollection) {
+            prevLocation = { mapId: curMapId, x: $gamePlayer.x, y: $gamePlayer.y, dir: $gamePlayer.direction() };
+            recollectionCursor = 0;
+        } else {
+            recollectionCursor++;
+            if (recollectionCursor >= RECOLLECTION_MAPS.length) {
+                if (prevLocation && prevLocation.mapId > 0) {
+                    $gamePlayer.reserveTransfer(prevLocation.mapId, prevLocation.x, prevLocation.y, prevLocation.dir || 2, 0);
+                    showToast("已返回原地圖 (Map " + prevLocation.mapId + ")");
+                    prevLocation = null;
+                    recollectionCursor = 0;
+                    return;
+                }
+                recollectionCursor = 0;
+            }
+        }
+
+        var target = RECOLLECTION_MAPS[recollectionCursor];
+        pendingRecollectionVerify = true;
+        $gamePlayer.reserveTransfer(target.id, target.spawnX, target.spawnY, target.spawnDir || 2, 0);
+        showToast("傳送至回想房：" + target.name + " (" + target.spawnX + "," + target.spawnY + ")，再按 F7 可返回");
+    }
+
+    function unlockAllSwitches() {
+        if (typeof $gameSwitches === "undefined" || !$gameSwitches) {
+            showToast("請先進入遊戲後再解鎖回想");
+            return;
+        }
+        // Toggle back / Undo if already unlocked!
+        if (switchSnapshot !== null) {
+            $gameSwitches._data = switchSnapshot.slice();
+            if ($gameMap && $gameMap.requestRefresh) $gameMap.requestRefresh();
+            switchSnapshot = null;
+            showToast("已還原解鎖前的開關狀態");
+            return;
+        }
+
+        var targets = SAFE_SWITCHES.slice();
+        // Fallback: if static analysis found 0 named/recollection switches, collect ONLY Action-Button (trigger===0) condition switches on current map
+        if (targets.length === 0 && typeof $dataMap !== "undefined" && $dataMap && Array.isArray($dataMap.events)) {
+            var seen = {};
+            $dataMap.events.forEach(function(ev) {
+                if (!ev || !Array.isArray(ev.pages)) return;
+                ev.pages.forEach(function(p) {
+                    if (!p || Number(p.trigger) !== 0 || !p.conditions) return;
+                    if (p.conditions.switch1Valid && p.conditions.switch1Id > 0 && !DANGER_SET[p.conditions.switch1Id]) {
+                        seen[p.conditions.switch1Id] = true;
+                    }
+                    if (p.conditions.switch2Valid && p.conditions.switch2Id > 0 && !DANGER_SET[p.conditions.switch2Id]) {
+                        seen[p.conditions.switch2Id] = true;
+                    }
+                });
+            });
+            targets = Object.keys(seen).map(Number);
+        }
+
+        if (targets.length === 0) {
+            showToast("未偵測到安全的回想開關（為避免自動事件卡死已跳過全開）");
+            return;
+        }
+
+        switchSnapshot = Array.isArray($gameSwitches._data) ? $gameSwitches._data.slice() : [];
+        for (var i = 0; i < targets.length; i++) {
+            var swId = targets[i];
+            if (!DANGER_SET[swId]) {
+                $gameSwitches.setValue(swId, true);
+            }
+        }
+        if ($gameMap && $gameMap.requestRefresh) $gameMap.requestRefresh();
+        showToast("已安全解鎖 " + targets.length + " 個回想/CG 開關（排除自動事件防卡死，再按 F8 可還原）");
+    }
+
+    function toggleGodMode() {
+        godMode = !godMode;
+        showToast("主角無敵模式: " + (godMode ? "開啟 (ON)" : "關閉 (OFF)"));
+    }
+
+    function instantWinBattle() {
+        if (typeof $gameParty === "undefined" || !$gameParty || !$gameParty.inBattle() || typeof $gameTroop === "undefined") {
+            showToast("請在戰鬥畫面中使用戰鬥秒勝");
+            return;
+        }
+        $gameTroop.members().forEach(function(enemy) {
+            enemy.setHp(0);
+            enemy.addState(enemy.deathStateId());
+        });
+        if (typeof BattleManager !== "undefined" && BattleManager.checkBattleEnd) BattleManager.checkBattleEnd();
+        showToast("戰鬥直接獲勝！");
+    }
+
+    function giveGoldAndHeal() {
+        if (typeof $gameParty === "undefined" || !$gameParty) {
+            showToast("請先進入遊戲後再使用滿血加錢");
+            return;
+        }
+        $gameParty.gainGold(999999);
+        $gameParty.members().forEach(function(actor) { actor.recoverAll(); });
+        showToast("金幣 +999,999 ＆ 全隊滿血滿魔！");
+    }
+
+    function triggerMenu() {
+        try {
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, which: 27, bubbles: true }));
+        } catch (e) {}
+    }
+
+    document.addEventListener("keydown", function(e) {
+        if (e.key === "Insert") { e.preventDefault(); toggleWalkThrough(); }
+        else if (e.key === "F6") { e.preventDefault(); cycleSpeed(); }
+        else if (e.key === "F7") { e.preventDefault(); warpRecollection(); }
+        else if (e.key === "F8") { e.preventDefault(); unlockAllSwitches(); }
+        else if (e.key === "F9") { e.preventDefault(); toggleGodMode(); }
+        else if (e.key === "F10") { e.preventDefault(); instantWinBattle(); }
+        else if (e.key === "F11") { e.preventDefault(); giveGoldAndHeal(); }
+    });
+
+    window.__R18_QOL_API__ = {
+        toggleWalkThrough: function() { toggleWalkThrough(); return walkThrough; },
+        cycleSpeed: function() { cycleSpeed(); return SPEEDS[speedIdx]; },
+        warpRecollection: function() { warpRecollection(); },
+        unlockAllSwitches: function() { unlockAllSwitches(); },
+        toggleGodMode: function() { toggleGodMode(); return godMode; },
+        instantWinBattle: function() { instantWinBattle(); },
+        giveGoldAndHeal: function() { giveGoldAndHeal(); },
+        triggerMenu: function() { triggerMenu(); },
+        getState: function() {
+            return {
+                hooksInstalled: hooksInstalled,
+                walkThrough: walkThrough,
+                speed: SPEEDS[speedIdx],
+                godMode: godMode,
+                recollectionCount: RECOLLECTION_MAPS.length,
+                safeSwitchCount: SAFE_SWITCHES.length,
+                switchesUnlocked: switchSnapshot !== null
+            };
+        }
+    };
+})();
+`;
+
+export function renderQolPluginJs(gameRoot: string, overrideMapId?: number): {
+  code: string;
+  analysis: QolGameAnalysis;
+} {
+  let analysis: QolGameAnalysis = {
+    recollectionMaps: [],
+    safeRecollectionSwitches: [],
+    dangerSwitches: [],
+  };
+  try {
+    analysis = analyzeGameQolMetadata(gameRoot);
+  } catch {
+    // fallback to empty metadata
+  }
+  if (overrideMapId !== undefined && overrideMapId > 0) {
+    const exists = analysis.recollectionMaps.some((m) => m.id === overrideMapId);
+    if (!exists) {
+      analysis.recollectionMaps.unshift({
+        id: Math.floor(overrideMapId),
+        name: `Map ${overrideMapId}`,
+        spawnX: 8,
+        spawnY: 6,
+        spawnDir: 2,
+      });
+    }
+  }
+  const code = PLUGIN_JS_TEMPLATE.replace('__QOL_META_JSON__', JSON.stringify(analysis));
+  return { code, analysis };
+}
+
+function findJsDir(gameRoot: string): string {
+  const dataDir = findDataDir(gameRoot);
+  const jsDir = path.join(path.dirname(dataDir), 'js');
+  fs.mkdirSync(jsDir, { recursive: true });
+  return jsDir;
+}
+
+export function installQolPlugin(
+  gameRoot: string,
+  recollectionMapId?: number,
+): {
+  plugin_path: string;
+  recollection_map_id: number;
+  detected_maps: RecollectionMapInfo[];
+  safe_switch_count: number;
+  excluded_danger_switches: number;
+} {
+  const jsDir = findJsDir(gameRoot);
+  const pluginsDir = path.join(jsDir, 'plugins');
+  fs.mkdirSync(pluginsDir, { recursive: true });
+
+  const { code, analysis } = renderQolPluginJs(gameRoot, recollectionMapId);
+  const mapId = analysis.recollectionMaps.length > 0 ? analysis.recollectionMaps[0].id : 0;
+
+  const pluginFile = path.join(pluginsDir, 'R18Translator_QoL.js');
+  fs.writeFileSync(pluginFile, code, 'utf8');
+
+  const pluginsJs = path.join(jsDir, 'plugins.js');
+  let arr: Array<Record<string, unknown>> = [];
+  if (fs.existsSync(pluginsJs)) {
+    const bak = path.join(jsDir, 'plugins.js.bak');
+    if (!fs.existsSync(bak)) {
+      fs.copyFileSync(pluginsJs, bak);
+    }
+    const raw = fs.readFileSync(pluginsJs, 'utf8');
+    const m = /(\[\s*\{[\s\S]*\}\s*\])/.exec(raw);
+    if (m) {
+      try {
+        arr = JSON.parse(m[1]);
+      } catch {
+        arr = [];
+      }
+    }
+  }
+
+  if (!arr.some((p) => p && p.name === 'R18Translator_QoL')) {
+    arr.push({
+      name: 'R18Translator_QoL',
+      status: true,
+      description:
+        'FapTool QoL: WalkThrough(Ins), Speed(F6), SmartRecollection(F7), SafeSwitches(F8), God(F9), Win(F10), Heal(F11)',
+      parameters: {},
+    });
+  }
+
+  fs.writeFileSync(
+    pluginsJs,
+    `// Generated by FapTool\nvar $plugins =\n${JSON.stringify(arr, null, 2)};\n`,
+    'utf8',
+  );
+
+  return {
+    plugin_path: pluginFile,
+    recollection_map_id: mapId,
+    detected_maps: analysis.recollectionMaps,
+    safe_switch_count: analysis.safeRecollectionSwitches.length,
+    excluded_danger_switches: analysis.dangerSwitches.length,
+  };
+}
+
+export function restoreQolPlugin(gameRoot: string): boolean {
+  const jsDir = findJsDir(gameRoot);
+  const pluginsJs = path.join(jsDir, 'plugins.js');
+  const bak = path.join(jsDir, 'plugins.js.bak');
+  const pluginFile = path.join(jsDir, 'plugins', 'R18Translator_QoL.js');
+
+  let restored = false;
+  if (fs.existsSync(bak)) {
+    fs.copyFileSync(bak, pluginsJs);
+    restored = true;
+  }
+  if (fs.existsSync(pluginFile)) {
+    fs.unlinkSync(pluginFile);
+    restored = true;
+  }
+  return restored;
+}

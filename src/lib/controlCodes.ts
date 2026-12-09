@@ -1,0 +1,138 @@
+/**
+ * RPG Maker MV/MZ control code protection, restoration, and smart word-wrapping.
+ */
+
+const CONTROL_CODE_PATTERNS = [
+  String.raw`\\[VvNnPpCcIi]\[\d+\]`, // \V[1], \N[1], \P[1], \C[2], \I[10]
+  String.raw`\\[Pp][XxYy]\[\d+\]`,   // \PX[10], \PY[10]
+  String.raw`\\[Ff][Ss]\[\d+\]`,     // \FS[24]
+  String.raw`\\(?:AF|af)\[\d+\]`,    // \AF[1]
+  String.raw`\\[!.$|><^{}\\]`,       // \!, \., \$, \|, \>, \<, \^, \{, \}, \\
+  String.raw`\\[Gg]`,                // \G
+  String.raw`\\[nrt]`,               // \n, \r, \t
+  String.raw`<br\s*/?>`,             // <br>
+  String.raw`%\d+`,                  // %1, %2
+  String.raw`%[sd]`,                 // %s, %d
+];
+
+const COMBINED_SOURCE = CONTROL_CODE_PATTERNS.map((p) => `(${p})`).join('|');
+const COMBINED_REGEX_G = new RegExp(COMBINED_SOURCE, 'g');
+const COMBINED_FULL_REGEX = new RegExp(`^(?:${COMBINED_SOURCE})$`);
+
+const BREAK_AFTER_CHARS = new Set(Array.from('，。！？、；：…」』）~～♥♡ '));
+
+export function protectControlCodes(text: string): { masked: string; tags: string[] } {
+  const tags: string[] = [];
+  const masked = text.replace(COMBINED_REGEX_G, (match) => {
+    const idx = tags.length;
+    tags.push(match);
+    return `__TAG_${idx}__`;
+  });
+  return { masked, tags };
+}
+
+export function restoreControlCodes(translatedText: string, tags: string[]): string {
+  let result = translatedText;
+  for (let idx = 0; idx < tags.length; idx++) {
+    const originalTag = tags[idx];
+    const pattern = new RegExp(`__\\s*TAG\\s*_\\s*${idx}\\s*__`, 'gi');
+    result = result.replace(pattern, () => originalTag);
+  }
+  return result;
+}
+
+/**
+ * Return 1.0 for full-width/CJK/East-Asian-wide characters, 0.5 for half-width/ASCII.
+ */
+export function charVisualWidth(ch: string): number {
+  const cp = ch.codePointAt(0);
+  if (cp === undefined) return 0.5;
+  // Standard fullwidth/CJK/punctuation/ambiguous ranges commonly used in RPG Maker Japanese/TC text
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    cp === 0x2026 || // …
+    cp === 0x2014 || // —
+    cp === 0x2665 || // ♥
+    cp === 0x2661 || // ♡
+    cp >= 0x20000
+  ) {
+    return 1.0;
+  }
+  return 0.5;
+}
+
+export function wrapRpgmText(text: string, maxWidth = 24): string {
+  if (maxWidth <= 0 || !text) {
+    return text;
+  }
+
+  const wrappedLines: string[] = [];
+  for (const rawLine of text.split('\n')) {
+    if (!rawLine) {
+      wrappedLines.push('');
+      continue;
+    }
+
+    const tokens: Array<[string, number]> = [];
+    let pos = 0;
+    const re = new RegExp(COMBINED_SOURCE, 'g');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(rawLine)) !== null) {
+      if (m.index > pos) {
+        for (const ch of Array.from(rawLine.slice(pos, m.index))) {
+          tokens.push([ch, charVisualWidth(ch)]);
+        }
+      }
+      tokens.push([m[0], 0.0]);
+      pos = m.index + m[0].length;
+    }
+    if (pos < rawLine.length) {
+      for (const ch of Array.from(rawLine.slice(pos))) {
+        tokens.push([ch, charVisualWidth(ch)]);
+      }
+    }
+
+    let currentTokens: string[] = [];
+    let currentWidth = 0.0;
+    let lastBreakIdx = -1;
+
+    for (const [tok, w] of tokens) {
+      if (currentWidth + w > maxWidth && currentTokens.length > 0) {
+        if (lastBreakIdx > 0 && lastBreakIdx >= Math.floor(currentTokens.length / 2)) {
+          const head = currentTokens.slice(0, lastBreakIdx + 1).join('').trimEnd();
+          const tail = currentTokens.slice(lastBreakIdx + 1);
+          wrappedLines.push(head);
+          currentTokens = [...tail, tok];
+          currentWidth = currentTokens.reduce(
+            (acc, t) => acc + (COMBINED_FULL_REGEX.test(t) ? 0.0 : charVisualWidth(t)),
+            0.0,
+          );
+        } else {
+          wrappedLines.push(currentTokens.join(''));
+          currentTokens = [tok];
+          currentWidth = w;
+        }
+        lastBreakIdx = -1;
+      } else {
+        currentTokens.push(tok);
+        currentWidth += w;
+        if (tok.length === 1 && BREAK_AFTER_CHARS.has(tok)) {
+          lastBreakIdx = currentTokens.length - 1;
+        }
+      }
+    }
+
+    if (currentTokens.length > 0) {
+      wrappedLines.push(currentTokens.join(''));
+    }
+  }
+
+  return wrappedLines.join('\n');
+}

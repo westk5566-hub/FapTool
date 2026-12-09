@@ -1,0 +1,900 @@
+/**
+ * HTML renderers for FapTool Mobile HTTPS Game Portal (/lan/) and
+ * Headless Mobile Play Shell (/play/:gid/) with Virtual Gamepad, Save Auto-Sync HUD,
+ * iOS Audio Auto-Unlock, and PWA Installability.
+ */
+
+import type { GameLibrary } from './library';
+import { listSaveSlots } from './saveSync';
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export interface PortalRenderOptions {
+  pinProtected?: boolean;
+  remoteHttpsUrl?: string;
+}
+
+export function renderPortalHtml(
+  library: GameLibrary,
+  baseUrl: string,
+  opts: PortalRenderOptions = {},
+): string {
+  const games = library.listGames();
+  const cardsHtml = games.map((g) => {
+    const gid = escapeHtml(g.id || '');
+    const title = escapeHtml(g.title || '未命名遊戲');
+    const engine = escapeHtml(g.engine || 'MV/MZ');
+    const rjCode = escapeHtml(g.rj_code || '');
+    const cached = Number(g.cached_count || 0);
+    const exists = Boolean(g.exists);
+    const hasCover = Boolean(g.has_cover);
+    const coverVer = Number(g.cover_ver || 0);
+
+    let saveCount = 0;
+    if (exists && g.game_dir) {
+      try {
+        saveCount = listSaveSlots(g.game_dir).slots.length;
+      } catch {
+        saveCount = 0;
+      }
+    }
+
+    const coverHtml = hasCover
+      ? `<img class="card-cover" src="/cover/${gid}?v=${coverVer}" alt="${title}" loading="lazy" referrerpolicy="no-referrer" />`
+      : `<div class="card-cover placeholder">${engine}</div>`;
+
+    const metaParts = [engine, `已譯 ${cached} 句`, `電腦存檔 ${saveCount} 筆`];
+    if (rjCode) metaParts.unshift(rjCode);
+    const metaLine = exists
+      ? metaParts.join(' · ')
+      : `${rjCode ? `${rjCode} · ` : ''}找不到遊戲目錄`;
+
+    const actionBtn = exists
+      ? `<a class="play-btn" href="/play/${gid}/">開始遊玩</a>`
+      : '<span class="play-btn disabled">目錄無效</span>';
+
+    const searchData = escapeHtml(`${g.title || ''} ${g.rj_code || ''} ${g.engine || ''}`.toLowerCase());
+
+    return `
+      <article class="card" data-search="${searchData}">
+        ${coverHtml}
+        <div class="card-info">
+          <div class="card-title">${title}</div>
+          <div class="card-meta ${exists ? '' : 'warn'}">${escapeHtml(metaLine)}</div>
+        </div>
+        <div class="card-action">${actionBtn}</div>
+      </article>`;
+  });
+
+  const cardsBlock =
+    cardsHtml.length > 0
+      ? cardsHtml.join('\n')
+      : '<div class="empty">書庫尚無遊戲。請先於 FapTool 電腦工作台掃描或加入遊戲目錄。</div>';
+
+  const logoutBtn = opts.pinProtected
+    ? '<button type="button" class="top-btn" id="btn-logout">鎖定</button>'
+    : '';
+
+  return `<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0d12" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="FapTool" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <title>FapTool · 行動遊戲書庫</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --surface: #131720;
+      --input-bg: #0d1017;
+      --border: #232938;
+      --border-strong: #343d52;
+      --text: #f3f4f6;
+      --muted: #8b94a7;
+      --accent: #e11d48;
+      --accent-hover: #f43f5e;
+      --ok: #34d399;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Plus Jakarta Sans", "Noto Sans TC", system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(11, 13, 18, 0.92);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
+    }
+    .topbar-inner {
+      max-width: 780px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .top-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 40px;
+      padding: 0 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .top-btn:hover { border-color: #4b556d; }
+    .top-btn-accent {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }
+    .wrap {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 16px 16px calc(36px + env(safe-area-inset-bottom, 0px));
+    }
+    .sub-line {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.55;
+      margin-bottom: 14px;
+      word-break: break-all;
+    }
+    .sub-line strong { color: var(--ok); font-weight: 600; }
+    .search-bar {
+      margin-bottom: 14px;
+    }
+    .search-bar input {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--input-bg);
+      color: var(--text);
+      font-size: 14px;
+    }
+    .search-bar input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .card-cover {
+      width: 84px;
+      height: 63px;
+      border-radius: 8px;
+      object-fit: cover;
+      flex-shrink: 0;
+      border: 1px solid var(--border);
+      background: #0b0d12;
+    }
+    .card-cover.placeholder {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--muted);
+    }
+    .card-info { min-width: 0; flex: 1; }
+    .card-title {
+      font-size: 15px;
+      font-weight: 600;
+      margin-bottom: 5px;
+      word-break: break-word;
+      line-height: 1.35;
+    }
+    .card-meta {
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.4;
+    }
+    .card-meta.warn { color: #f87171; }
+    .play-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      min-width: 88px;
+      text-decoration: none;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      font-size: 13px;
+      padding: 0 16px;
+      border-radius: 9px;
+      white-space: nowrap;
+    }
+    .play-btn:hover { background: var(--accent-hover); }
+    .play-btn.disabled { background: #232938; color: #64748b; cursor: not-allowed; }
+    .empty {
+      text-align: center;
+      padding: 40px 16px;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      font-size: 14px;
+    }
+    .modal-bg {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 99;
+      background: rgba(5, 7, 11, 0.78);
+      backdrop-filter: blur(4px);
+      align-items: flex-end;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-bg.open { display: flex; }
+    .sheet {
+      width: 100%;
+      max-width: 440px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 18px;
+      padding: 20px;
+      margin-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    .sheet h2 { margin: 0 0 10px; font-size: 16px; }
+    .sheet p { margin: 0 0 14px; font-size: 13px; color: var(--muted); line-height: 1.65; }
+    .sheet button {
+      width: 100%;
+      min-height: 44px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: #1b2130;
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    @media (max-width: 520px) {
+      .card { flex-wrap: wrap; align-items: center; }
+      .card-action { width: 100%; }
+      .play-btn { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/lan/">FapTool 書庫</a>
+      <div class="top-actions">
+        <button type="button" class="top-btn top-btn-accent" id="btn-pwa-install" style="display:none">加入主畫面</button>
+        ${logoutBtn}
+        <a class="top-btn" href="/">工作台</a>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="sub-line">
+      <strong>無畫面背景伺服</strong> · 手機遊玩時電腦端不彈出遊戲視窗 · PC ↔ 手機存檔自動同步<br />
+      連線入口：${escapeHtml(opts.remoteHttpsUrl || baseUrl)}
+    </div>
+    <div class="search-bar">
+      <input type="search" id="portal-search" placeholder="搜尋遊戲名稱或 RJ 編號..." aria-label="搜尋遊戲" />
+    </div>
+    <div id="portal-list">${cardsBlock}</div>
+  </main>
+
+  <div class="modal-bg" id="ios-guide" onclick="if(event.target===this) this.classList.remove('open')">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="ios-guide-title">
+      <h2 id="ios-guide-title">加入 iPhone / iPad 主畫面</h2>
+      <p>
+        1. 點擊 Safari 下方的「<strong>分享</strong>」按鈕。<br />
+        2. 往下滑並選擇「<strong>加入主畫面</strong>」。<br />
+        3. 從桌面圖示開啟後，即可全螢幕無網址列遊玩遊戲。
+      </p>
+      <button type="button" onclick="document.getElementById('ios-guide').classList.remove('open')">我知道了</button>
+    </div>
+  </div>
+
+  <script>
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(function(){});
+    }
+    (function () {
+      var search = document.getElementById("portal-search");
+      if (search) {
+        search.addEventListener("input", function () {
+          var q = search.value.trim().toLowerCase();
+          document.querySelectorAll("#portal-list .card").forEach(function (el) {
+            var txt = el.getAttribute("data-search") || "";
+            el.style.display = (!q || txt.indexOf(q) !== -1) ? "" : "none";
+          });
+        });
+      }
+
+      var logoutBtn = document.getElementById("btn-logout");
+      if (logoutBtn) {
+        logoutBtn.addEventListener("click", function () {
+          fetch("/api/auth/logout", { method: "POST", credentials: "same-origin", headers: { "X-Requested-With": "FapTool" } })
+            .finally(function () { window.location.replace("/unlock?next=%2Flan%2F"); });
+        });
+      }
+
+      // PWA Install Prompt
+      var installBtn = document.getElementById("btn-pwa-install");
+      var isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+      var isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+      var deferredPrompt = null;
+      if (!isStandalone && installBtn) {
+        if (isIOS) {
+          installBtn.style.display = "inline-flex";
+          installBtn.addEventListener("click", function () {
+            document.getElementById("ios-guide").classList.add("open");
+          });
+        }
+        window.addEventListener("beforeinstallprompt", function (e) {
+          e.preventDefault();
+          deferredPrompt = e;
+          installBtn.style.display = "inline-flex";
+        });
+        installBtn.addEventListener("click", function () {
+          if (!deferredPrompt) return;
+          deferredPrompt.prompt();
+          deferredPrompt.userChoice.finally(function () {
+            deferredPrompt = null;
+            installBtn.style.display = "none";
+          });
+        });
+      }
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+export interface PlayShellOptions {
+  engine?: string;
+  initialSaveCount?: number;
+}
+
+export function renderPlayShellHtml(
+  gid: string,
+  title: string,
+  opts: PlayShellOptions = {},
+): string {
+  const safeGid = escapeHtml(gid);
+  const safeTitle = escapeHtml(title || 'FapTool Game');
+  const initialSaves = Number(opts.initialSaveCount || 0);
+  const engineLabel = escapeHtml(opts.engine || 'MV/MZ');
+  return `<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <title>${safeTitle} · FapTool</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+      background: #000;
+      user-select: none;
+      -webkit-user-select: none;
+      font-family: "Plus Jakarta Sans", "Noto Sans TC", system-ui, sans-serif;
+    }
+    #game-frame {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: none;
+      background: #000;
+      z-index: 1;
+    }
+
+    /* Top-left compact floating dock */
+    #outer-qol {
+      position: fixed;
+      top: calc(10px + env(safe-area-inset-top, 0px));
+      left: calc(10px + env(safe-area-inset-left, 0px));
+      z-index: 999999;
+      touch-action: manipulation;
+    }
+    .dock-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .dock-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 44px;
+      height: 44px;
+      padding: 0 12px;
+      border-radius: 22px;
+      border: 1.5px solid rgba(255, 255, 255, 0.22);
+      background: rgba(11, 13, 18, 0.84);
+      backdrop-filter: blur(8px);
+      color: #f3f4f6;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+    }
+    #qol-toggle {
+      width: 44px;
+      padding: 0;
+      border-color: #e11d48;
+      color: #fda4af;
+      font-size: 17px;
+    }
+    .dock-btn.active {
+      border-color: #e11d48;
+      background: rgba(225, 29, 72, 0.28);
+      color: #fff;
+    }
+
+    #qol-panel {
+      display: none;
+      grid-template-columns: repeat(2, minmax(118px, 1fr));
+      gap: 6px;
+      margin-top: 8px;
+      width: min(296px, calc(100vw - 24px));
+      max-height: calc(100vh - 84px);
+      overflow-y: auto;
+      background: rgba(15, 19, 28, 0.96);
+      backdrop-filter: blur(12px);
+      border: 1px solid #2b3345;
+      border-radius: 12px;
+      padding: 12px;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.78);
+    }
+    #qol-panel.open { display: grid; }
+    .qol-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      min-height: 42px;
+      background: #1c2230;
+      color: #f3f4f6;
+      border: 1px solid #2e364a;
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+    }
+    .qol-btn:active { background: #2d374e; }
+    .qol-span2 { grid-column: span 2; }
+    .sync-card {
+      grid-column: span 2;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #0d1017;
+      border: 1px solid #232938;
+      font-size: 11.5px;
+      color: #cbd5e1;
+      line-height: 1.45;
+    }
+    .sync-card strong { color: #34d399; }
+    .sync-card.warn strong { color: #fbbf24; }
+    .opacity-row {
+      grid-column: span 2;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 4px 2px;
+      font-size: 12px;
+      color: #94a3b8;
+    }
+    .opacity-row input { width: 130px; accent-color: #e11d48; }
+    .qol-back {
+      grid-column: span 2;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 40px;
+      text-decoration: none;
+      background: #0b0d12;
+      color: #94a3b8;
+      border: 1px solid #232938;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+
+    #outer-toast {
+      position: fixed;
+      top: calc(12px + env(safe-area-inset-top, 0px));
+      right: calc(12px + env(safe-area-inset-right, 0px));
+      z-index: 999999;
+      pointer-events: none;
+      opacity: 0;
+      max-width: 260px;
+      background: rgba(19, 23, 32, 0.94);
+      color: #fda4af;
+      border: 1px solid #e11d48;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      transition: opacity 0.2s;
+    }
+
+    /* Mobile Virtual Gamepad Overlay */
+    #vpad-layer {
+      position: fixed;
+      inset: 0;
+      z-index: 500000;
+      pointer-events: none;
+      opacity: 0.72;
+      transition: opacity 0.15s;
+    }
+    #vpad-layer.hidden { display: none; }
+
+    .dpad {
+      position: fixed;
+      left: calc(16px + env(safe-area-inset-left, 0px));
+      bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+      width: 148px;
+      height: 148px;
+      pointer-events: auto;
+      touch-action: none;
+    }
+    .dpad-btn {
+      position: absolute;
+      width: 48px;
+      height: 48px;
+      border-radius: 12px;
+      border: 1.5px solid rgba(255, 255, 255, 0.26);
+      background: rgba(15, 19, 28, 0.78);
+      color: #f3f4f6;
+      font-size: 18px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      touch-action: none;
+    }
+    .dpad-btn.pressed {
+      background: rgba(225, 29, 72, 0.72);
+      border-color: #fb7185;
+      transform: scale(0.94);
+    }
+    .dpad-up { top: 0; left: 50px; }
+    .dpad-down { bottom: 0; left: 50px; }
+    .dpad-left { top: 50px; left: 0; }
+    .dpad-right { top: 50px; right: 0; }
+
+    .action-pad {
+      position: fixed;
+      right: calc(16px + env(safe-area-inset-right, 0px));
+      bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+      display: grid;
+      grid-template-columns: 56px 56px;
+      gap: 12px;
+      pointer-events: auto;
+      touch-action: none;
+    }
+    .act-btn {
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(255, 255, 255, 0.28);
+      background: rgba(15, 19, 28, 0.8);
+      color: #f3f4f6;
+      font-size: 12px;
+      font-weight: 700;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      line-height: 1.15;
+      touch-action: none;
+    }
+    .act-btn small { font-size: 9.5px; opacity: 0.75; font-weight: 500; }
+    .act-btn.ok-btn {
+      background: rgba(225, 29, 72, 0.72);
+      border-color: #fb7185;
+    }
+    .act-btn.pressed, .act-btn.latched {
+      background: rgba(225, 29, 72, 0.92);
+      border-color: #fff;
+      transform: scale(0.94);
+    }
+  </style>
+</head>
+<body>
+  <iframe id="game-frame" src="/game/${safeGid}/" allow="autoplay; fullscreen"></iframe>
+
+  <div id="outer-qol">
+    <div class="dock-row">
+      <button id="qol-toggle" class="dock-btn" type="button" aria-label="展開外掛與存檔選單" title="展開 FapTool 外掛與存檔同步選單">Q</button>
+      <button id="vpad-toggle" class="dock-btn" type="button" aria-label="切換虛擬手把" title="顯示或隱藏手機虛擬按鍵">手把</button>
+    </div>
+    <div id="qol-panel">
+      <div class="sync-card" id="sync-status-box">
+        存檔同步 (${engineLabel})：<strong id="sync-state-label">已就緒 (${initialSaves} 筆)</strong>
+        <div id="sync-detail-label" style="margin-top:2px;color:#94a3b8">PC ↔ 手機自動雙向同步</div>
+      </div>
+      <button class="qol-btn qol-span2" type="button" id="btn-sync-now">立即同步電腦存檔</button>
+      <button class="qol-btn" type="button" data-act="toggleWalkThrough" title="切換穿牆移動 (Ins)">穿牆開關</button>
+      <button class="qol-btn" type="button" data-act="cycleSpeed" title="切換 1x~3x 倍速與快顯對話 (F6)">遊戲倍速</button>
+      <button class="qol-btn" type="button" data-act="warpRecollection" title="智慧傳送回想房內部安全點，再按返回原地圖 (F7)">回想傳送</button>
+      <button class="qol-btn" type="button" data-act="unlockAllSwitches" title="安全解鎖回想開關，排除自動事件防卡死，再按可還原 (F8)">安全全CG</button>
+      <button class="qol-btn" type="button" data-act="toggleGodMode" title="切換主角無敵不扣血 (F9)">主角無敵</button>
+      <button class="qol-btn" type="button" data-act="instantWinBattle" title="戰鬥中直接勝利 (F10)">戰鬥秒勝</button>
+      <button class="qol-btn" type="button" data-act="giveGoldAndHeal" title="金幣 +999,999 與全隊滿狀態 (F11)">滿血加錢</button>
+      <button class="qol-btn" type="button" data-act="triggerMenu" title="模擬按下 ESC 鍵開啟選單或取消">選單 (ESC)</button>
+      <button class="qol-btn qol-span2" type="button" id="btn-fullscreen">切換全螢幕</button>
+      <div class="opacity-row">
+        <span>手把透明度</span>
+        <input type="range" id="vpad-opacity" min="25" max="100" value="72" aria-label="虛擬手把透明度" />
+      </div>
+      <a class="qol-back" href="/lan/">返回遊戲書庫</a>
+    </div>
+  </div>
+
+  <!-- Mobile Virtual Gamepad -->
+  <div id="vpad-layer" aria-label="虛擬遊戲手把">
+    <div class="dpad">
+      <button type="button" class="dpad-btn dpad-up" data-input="up" data-key="ArrowUp" data-keycode="38" aria-label="上">▲</button>
+      <button type="button" class="dpad-btn dpad-down" data-input="down" data-key="ArrowDown" data-keycode="40" aria-label="下">▼</button>
+      <button type="button" class="dpad-btn dpad-left" data-input="left" data-key="ArrowLeft" data-keycode="37" aria-label="左">◀</button>
+      <button type="button" class="dpad-btn dpad-right" data-input="right" data-key="ArrowRight" data-keycode="39" aria-label="右">▶</button>
+    </div>
+    <div class="action-pad">
+      <button type="button" class="act-btn" data-input="control" data-key="Control" data-keycode="17" data-latch="1" aria-label="快進對話">快進<small>Ctrl</small></button>
+      <button type="button" class="act-btn" data-input="shift" data-key="Shift" data-keycode="16" aria-label="跑步加速">加速<small>Shift</small></button>
+      <button type="button" class="act-btn" data-input="escape" data-key="Escape" data-keycode="27" aria-label="取消或選單">選單<small>ESC</small></button>
+      <button type="button" class="act-btn ok-btn" data-input="ok" data-key="Enter" data-keycode="13" aria-label="確定">確定<small>Z</small></button>
+    </div>
+  </div>
+
+  <div id="outer-toast" role="status" aria-live="polite"></div>
+
+  <script>
+    window.__R18_QOL_OUTER__ = true;
+    var frame = document.getElementById("game-frame");
+    var toggleBtn = document.getElementById("qol-toggle");
+    var vpadToggleBtn = document.getElementById("vpad-toggle");
+    var vpadLayer = document.getElementById("vpad-layer");
+    var opacitySlider = document.getElementById("vpad-opacity");
+    var panel = document.getElementById("qol-panel");
+    var toastEl = document.getElementById("outer-toast");
+    var syncBox = document.getElementById("sync-status-box");
+    var syncStateEl = document.getElementById("sync-state-label");
+    var syncDetailEl = document.getElementById("sync-detail-label");
+    var toastTimer = null;
+
+    function showOuterToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.style.opacity = "1";
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { toastEl.style.opacity = "0"; }, 2400);
+    }
+
+    // Unlock WebAudio on iOS Safari / Android Chrome on first user interaction
+    function unlockMobileAudio() {
+      try {
+        var cw = frame.contentWindow;
+        if (cw && cw.WebAudio && cw.WebAudio._context && cw.WebAudio._context.state === "suspended") {
+          cw.WebAudio._context.resume().catch(function () {});
+        }
+      } catch (_) {}
+    }
+    window.addEventListener("pointerdown", unlockMobileAudio, { passive: true });
+
+    // Default show virtual gamepad on touch/narrow viewports, hide on wide desktop unless toggled
+    var isTouchViewport = window.matchMedia("(pointer: coarse)").matches || window.innerWidth <= 900;
+    var savedVpadPref = null;
+    try { savedVpadPref = localStorage.getItem("faptool_vpad_visible"); } catch (_) {}
+    var vpadVisible = savedVpadPref !== null ? savedVpadPref === "1" : isTouchViewport;
+
+    function applyVpadVisibility() {
+      vpadLayer.classList.toggle("hidden", !vpadVisible);
+      vpadToggleBtn.classList.toggle("active", vpadVisible);
+      try { localStorage.setItem("faptool_vpad_visible", vpadVisible ? "1" : "0"); } catch (_) {}
+    }
+    applyVpadVisibility();
+
+    toggleBtn.addEventListener("click", function () { panel.classList.toggle("open"); });
+    vpadToggleBtn.addEventListener("click", function () {
+      vpadVisible = !vpadVisible;
+      applyVpadVisibility();
+    });
+    opacitySlider.addEventListener("input", function () {
+      vpadLayer.style.opacity = String(Number(opacitySlider.value) / 100);
+    });
+
+    // Fullscreen toggle
+    document.getElementById("btn-fullscreen").addEventListener("click", function () {
+      var docEl = document.documentElement;
+      if (!document.fullscreenElement) {
+        if (docEl.requestFullscreen) docEl.requestFullscreen().catch(function () {});
+        else showOuterToast("iOS Safari 請使用「加入主畫面」進入全螢幕");
+      } else if (document.exitFullscreen) {
+        document.exitFullscreen().catch(function () {});
+      }
+    });
+
+    // Listen to PC <-> Phone save sync status messages from iframe
+    window.addEventListener("message", function (ev) {
+      if (ev.origin !== window.location.origin) return;
+      var msg = ev.data;
+      if (!msg || msg.type !== "faptool-save-sync") return;
+      var cnt = Number(msg.count || 0);
+      if (msg.state === "syncing") {
+        syncBox.classList.remove("warn");
+        syncStateEl.textContent = "同步中...";
+      } else if (msg.state === "offline") {
+        syncBox.classList.add("warn");
+        syncStateEl.textContent = "暫存於手機 (" + cnt + " 筆)";
+      } else {
+        syncBox.classList.remove("warn");
+        syncStateEl.textContent = "已同步 (" + cnt + " 筆)";
+      }
+      if (msg.detail) syncDetailEl.textContent = msg.detail;
+    });
+
+    document.getElementById("btn-sync-now").addEventListener("click", function () {
+      try {
+        var cw = frame.contentWindow;
+        var bridge = cw && cw.__FAPTOOL_SAVE_SYNC__;
+        if (!bridge || typeof bridge.syncNow !== "function") {
+          showOuterToast("遊戲尚在載入，請稍候再試");
+          return;
+        }
+        bridge.syncNow().then(function () {
+          showOuterToast("已與電腦端完成雙向存檔同步");
+        });
+      } catch (err) {
+        showOuterToast("同步失敗：" + err);
+      }
+    });
+
+    // QoL panel buttons
+    document.querySelectorAll(".qol-btn[data-act]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        try {
+          var cw = frame.contentWindow;
+          var api = cw && cw.__R18_QOL_API__;
+          if (!api || typeof api[btn.dataset.act] !== "function") {
+            showOuterToast("遊戲尚在載入引擎，請稍候再試");
+            return;
+          }
+          api[btn.dataset.act]();
+        } catch (err) {
+          showOuterToast("操作失敗：" + err);
+        }
+      });
+    });
+
+    // Virtual Gamepad -> RPG Maker MV/MZ Input bridge
+    function setGameInput(inputName, keyName, keyCode, pressed) {
+      unlockMobileAudio();
+      try {
+        var cw = frame.contentWindow;
+        if (!cw) return;
+        if (cw.Input && cw.Input._currentState) {
+          cw.Input._currentState[inputName] = Boolean(pressed);
+          if (pressed && inputName === "escape" && cw.TouchInput) {
+            // Also trigger standard cancel for games listening to Escape keydown
+          }
+        }
+        var evType = pressed ? "keydown" : "keyup";
+        var evt = new cw.KeyboardEvent(evType, {
+          key: keyName,
+          code: keyName,
+          keyCode: keyCode,
+          which: keyCode,
+          bubbles: true,
+          cancelable: true
+        });
+        Object.defineProperty(evt, "keyCode", { get: function () { return keyCode; } });
+        Object.defineProperty(evt, "which", { get: function () { return keyCode; } });
+        cw.document.dispatchEvent(evt);
+        cw.dispatchEvent(evt);
+      } catch (_) {}
+    }
+
+    var latchedCtrl = false;
+    document.querySelectorAll("#vpad-layer [data-input]").forEach(function (btn) {
+      var inputName = btn.getAttribute("data-input");
+      var keyName = btn.getAttribute("data-key");
+      var keyCode = Number(btn.getAttribute("data-keycode") || 0);
+      var isLatch = btn.getAttribute("data-latch") === "1";
+
+      if (isLatch) {
+        // Fast-forward Ctrl supports click-toggle so thumbs can rest during long dialogues
+        btn.addEventListener("pointerdown", function (e) {
+          e.preventDefault();
+          latchedCtrl = !latchedCtrl;
+          btn.classList.toggle("latched", latchedCtrl);
+          setGameInput(inputName, keyName, keyCode, latchedCtrl);
+          showOuterToast(latchedCtrl ? "快進模式：開啟" : "快進模式：關閉");
+        });
+        return;
+      }
+
+      var downHandler = function (e) {
+        e.preventDefault();
+        if (btn.setPointerCapture) {
+          try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+        }
+        btn.classList.add("pressed");
+        setGameInput(inputName, keyName, keyCode, true);
+      };
+      var upHandler = function (e) {
+        e.preventDefault();
+        btn.classList.remove("pressed");
+        setGameInput(inputName, keyName, keyCode, false);
+      };
+      btn.addEventListener("pointerdown", downHandler);
+      btn.addEventListener("pointerup", upHandler);
+      btn.addEventListener("pointercancel", upHandler);
+    });
+  </script>
+</body>
+</html>`;
+}

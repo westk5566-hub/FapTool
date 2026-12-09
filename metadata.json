@@ -1,0 +1,5 @@
+{
+  "name": "RPG Maker MV/MZ 高速翻譯工具 v2.5",
+  "description": "專為 RPG Maker MV/MZ 設計的 Web UI 翻譯工具，支援文本掃描、成本預估、雙欄對照編輯器、術語表、字型與 QoL 外掛寫回以及區網遊戲書庫。",
+  "requestFramePermissions": []
+}

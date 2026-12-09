@@ -2,364 +2,1605 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>RPG Maker MV/MZ 高速翻譯工具 v2.5 (Gemini R18 Web UI)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="theme-color" content="#0b0d12" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="FapTool" />
+<title>FapTool</title>
+<meta name="description" content="FapTool — RPG Maker MV/MZ 翻譯與校對工作台，具備防汙染攔截、多遊戲快取隔離、智慧安全外掛、HTTPS 手機無畫面串流與雙向存檔自動同步。" />
+<meta property="og:title" content="FapTool" />
+<meta property="og:description" content="FapTool — RPG Maker MV/MZ 翻譯與校對工作台，具備防汙染攔截、多遊戲快取隔離、智慧安全外掛、HTTPS 手機無畫面串流與雙向存檔自動同步。" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
 <style>
   :root {
-    --bg: #0f172a; --panel: #1e293b; --border: #334155;
-    --text: #f1f5f9; --muted: #94a3b8; --accent: #ec4899;
-    --accent2: #6366f1; --ok: #10b981; --warn: #f59e0b; --err: #ef4444;
+    --bg: #0b0d12;
+    --surface: #131720;
+    --surface-hover: #181d29;
+    --input-bg: #0d1017;
+    --border: #232938;
+    --border-strong: #343d52;
+    --text: #f3f4f6;
+    --text-secondary: #c5ccd9;
+    --muted: #848e9f;
+    --accent: #e11d48;
+    --accent-hover: #f43f5e;
+    --ok: #10b981;
+    --warn: #f59e0b;
+    --err: #ef4444;
+    --info: #38bdf8;
+    --radius: 10px;
+    --radius-sm: 6px;
+    --font-sans: "Plus Jakarta Sans", "Noto Sans TC", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    --ease: cubic-bezier(0.16, 1, 0.3, 1);
   }
+
   * { box-sizing: border-box; }
+  html, body { height: 100%; }
   body {
-    margin: 0; font-family: "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
-    background: var(--bg); color: var(--text); font-size: 14px;
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    letter-spacing: 0.01em;
+    -webkit-font-smoothing: antialiased;
   }
-  header {
-    background: #0b1120; border-bottom: 1px solid var(--border);
-    padding: 12px 24px; display: flex; justify-content: space-between; align-items: center;
+
+  /* Top Bar Contract: exact 3 zones, single row, gap-8 */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    height: 60px;
+    background: rgba(11, 13, 18, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+    padding: 0 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 32px;
   }
-  header h1 { margin: 0; font-size: 18px; background: linear-gradient(90deg, #ec4899, #8b5cf6); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
-  .tabs { display: flex; gap: 8px; padding: 12px 24px 0; border-bottom: 1px solid var(--border); background: #111827; }
-  .tab-btn {
-    background: transparent; color: var(--muted); border: none; padding: 10px 18px;
-    cursor: pointer; font-size: 14px; font-weight: 600; border-bottom: 2px solid transparent;
+
+  .brand {
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    color: var(--text);
+    text-decoration: none;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
-  .tab-btn.active { color: var(--text); border-bottom-color: var(--accent); }
-  .container { max-width: 1120px; margin: 18px auto; padding: 0 20px; }
+
+  .topnav {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    height: 100%;
+    overflow-x: auto;
+  }
+
+  .nav-link {
+    position: relative;
+    height: 100%;
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    padding: 0 2px;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: color 150ms var(--ease);
+  }
+
+  .nav-link:hover { color: var(--text); }
+  .nav-link.active {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .nav-link.active::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: var(--accent);
+  }
+
+  .topbar-action {
+    flex-shrink: 0;
+  }
+
+  /* Main Container */
+  .page {
+    max-width: 1360px;
+    margin: 0 auto;
+    padding: 24px 28px 48px;
+  }
+
   .tab-panel { display: none; }
   .tab-panel.active { display: block; }
-  .card {
-    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-    padding: 16px; margin-bottom: 16px;
+
+  /* Single-elevation Surface */
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px;
   }
-  .card h2 { margin: 0 0 12px; font-size: 15px; color: #e2e8f0; border-left: 3px solid var(--accent); padding-left: 8px; }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+
+  .section-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text);
+    letter-spacing: -0.01em;
+  }
+
+  .meta-line {
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .meta-line strong { color: var(--text-secondary); font-weight: 600; }
+  .meta-sep { color: var(--border-strong); user-select: none; }
+  .meta-link {
+    background: none;
+    border: none;
+    padding: 0;
+    color: #fb7185;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .meta-link:hover { color: #fda4af; }
+
+  /* Project Strip */
+  .project-strip {
+    margin-bottom: 20px;
+  }
+  .project-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .project-row input { flex: 1; min-width: 0; }
+
+  /* 2-Column Workspace */
+  .workspace-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.24fr) minmax(440px, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+
+  .stack { display: flex; flex-direction: column; gap: 16px; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
-  label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
-  input[type="text"], input[type="number"], select, textarea {
-    width: 100%; background: #0f172a; color: var(--text); border: 1px solid var(--border);
-    border-radius: 6px; padding: 8px 10px; font-family: inherit; font-size: 13px;
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+
+  /* Model & Options Structured Groups (Single-elevation, hairline-separated) */
+  .cfg-panel {
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
   }
-  textarea { resize: vertical; }
-  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .cfg-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 11px;
+    border-bottom: 1px solid var(--border);
+  }
+  .cfg-section {
+    padding: 11px 0;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .cfg-section:last-of-type { border-bottom: none; padding-bottom: 0; }
+  .cfg-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .cfg-kicker {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    letter-spacing: 0.01em;
+  }
+  .api-pair {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 10px;
+    align-items: start;
+  }
+  .model-pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 120px;
+    gap: 10px;
+    align-items: end;
+  }
+  .param-strip {
+    display: grid;
+    grid-template-columns: 1.3fr 1fr 1fr 1fr;
+    gap: 10px;
+  }
+  .api-key-input {
+    min-height: 36px;
+    height: 36px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.45;
+    resize: vertical;
+  }
+
+  /* Inline Switch Control (used for 二次潤色 header & 2x2 Feature Switches) */
+  .switch-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+  }
+  .switch-control {
+    position: relative;
+    width: 30px;
+    height: 17px;
+    flex-shrink: 0;
+  }
+  .switch-control input {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+    z-index: 2;
+  }
+  .switch-track {
+    position: absolute;
+    inset: 0;
+    border-radius: 99px;
+    background: #232a3b;
+    border: 1px solid var(--border-strong);
+    transition: background-color 150ms var(--ease), border-color 150ms var(--ease);
+  }
+  .switch-track::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #9ca3af;
+    transition: transform 150ms var(--ease), background-color 150ms var(--ease);
+  }
+  .switch-control input:checked + .switch-track {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .switch-control input:checked + .switch-track::after {
+    transform: translateX(13px);
+    background: #fff;
+  }
+  .switch-control input:focus-visible + .switch-track {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  /* Form Controls */
+  .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .field-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    width: fit-content;
+  }
+  .field-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  input[type="text"],
+  input[type="password"],
+  input[type="number"],
+  select,
+  textarea {
+    width: 100%;
+    background: var(--input-bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 8px 11px;
+    font-family: inherit;
+    font-size: 13px;
+    transition: border-color 150ms var(--ease);
+  }
+  input[type="number"] { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  textarea { resize: vertical; line-height: 1.55; }
+  input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  input:hover, select:hover, textarea:hover { border-color: var(--border-strong); }
+
+  /* 2x2 Feature Switch Grid */
+  .toggle-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .toggle-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 36px;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+    transition: border-color 140ms var(--ease), color 140ms var(--ease);
+  }
+  .toggle-item:hover {
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+
+  /* Buttons (padding horizontal ~ 2x vertical, single-line) */
   .btn {
-    background: var(--accent2); color: #fff; border: none; border-radius: 6px;
-    padding: 8px 14px; cursor: pointer; font-weight: 600; font-size: 13px; transition: opacity .15s;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 7px 14px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: #1b2130;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    text-decoration: none;
+    white-space: nowrap;
+    flex-shrink: 0;
+    cursor: pointer;
+    transition: background-color 140ms var(--ease), border-color 140ms var(--ease), opacity 140ms var(--ease);
   }
-  .btn:hover { opacity: 0.9; }
-  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-  .btn-pink { background: var(--accent); }
-  .btn-ok { background: var(--ok); }
-  .btn-warn { background: var(--warn); color: #111; }
-  .btn-err { background: var(--err); }
-  .btn-ghost { background: #334155; }
-  .progress-wrap { background: #0f172a; border-radius: 99px; height: 14px; overflow: hidden; border: 1px solid var(--border); margin: 8px 0; }
-  .progress-bar { height: 100%; width: 0%; background: linear-gradient(90deg, #6366f1, #ec4899); transition: width .25s; }
-  .log-box {
-    background: #0b1120; border: 1px solid var(--border); border-radius: 6px;
-    padding: 10px; height: 220px; overflow-y: auto; font-family: ui-monospace, monospace;
-    font-size: 12px; line-height: 1.5; color: #cbd5e1; white-space: pre-wrap;
+  .btn:hover:not(:disabled) { background: #242c3f; border-color: #46516b; }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  .btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    font-weight: 600;
+  }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .btn-ok {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.45);
+    color: #6ee7b7;
+  }
+  .btn-ok:hover:not(:disabled) { background: rgba(16, 185, 129, 0.22); }
+
+  .btn-warn {
+    background: rgba(245, 158, 11, 0.12);
+    border-color: rgba(245, 158, 11, 0.42);
+    color: #fcd34d;
+  }
+  .btn-warn:hover:not(:disabled) { background: rgba(245, 158, 11, 0.2); }
+
+  .btn-danger {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.42);
+    color: #fca5a5;
+  }
+  .btn-danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.2); }
+
+  .btn-sm { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+
+  .divider {
+    height: 1px;
+    background: var(--border);
+    margin: 14px 0;
+  }
+
+  /* Collapsible Advanced Details */
+  details.adv-group {
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+  }
+  details.adv-group summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    user-select: none;
+  }
+  details.adv-group summary::-webkit-details-marker { display: none; }
+  details.adv-group summary:hover { color: var(--text-secondary); }
+  details.adv-group summary::after { content: "展開"; font-weight: 500; }
+  details.adv-group[open] summary::after { content: "收合"; }
+  .adv-body {
+    margin-top: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  /* Progress & Log */
+  .progress-track {
+    height: 6px;
+    border-radius: 99px;
+    background: var(--input-bg);
+    overflow: hidden;
+    border: 1px solid var(--border);
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+    transition: width 200ms var(--ease);
+  }
+  .log-console {
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 12px;
+    height: 368px;
+    overflow-y: auto;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  /* Segmented Filter Controls (Interactive buttons allowed) */
+  .seg-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 11px;
+    border-radius: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    transition: background-color 140ms var(--ease), color 140ms var(--ease);
+  }
+  .seg-btn:hover { color: var(--text); }
+  .seg-btn.active {
+    background: #232a3b;
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  /* Editor Split Layout */
+  .editor-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+
+  .table-wrap {
+    max-height: 560px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--input-bg);
   }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { border-bottom: 1px solid var(--border); padding: 8px; text-align: left; vertical-align: top; }
-  th { color: var(--muted); background: #0f172a; position: sticky; top: 0; }
-  tr:hover { background: rgba(99,102,241,0.12); cursor: pointer; }
-  .table-wrap { max-height: 320px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; background: #334155; }
+  th, td {
+    border-bottom: 1px solid var(--border);
+    padding: 9px 12px;
+    text-align: left;
+    vertical-align: top;
+  }
+  th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: #10141d;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  tbody tr { transition: background-color 120ms var(--ease); }
+  tbody tr:hover { background: var(--surface-hover); }
+  tbody tr.selectable { cursor: pointer; }
+  tbody tr.selected { background: rgba(225, 29, 72, 0.12); }
+
+  .status-txt {
+    font-size: 11px;
+    font-weight: 600;
+    margin-right: 6px;
+    white-space: nowrap;
+  }
+  .st-failed { color: #f87171; }
+  .st-untranslated { color: #fbbf24; }
+  .st-ok { color: #34d399; }
+
+  .reason-note {
+    font-size: 12px;
+    color: #fca5a5;
+    min-height: 18px;
+  }
+
+  /* Library Cover */
+  .cover-thumb {
+    width: 72px;
+    height: 54px;
+    border-radius: 5px;
+    object-fit: cover;
+    display: block;
+    border: 1px solid var(--border);
+    background: var(--bg);
+  }
+  .cover-fallback {
+    width: 72px;
+    height: 54px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .num-col { font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .path-col { font-family: var(--font-mono); font-size: 12px; color: var(--muted); word-break: break-all; }
+
+  /* Floating Custom Tooltip */
+  #ft-tooltip {
+    position: fixed;
+    z-index: 9999;
+    max-width: 280px;
+    padding: 8px 11px;
+    border-radius: 7px;
+    background: #1d2333;
+    border: 1px solid #39445f;
+    color: #f3f4f6;
+    font-size: 12px;
+    line-height: 1.5;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 120ms var(--ease), transform 120ms var(--ease);
+  }
+  #ft-tooltip.visible {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  /* Non-blocking Toast */
+  #ft-toast {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    z-index: 9998;
+    max-width: 360px;
+    padding: 10px 16px;
+    border-radius: 8px;
+    background: #1b2232;
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+    transition: opacity 160ms var(--ease), transform 160ms var(--ease);
+  }
+  #ft-toast.visible { opacity: 1; transform: translateY(0); }
+  #ft-toast.toast-err { border-color: rgba(239, 68, 68, 0.6); color: #fecaca; }
+  #ft-toast.toast-ok { border-color: rgba(16, 185, 129, 0.55); color: #a7f3d0; }
+
+  /* Modal */
   .modal-bg {
-    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.65);
-    align-items: center; justify-content: center; z-index: 100;
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(5, 7, 11, 0.72);
+    backdrop-filter: blur(4px);
+    align-items: center;
+    justify-content: center;
+    z-index: 100;
+    padding: 16px;
   }
   .modal-bg.open { display: flex; }
   .modal {
-    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-    max-width: 680px; width: 92%; max-height: 85vh; overflow-y: auto; padding: 20px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    max-width: 640px;
+    width: 100%;
+    max-height: 85vh;
+    overflow-y: auto;
+    padding: 22px;
   }
-  .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .modal h2 { margin: 0 0 12px; font-size: 16px; font-weight: 600; }
+  .modal-body { font-size: 13px; color: var(--text-secondary); line-height: 1.65; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+
+  .sample-item {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 12px;
+    margin-bottom: 10px;
+    background: var(--input-bg);
+  }
+  .sample-src { color: var(--muted); margin-top: 4px; }
+  .sample-dst { color: #fda4af; margin-top: 6px; font-weight: 500; }
+
+  .path-input-wrap {
+    position: relative;
+    flex: 1;
+    display: flex;
+    align-items: center;
+  }
+  .path-input-wrap input {
+    padding-right: 32px;
+  }
+  .path-clear-btn {
+    position: absolute;
+    right: 8px;
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 16px;
+    line-height: 1;
+    padding: 2px 6px;
+    border-radius: 4px;
+    display: none;
+  }
+  .path-clear-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+  .path-clear-btn.visible { display: inline-flex; }
+
+  .model-field-dim { opacity: 0.52; transition: opacity 140ms var(--ease); }
+
+  .fs-toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .fs-path-bar {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--muted);
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 7px 10px;
+    margin-bottom: 12px;
+    word-break: break-all;
+  }
+  .fs-section-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    letter-spacing: 0.03em;
+    margin: 12px 0 6px;
+  }
+  .fs-list {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    max-height: 220px;
+    overflow-y: auto;
+    background: var(--input-bg);
+  }
+  .fs-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12.5px;
+  }
+  .fs-item:last-child { border-bottom: none; }
+  .fs-item:hover { background: rgba(255, 255, 255, 0.035); }
+  .fs-item-main {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .fs-item-name {
+    color: var(--text);
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .fs-item-path {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fs-tag {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #fda4af;
+    border: 1px solid rgba(225, 29, 72, 0.45);
+    border-radius: 4px;
+    padding: 1px 5px;
+  }
+  .fs-tag-demo {
+    color: #6ee7b7;
+    border-color: rgba(16, 185, 129, 0.45);
+  }
+
+  /* Mobile HTTPS Connect Modal */
+  .connect-hero {
+    display: grid;
+    grid-template-columns: 168px minmax(0, 1fr);
+    gap: 16px;
+    align-items: center;
+    padding: 14px;
+    border-radius: var(--radius-sm);
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    margin-bottom: 14px;
+  }
+  .qr-box {
+    width: 168px;
+    height: 168px;
+    padding: 10px;
+    border-radius: 10px;
+    background: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0 auto;
+    flex-shrink: 0;
+  }
+  .qr-box svg { width: 100%; height: 100%; display: block; }
+  .connect-url-box {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: #7dd3fc;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    word-break: break-all;
+    margin: 8px 0;
+  }
+  .connect-cmd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    margin-top: 6px;
+  }
+  .connect-cmd code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    word-break: break-all;
+    flex: 1;
+    min-width: 0;
+  }
+  .connect-section {
+    border-top: 1px solid var(--border);
+    padding-top: 14px;
+    margin-top: 14px;
+  }
+  .connect-section-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    margin: 0 0 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .status-dot-ok { color: #34d399; font-weight: 600; }
+  .status-dot-warn { color: #fbbf24; font-weight: 600; }
+
+  /* Mobile Fixed Bottom Tab Bar (hidden on desktop) */
+  .mobile-bottom-nav {
+    display: none;
+  }
+  .mobile-only-btn {
+    display: none;
+  }
+
+  @media (max-width: 1024px) {
+    .workspace-grid, .editor-layout { grid-template-columns: 1fr; }
+    .api-pair { grid-template-columns: 1fr; }
+    .param-strip { grid-template-columns: 1fr 1fr; }
+    .topbar { padding: 0 16px; gap: 16px; }
+    .page { padding: 16px 16px 40px; }
+  }
+
+  @media (max-width: 768px) {
+    html, body {
+      overflow-x: clip;
+    }
+    .topbar {
+      height: calc(52px + env(safe-area-inset-top, 0px));
+      padding: env(safe-area-inset-top, 0px) 14px 0;
+      gap: 12px;
+    }
+    .brand { font-size: 17px; }
+    .topnav { display: none; }
+    .page {
+      padding: 12px 12px calc(76px + env(safe-area-inset-bottom, 0px));
+    }
+    .panel {
+      padding: 14px;
+      border-radius: 10px;
+    }
+    .cfg-panel {
+      padding: 14px;
+    }
+    .project-strip { margin-bottom: 12px; }
+    .project-row {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+    .project-row .btn { width: 100%; }
+    .workspace-grid, .editor-layout, .grid2, .grid3, .model-pair, .connect-hero {
+      grid-template-columns: 1fr;
+    }
+    .param-strip {
+      grid-template-columns: 1fr 1fr;
+    }
+    .toggle-grid {
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .toggle-item {
+      min-height: 44px;
+      padding: 8px 10px;
+    }
+    .btn {
+      min-height: 44px;
+      padding: 9px 14px;
+      font-size: 14px;
+    }
+    .btn-sm {
+      min-height: 40px;
+      padding: 7px 12px;
+      font-size: 13px;
+    }
+    .topbar-action .btn-sm {
+      min-height: 36px;
+      padding: 6px 12px;
+      font-size: 13px;
+    }
+    input[type="text"],
+    input[type="password"],
+    input[type="number"],
+    select,
+    textarea {
+      font-size: 16px;
+      min-height: 44px;
+      padding: 10px 12px;
+    }
+    .api-key-input {
+      min-height: 44px;
+      height: 44px;
+      font-size: 14px;
+    }
+    .seg-group {
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+    }
+    .seg-btn {
+      min-height: 40px;
+      padding: 6px 6px;
+      font-size: 12.5px;
+      text-align: center;
+    }
+    .log-console {
+      height: 220px;
+      font-size: 12px;
+    }
+    .table-wrap {
+      max-height: 420px;
+    }
+    #search-q {
+      max-width: none !important;
+      flex: 1;
+    }
+    .mobile-only-btn {
+      display: inline-flex;
+    }
+
+    /* Library Table -> Stacked Mobile Cards (zero horizontal overflow) */
+    #tab-library .table-wrap {
+      max-height: none;
+      border: none;
+      background: transparent;
+      overflow: visible;
+    }
+    #tab-library table,
+    #tab-library tbody,
+    #tab-library tr,
+    #tab-library td {
+      display: block;
+      width: 100%;
+    }
+    #tab-library thead { display: none; }
+    #tab-library tbody {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    #tab-library tbody tr {
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    #tab-library tbody td {
+      border-bottom: none;
+      padding: 4px 0;
+    }
+    #tab-library .lib-td-cover {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 6px;
+    }
+    #tab-library .lib-td-actions .row {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      margin-top: 8px;
+    }
+    #tab-library .lib-td-actions .btn {
+      width: 100%;
+    }
+    #tab-library .panel > .row-between {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 10px;
+    }
+    #tab-library .panel > .row-between > .row {
+      max-width: none !important;
+      justify-content: stretch !important;
+    }
+    #lib-add-dir {
+      flex: 1 1 100% !important;
+      min-width: 0 !important;
+    }
+
+    /* Fixed Bottom Tab Bar (58px + safe-area -> combined sticky height 110px = 13% <= 15%) */
+    .mobile-bottom-nav {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 45;
+      height: calc(58px + env(safe-area-inset-bottom, 0px));
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      background: rgba(11, 13, 18, 0.96);
+      backdrop-filter: blur(12px);
+      border-top: 1px solid var(--border);
+    }
+    .mob-nav-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      min-height: 48px;
+      padding: 4px 2px;
+      cursor: pointer;
+      transition: color 140ms var(--ease);
+    }
+    .mob-nav-btn svg {
+      width: 20px;
+      height: 20px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .mob-nav-btn.active {
+      color: #fb7185;
+      font-weight: 600;
+    }
+
+    /* Toast sits cleanly above mobile bottom bar */
+    #ft-toast {
+      left: 12px;
+      right: 12px;
+      bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+      max-width: none;
+    }
+    /* Modal full-width sheet on mobile */
+    .modal-bg { padding: 10px; align-items: flex-end; }
+    .modal {
+      max-height: 88dvh;
+      padding: 16px;
+      border-radius: 14px;
+    }
+    .qr-box { width: 156px; height: 156px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>RPG Maker MV/MZ 高速翻譯工具 v2.5 · Gemini R18 Web UI</h1>
-  <div class="row" style="gap:8px">
-    <button class="btn btn-ghost" style="padding:5px 10px;font-size:12px" onclick="hideToTray()">🫥 縮小至系統匣 (背景隱藏)</button>
-    <span class="badge" id="hdr-status">就緒 (設定自動儲存)</span>
+
+<header class="topbar">
+  <a href="/" class="brand">FapTool</a>
+  <nav class="topnav" aria-label="主導覽">
+    <button type="button" class="nav-link active" data-tab="main" onclick="switchTab('main', this)" data-tip="掃描遊戲、設定模型參數並執行翻譯與寫回">工作台</button>
+    <button type="button" class="nav-link" data-tab="editor" onclick="switchTab('editor', this); loadEditor();" data-tip="檢視本遊戲所有原文與譯文，快速抓出未譯或被 AI 拒絕的句子">校對編輯</button>
+    <button type="button" class="nav-link" data-tab="prompts" onclick="switchTab('prompts', this)" data-tip="管理目前遊戲的專有名詞術語表與翻譯風格提示詞">術語與風格</button>
+    <button type="button" class="nav-link" data-tab="library" onclick="switchTab('library', this); refreshLibrary(); refreshLanStatus();" data-tip="管理多款遊戲專案與開啟 HTTPS 手機書庫串流">遊戲書庫</button>
+  </nav>
+  <div class="topbar-action">
+    <button type="button" class="btn btn-primary btn-sm" onclick="openMobileConnectModal()" data-tip="開啟手機 HTTPS 連線 QR Code、PIN 安全鎖與存檔同步設定（電腦端絕不彈出遊戲畫面）">手機連線</button>
   </div>
 </header>
 
-<div class="tabs">
-  <button class="tab-btn active" onclick="switchTab('main', this)">1. 主控台 & API 設定</button>
-  <button class="tab-btn" onclick="switchTab('editor', this); loadEditor();">2. 雙欄對照編輯器</button>
-  <button class="tab-btn" onclick="switchTab('prompts', this)">3. 術語表 & R18 Prompt</button>
-  <button class="tab-btn" onclick="switchTab('library', this); refreshLibrary(); refreshLanStatus();">4. 遊戲書庫 & 手機區網/Tailscale遊玩</button>
-</div>
-
-<div class="container">
-  <!-- TAB 1 -->
-  <div id="tab-main" class="tab-panel active">
-    <div class="card">
-      <h2>遊戲目錄與字型設定</h2>
-      <div class="row">
-        <div style="flex:1">
-          <label>RPG Maker MV/MZ 遊戲根目錄 (例如 E:\Fapetool\GAME\RJ01047530\危ぶまれる変化)</label>
-          <input type="text" id="game_dir" placeholder="請貼上遊戲資料夾完整路徑（留空直接按掃描將開啟資料夾瀏覽視窗）" />
+<main class="page">
+  <!-- TAB 1: WORKSPACE -->
+  <section id="tab-main" class="tab-panel active">
+    <div class="panel project-strip">
+      <div class="project-row">
+        <div class="path-input-wrap">
+          <input
+            type="text"
+            id="game_dir"
+            placeholder="輸入 RPG Maker MV/MZ 遊戲路徑，或留空點擊「掃描」開啟搜尋視窗..."
+            data-tip="支援 RPG Maker MZ (data/System.json)、MV (www/data/System.json) 與嵌套解壓目錄；留空直接點擊「掃描」即可彈出目錄搜尋與範例選擇視窗"
+          />
+          <button type="button" class="path-clear-btn" id="btn-clear-dir" aria-label="清除路徑" onclick="clearGameDir()" data-tip="清除目前路徑，接著點擊「掃描」即可彈出目錄搜尋視窗">×</button>
         </div>
-        <button class="btn btn-ghost" style="margin-top:16px" onclick="browseGameDir()">📁 瀏覽</button>
-        <button class="btn" style="margin-top:16px" onclick="scanGame()">1. 掃描文本</button>
-        <button class="btn btn-ghost" style="margin-top:16px" onclick="launchGame()">啟動遊戲測試</button>
+        <button type="button" class="btn" id="btn-scan-game" onclick="scanGame()" data-tip="掃描 RPG Maker MV/MZ 遊戲文本與快取；若路徑空白會自動彈出搜尋視窗（可挑選內建範例或瀏覽本機目錄）">掃描</button>
       </div>
-      <div class="row" style="margin-top:10px">
-        <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);cursor:pointer">
-          <input type="checkbox" id="auto_replace_font" checked />
-          寫回時自動替換為繁體字型（思源黑體 Noto Sans TC，自動備份原字型）
-        </label>
-        <input type="text" id="custom_font_path" placeholder="選填：自訂本機 .ttf/.otf 字型路徑（留空則自動下載思源黑體）" style="flex:1" />
-      </div>
-      <div class="row" style="margin-top:8px">
-        <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);cursor:pointer">
-          <input type="checkbox" id="auto_glossary_on_translate" checked />
-          開始翻譯前若無術語表，自動 AI 提取生成術語表
-        </label>
-      </div>
-      <div class="row" style="margin-top:8px">
-        <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);cursor:pointer">
-          <input type="checkbox" id="install_qol_plugin" checked />
-          寫回時安裝便利外掛（顯示於遊戲標題列，手機版自動顯示觸控選單）：<b>[Ins] 穿牆</b> ｜ <b>[F6] 1x~3x 倍速</b> ｜ <b>[F7] 回想房</b> ｜ <b>[F8] 全開關</b> ｜ <b>[F9] 無敵</b> ｜ <b>[F10] 秒勝</b> ｜ <b>[F11] 加錢滿狀態</b>
-        </label>
-      </div>
-      <div class="row" style="margin-top:6px">
-        <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--muted);cursor:pointer">
-          <input type="checkbox" id="scan_plugins_js" />
-          進階：同時掃描並翻譯 js/plugins/*.js 內的硬編碼日文選單字串
-        </label>
-      </div>
-      <div id="scan-summary" class="hint" style="margin-top:8px"></div>
-      <div id="existing-banner" style="display:none;margin-top:8px;padding:8px 12px;border-radius:6px;background:rgba(16,185,129,0.12);border:1px solid #10b981;color:#a7f3d0;font-size:13px"></div>
+      <div class="meta-line" id="scan-summary" style="margin-top:10px">尚未掃描遊戲目錄（留空點擊「掃描」可搜尋目錄或載入範例）</div>
     </div>
 
-    <div class="card">
-      <h2>Gemini API 與高速多工設定</h2>
-      <div class="grid2">
-        <div>
-          <label>API Base URL</label>
-          <input type="text" id="api_base" />
-        </div>
-        <div>
-          <label>目標語言</label>
-          <input type="text" id="target_lang" />
-        </div>
-      </div>
-      <div style="margin-top:10px">
-        <label>API Key（支援多組 Key 換行或逗號分隔，自動輪詢突破限速）</label>
-        <textarea id="api_keys_raw" rows="2" placeholder="AIzaSy..."></textarea>
-      </div>
-      <div class="grid3" style="margin-top:10px">
-        <div>
-          <label>主力模型 (Pass 1)</label>
-          <select id="model" onchange="onModelChange()"></select>
-          <div id="model-note" class="hint"></div>
-        </div>
-        <div>
-          <label>思考強度 (reasoning_effort)</label>
-          <select id="reasoning_effort">
-            <option value="default">default (模型預設)</option>
-            <option value="none">none (關閉思考 - 最省最快)</option>
-            <option value="low">low (低思考 - 翻譯推薦)</option>
-            <option value="medium">medium (中思考)</option>
-            <option value="high">high (高思考 - 較貴較慢)</option>
-          </select>
-        </div>
-        <div>
-          <label>單行折行字數 (建議 24，0=不折行)</label>
-          <input type="number" id="wrap_width" min="0" max="50" />
-        </div>
-      </div>
-      <div class="grid3" style="margin-top:10px">
-        <div>
-          <label>每批打包句數 (Batch Size)</label>
-          <input type="number" id="batch_size" min="1" max="50" />
-        </div>
-        <div>
-          <label>併發連線數 (Concurrency)</label>
-          <input type="number" id="concurrency" min="1" max="50" />
-        </div>
-        <div>
-          <label style="display:flex;align-items:center;gap:6px;color:var(--text);margin-top:18px;cursor:pointer">
-            <input type="checkbox" id="two_pass" />
-            啟用 Pass 2 R18 色氣潤色
-          </label>
-          <select id="polish_model" style="margin-top:4px"></select>
-        </div>
-      </div>
-      <div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border)">
-        <div class="hint" style="margin-bottom:6px;color:#38bdf8"><b>DeepSeek 免費救援備援設定（選填：當 Gemini 拒答時自動切換救援，並於編輯器標記）</b></div>
-        <div class="grid3">
-          <div>
-            <label>救援 API Base URL (預設 OpenRouter)</label>
-            <input type="text" id="fallback_api_base" />
-          </div>
-          <div>
-            <label>救援 API Key (留空則不啟用)</label>
-            <input type="text" id="fallback_api_key" placeholder="sk-or-v1-... 或 DeepSeek Key" />
-          </div>
-          <div>
-            <label>救援模型 (建議 :free 免費版)</label>
-            <input type="text" id="fallback_model" list="ds-models" />
-            <datalist id="ds-models">
-              <option value="deepseek/deepseek-chat-v3-0324:free"></option>
-              <option value="deepseek/deepseek-r1:free"></option>
-              <option value="deepseek-chat"></option>
-            </datalist>
+    <div class="workspace-grid">
+      <!-- Left: Execution & Logs -->
+      <div class="panel stack">
+        <div class="section-head" style="margin-bottom:0">
+          <h2 class="section-title">翻譯流程</h2>
+          <div class="meta-line">
+            <span id="run-state">待命</span>
+            <span class="meta-sep">·</span>
+            <span id="prog-text">0 / 0 (0%)</span>
           </div>
         </div>
-      </div>
-    </div>
 
-    <div class="card">
-      <h2>執行控制</h2>
-      <div class="row">
-        <button class="btn btn-ghost" onclick="estimateCost()">預估成本與時間</button>
-        <button class="btn btn-ghost" onclick="previewR18()">試譯 3 句 R18 預覽</button>
-        <button class="btn btn-pink" id="btn-start" onclick="startTranslate()">2. 開始 / 繼續翻譯</button>
-        <button class="btn" id="btn-polish-all" onclick="polishExisting()">批量潤色已翻譯文本</button>
-        <button class="btn btn-warn" id="btn-retranslate" onclick="retranslateAll()">全部重新翻譯</button>
-        <button class="btn btn-warn" id="btn-stop" onclick="stopTranslate()" disabled>暫停</button>
-        <button class="btn btn-err" id="btn-retry" onclick="retryFailed()" style="display:none">重試失敗句 (<span id="fail-cnt">0</span>)</button>
-        <button class="btn btn-ok" onclick="patchGame()">3. 寫回遊戲 (含折行+字型+備份)</button>
-        <button class="btn btn-ghost" onclick="restoreGame()">還原備份</button>
-        <a class="btn btn-ghost" href="/api/export_patch_zip" style="text-decoration:none">匯出補丁包 (patch.zip)</a>
-        <a class="btn btn-ghost" href="/api/export_json" style="text-decoration:none">匯出 JSON</a>
-      </div>
-      <div class="progress-wrap" style="margin-top:12px"><div class="progress-bar" id="prog-bar"></div></div>
-      <div class="row" style="justify-content:space-between;font-size:12px;color:var(--muted)">
-        <span id="prog-text">進度：0 / 0</span>
-        <span id="run-state">待命</span>
-      </div>
-      <div class="log-box" id="log-box" style="margin-top:8px"></div>
-    </div>
-  </div>
+        <div class="row">
+          <button type="button" class="btn btn-primary" id="btn-start" onclick="startTranslate()" data-tip="開始或繼續翻譯尚未完成的句子（自動跳過已驗證快取，並攔截 AI 拒答或殘留日文）">開始翻譯</button>
+          <button type="button" class="btn btn-warn" id="btn-stop" onclick="stopTranslate()" disabled data-tip="安全暫停翻譯，已完成批次會立即保留於本遊戲快取">暫停</button>
+          <button type="button" class="btn btn-ok" onclick="patchGame()" data-tip="將已驗證的譯文寫回遊戲檔案（自動建立 data_backup 備份，絕不寫入失敗或汙染句）">寫回遊戲</button>
+          <button type="button" class="btn btn-danger" id="btn-retry" onclick="retryFailed()" style="display:none" data-tip="針對本遊戲所有未翻譯與被拒答的句子重新翻譯">補譯缺漏 (<span id="fail-cnt">0</span>)</button>
+        </div>
 
-  <!-- TAB 2 -->
-  <div id="tab-editor" class="tab-panel">
-    <div class="card">
-      <h2>雙欄對照編輯器</h2>
-      <div class="row" style="margin-bottom:10px">
-        <input type="text" id="search-q" placeholder="搜尋原文或譯文關鍵字..." style="flex:1" onkeydown="if(event.key==='Enter') loadEditor()" />
-        <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);cursor:pointer">
-          <input type="checkbox" id="only-failed" onchange="loadEditor()" />
-          只顯示翻譯失敗句 (<span id="editor-fail-cnt" style="color:#f87171;font-weight:bold">0</span>)
-        </label>
-        <button class="btn" onclick="loadEditor()">搜尋 / 重新載入</button>
+        <div class="row">
+          <button type="button" class="btn btn-sm" onclick="estimateCost()" data-tip="依目前模型與待譯字數估算 Token 數、API 費用與耗時">成本預估</button>
+          <button type="button" class="btn btn-sm" onclick="previewR18()" data-tip="自動挑選本遊戲最長的 3 句 R18 / 劇情台詞即時試譯預覽（不會寫入快取）">R18 試譯</button>
+          <button type="button" class="btn btn-sm" id="btn-polish-all" onclick="polishExisting()" data-tip="使用潤色模型對本遊戲已翻譯的劇情對話進行二次潤色">批量潤色</button>
+          <button type="button" class="btn btn-sm" id="btn-retranslate" onclick="retranslateAll()" data-tip="清空目前遊戲的翻譯快取，從原始日文全部重新翻譯">重新翻譯</button>
+          <button type="button" class="btn btn-sm" onclick="restoreGame()" data-tip="從 data_backup 還原原始日文遊戲檔、字型與 plugins.js">還原備份</button>
+          <a class="btn btn-sm" id="link-export-zip" href="/api/export_patch_zip" data-tip="將已寫回的翻譯檔案、字型與外掛打包下載為補丁壓縮檔">匯出補丁</a>
+          <a class="btn btn-sm" id="link-export-json" href="/api/export_json" data-tip="將本遊戲所有已驗證的翻譯對照表匯出為 JSON 檔">匯出 JSON</a>
+        </div>
+
+        <div class="progress-track">
+          <div class="progress-fill" id="prog-bar"></div>
+        </div>
+
+        <div class="log-console" id="log-box" aria-live="polite"></div>
       </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th style="width:48%">原文 (Source)</th><th>譯文 (Translated)</th></tr></thead>
-          <tbody id="editor-tbody"></tbody>
-        </table>
-      </div>
-      <div style="margin-top:12px">
-        <label>選取原文</label>
-        <textarea id="edit-src" rows="2" readonly></textarea>
-        <label style="margin-top:8px">譯文修改</label>
-        <textarea id="edit-dst" rows="3"></textarea>
-        <div class="row" style="justify-content:flex-end;margin-top:8px">
-          <button class="btn btn-pink" id="btn-ai-polish" onclick="aiPolishRow()">AI 一鍵色氣潤色</button>
-          <button class="btn btn-ok" onclick="saveEditorRow()">儲存修改至快取</button>
+
+      <!-- Right: Redesigned Structured Model & Options Panel -->
+      <div class="panel cfg-panel">
+        <div class="cfg-head">
+          <div>
+            <h2 class="section-title">模型與選項</h2>
+            <div id="model-discover-status" class="meta-line" style="margin-top:2px">顯示內建推薦與成本；填入 API 位址與金鑰後自動偵測模型</div>
+          </div>
+          <button type="button" class="btn btn-sm" id="btn-discover-models" onclick="discoverModels(false)" data-tip="依據下方 Gemini API 位址與金鑰即時取得所有可用模型清單，並同步更新主力與潤色下拉選單">偵測模型</button>
+        </div>
+
+        <!-- Zone 1: API Connection -->
+        <div class="cfg-section">
+          <div class="cfg-kicker">API 連線</div>
+          <div class="api-pair">
+            <div class="field">
+              <label class="field-label" for="api_base" data-tip="Gemini OpenAI 相容端點或自訂代理位址；主力與潤色模型共用此 API 位址與金鑰">Gemini API 位址</label>
+              <input type="text" id="api_base" placeholder="https://generativelanguage.googleapis.com/v1beta/openai/" />
+            </div>
+            <div class="field">
+              <label class="field-label" for="api_keys_raw" data-tip="填入 Gemini API Key，可換行或逗號輸入多組金鑰自動輪詢加速；填入後將自動列出該金鑰所有可用 Gemini 模型">API 金鑰</label>
+              <textarea id="api_keys_raw" class="api-key-input" rows="1" placeholder="AIzaSy...（支援多組換行）"></textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- Zone 2: Model Pipeline (Pass 1 + Pass 2 Paired with Reasoning) -->
+        <div class="cfg-section">
+          <div class="cfg-section-head">
+            <span class="cfg-kicker">模型配置</span>
+            <label class="switch-inline" data-tip="翻譯完劇情與 R18 長句後，自動交給潤色模型進行二次文筆精修（極短感嘆詞會自動略過以加速，預設開啟）">
+              <span>二次潤色</span>
+              <span class="switch-control">
+                <input type="checkbox" id="two_pass" checked onchange="togglePolishRow()" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+          </div>
+
+          <div class="model-pair">
+            <div class="field">
+              <label class="field-label" for="model" data-tip="Pass 1 主力翻譯模型（預設 gemini-3.8-flash），上方為推薦與每百萬 Token 成本，下方為 API 即時偵測清單">主力模型</label>
+              <select id="model" onchange="onModelChange()"></select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="reasoning_effort" data-tip="控制主力模型推理深度。UI 批次會自動使用關閉以加速；劇情翻譯建議 low">主力思考</label>
+              <select id="reasoning_effort">
+                <option value="default">預設</option>
+                <option value="none">關閉</option>
+                <option value="low">低 (推薦)</option>
+                <option value="medium">中</option>
+                <option value="high">高</option>
+              </select>
+            </div>
+          </div>
+          <div id="model-note" class="meta-line" style="margin-top:-4px"></div>
+
+          <div class="model-pair" id="polish-model-wrap">
+            <div class="field">
+              <label class="field-label" for="polish_model" data-tip="二次潤色與單句 AI 潤色使用的模型（共用上方 Gemini API，預設 gemini-4-hydrogen）">潤色模型</label>
+              <select id="polish_model"></select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="polish_reasoning_effort" data-tip="二次潤色模型的思考強度，建議使用 low 以兼顧速度與文筆">潤色思考</label>
+              <select id="polish_reasoning_effort">
+                <option value="default">預設</option>
+                <option value="none">關閉</option>
+                <option value="low">低 (推薦)</option>
+                <option value="medium">中</option>
+                <option value="high">高</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Zone 3: Execution Parameters (4-Column Tabular Strip) -->
+        <div class="cfg-section">
+          <div class="cfg-kicker">執行參數</div>
+          <div class="param-strip">
+            <div class="field">
+              <label class="field-label" for="target_lang" data-tip="目標翻譯語言，例如 繁體中文、簡體中文、English">目標語言</label>
+              <input type="text" id="target_lang" />
+            </div>
+            <div class="field">
+              <label class="field-label" for="batch_size" data-tip="劇情單次請求打包句數（UI 短字會自動 2 倍打包加速，建議 15~30）">每批句數</label>
+              <input type="number" id="batch_size" min="1" max="50" />
+            </div>
+            <div class="field">
+              <label class="field-label" for="concurrency" data-tip="同時送出的並行請求數；搭配多組 API Key 可大幅縮短總耗時">併發數</label>
+              <input type="number" id="concurrency" min="1" max="50" />
+            </div>
+            <div class="field">
+              <label class="field-label" for="wrap_width" data-tip="寫回對話框時的單行自動折行字數，設為 0 表示不自動折行">單行字數</label>
+              <input type="number" id="wrap_width" min="0" max="50" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Zone 4: Symmetrical 2x2 Feature Switches + Advanced Font -->
+        <div class="cfg-section">
+          <div class="cfg-kicker">寫回與外掛選項</div>
+          <div class="toggle-grid">
+            <label class="toggle-item" data-tip="寫回時自動替換繁體中文字型（思源黑體），並備份原字型防止缺字口口">
+              <span>自動字型</span>
+              <span class="switch-control">
+                <input type="checkbox" id="auto_replace_font" checked />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+            <label class="toggle-item" data-tip="寫回時加入安全版外掛（共 7 項熱鍵）：Ins 穿牆、F6 倍速與對話瞬顯、F7 智慧回想房傳送（自動落點室內防卡牆，再按可切換或返回）、F8 安全解鎖回想與CG（排除自動/並列事件防無限動畫，再按可還原）、F9 無敵、F10 戰鬥秒勝、F11 滿血加錢">
+              <span>加入外掛</span>
+              <span class="switch-control">
+                <input type="checkbox" id="install_qol_plugin" checked />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+            <label class="toggle-item" data-tip="翻譯前若本遊戲尚未建立術語表，自動呼叫 AI 提取角色與道具名稱">
+              <span>自動術語</span>
+              <span class="switch-control">
+                <input type="checkbox" id="auto_glossary_on_translate" checked />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+            <label class="toggle-item" data-tip="預設關閉。開啟後會唯讀提取插件與 plugins.js 中的硬編碼日文選單文字進行翻譯，寫回時改以外掛於執行期攔截畫面顯示譯文（完全不改寫原插件 .js 程式碼與 symbol，避免崩潰）">
+              <span>選單插件</span>
+              <span class="switch-control">
+                <input type="checkbox" id="scan_plugins_js" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+          </div>
+
+          <details class="adv-group" style="margin-top:4px">
+            <summary data-tip="選填本機 .ttf / .otf 字型檔路徑，留空則自動下載思源黑體">自訂字型路徑</summary>
+            <div class="adv-body">
+              <div class="field">
+                <input type="text" id="custom_font_path" aria-label="自訂字型路徑" placeholder="選填：本機 .ttf / .otf 路徑（留空自動使用思源黑體）" />
+              </div>
+            </div>
+          </details>
         </div>
       </div>
     </div>
-  </div>
+  </section>
 
-  <!-- TAB 3 -->
-  <div id="tab-prompts" class="tab-panel">
-    <div class="card">
-      <h2>專有名詞術語表 (原文=譯文)</h2>
-      <textarea id="glossary_raw" rows="7"></textarea>
-      <div class="row" style="justify-content:flex-end;margin-top:8px">
-        <button class="btn btn-pink" id="btn-auto-gloss" onclick="autoGlossary()">AI 自動提取並生成術語表 (免手動)</button>
-      </div>
-    </div>
-    <div class="card">
-      <h2>R18 / 劇情高色度 Prompt (已針對 Gemini 強化呻吟與狀聲詞)</h2>
-      <textarea id="r18_prompt" rows="16"></textarea>
-      <div class="row" style="justify-content:flex-end;margin-top:8px">
-        <button class="btn btn-ghost" onclick="saveConfig()">儲存設定</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- TAB 4 -->
-  <div id="tab-library" class="tab-panel">
-    <div class="card">
-      <h2>📱 一鍵手機區網遊玩伺服器 (HTML5 免安裝 App)</h2>
-      <p class="hint" style="margin-bottom:10px">
-        啟動後，手機瀏覽器打開下方網址即可選遊戲遊玩，並支援<b>自動讀取與同步本機電腦存檔</b>！<br>
-        手機畫面左上角會出現大圓形 <b>「Q」</b> 按鈕（雙欄選單：穿牆、倍速、回想房、全CG、無敵、秒勝、加錢滿血、同步存檔、選單/返回）。
-      </p>
-      <div class="row" style="align-items:flex-end">
-        <div style="width:130px">
-          <label>區網連接埠 (Port)</label>
-          <input type="number" id="lan-port" value="8888" min="1024" max="65535" />
+  <!-- TAB 2: EDITOR -->
+  <section id="tab-editor" class="tab-panel">
+    <div class="editor-layout">
+      <div class="panel stack">
+        <div class="row-between">
+          <div class="seg-group" role="tablist" aria-label="篩選狀態">
+            <button type="button" class="seg-btn active" data-filter="all" onclick="setEditorFilter('all', this)" data-tip="顯示本遊戲所有掃描到的句子">全部 <span id="cnt-all">0</span></button>
+            <button type="button" class="seg-btn" data-filter="untranslated" onclick="setEditorFilter('untranslated', this)" data-tip="列出所有尚未翻譯、翻譯失敗或遭防汙染攔截的句子">未譯與失敗 <span id="cnt-missing">0</span></button>
+            <button type="button" class="seg-btn" data-filter="translated" onclick="setEditorFilter('translated', this)" data-tip="只顯示已通過驗證的譯文">已翻譯 <span id="cnt-done">0</span></button>
+          </div>
+          <div class="row" style="flex:1;justify-content:flex-end;min-width:240px">
+            <input type="text" id="search-q" placeholder="搜尋原文或譯文（支援即時篩選）..." style="max-width:260px" oninput="debouncedLoadEditor()" onkeydown="if(event.key==='Enter') loadEditor()" data-tip="同時比對日文原文與中文譯文（自動忽略控制碼與全半形差異）" />
+            <button type="button" class="btn btn-sm" onclick="loadEditor()" data-tip="依目前關鍵字與狀態篩選原文與譯文">搜尋</button>
+          </div>
         </div>
-        <button class="btn btn-ok" id="btn-lan-start" onclick="startLanServer()">▶ 一鍵啟動手機區網遊玩</button>
-        <button class="btn btn-warn" id="btn-lan-stop" onclick="stopLanServer()" disabled>停止伺服器</button>
-        <button class="btn btn-ghost" onclick="refreshLanStatus()">重新整理狀態</button>
-        <button class="btn btn-ghost" onclick="allowFirewall()">🔓 放行 Windows 防火牆</button>
-        <button class="btn btn-pink" onclick="enableTailscaleServe()">🌐 啟用 Tailscale Serve (HTTPS外網)</button>
-      </div>
-      <div id="lan-status-box" style="margin-top:12px;padding:10px 12px;border-radius:8px;background:#0f172a;border:1px solid var(--border);font-size:13px">
-        狀態：未啟動
-      </div>
-    </div>
+        <div class="meta-line" id="editor-match-info" style="margin-top:-6px">顯示 0 筆</div>
 
-    <div class="card">
-      <h2>📚 多遊戲管理書庫 (電腦 / 手機共用)</h2>
-      <div class="row" style="margin-bottom:10px">
-        <input type="text" id="lib-add-dir" placeholder="貼上其他已翻譯的 RPG Maker 遊戲資料夾路徑，手動加入書庫..." style="flex:1" />
-        <button class="btn" onclick="addLibraryGame()">加入書庫</button>
-        <button class="btn btn-ghost" onclick="refreshLibrary()">重新整理</button>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:46%">原文</th>
+                <th>譯文與狀態</th>
+              </tr>
+            </thead>
+            <tbody id="editor-tbody"></tbody>
+          </table>
+        </div>
       </div>
-      <input type="file" id="lib-cover-file" accept="image/*" style="display:none" />
-      <div class="table-wrap" style="max-height:460px">
-        <table>
-          <thead>
-            <tr>
-              <th style="width:96px">封面</th>
-              <th>遊戲名稱</th>
-              <th style="width:70px">引擎</th>
-              <th style="width:90px">已翻譯</th>
-              <th>目錄路徑</th>
-              <th style="width:310px">操作</th>
-            </tr>
-          </thead>
-          <tbody id="library-tbody"></tbody>
-        </table>
+
+      <div class="panel stack" id="editor-detail-card">
+        <div class="section-head" style="margin-bottom:0">
+          <h2 class="section-title">單句編輯</h2>
+          <div class="row" style="gap:8px">
+            <span class="meta-line" id="edit-meta">點擊任一列開始編輯</span>
+            <button type="button" class="btn btn-sm mobile-only-btn" onclick="scrollToEditorList()">返回清單</button>
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="edit-src">原文</label>
+          <textarea id="edit-src" rows="3" readonly placeholder="請由清單選取句子"></textarea>
+        </div>
+        <div class="field">
+          <label class="field-label" for="edit-dst">譯文</label>
+          <textarea id="edit-dst" rows="5" placeholder="輸入或修改譯文..."></textarea>
+        </div>
+        <div class="reason-note" id="edit-reason"></div>
+        <div class="row" style="justify-content:flex-end">
+          <button type="button" class="btn" id="btn-ai-polish" onclick="aiPolishRow()" data-tip="呼叫潤色模型改寫目前選取句子的譯文（結果會經過防汙染驗證）">AI 潤色</button>
+          <button type="button" class="btn btn-primary" onclick="saveEditorRow()" data-tip="將修改後的譯文存入本遊戲專屬快取">儲存譯文</button>
+        </div>
       </div>
     </div>
-  </div>
-</div>
+  </section>
+
+  <!-- TAB 3: GLOSSARY & PROMPT -->
+  <section id="tab-prompts" class="tab-panel">
+    <div class="grid2" style="gap:20px;align-items:start">
+      <div class="panel stack">
+        <div class="section-head" style="margin-bottom:0">
+          <h2 class="section-title">專有名詞術語表</h2>
+          <button type="button" class="btn btn-sm" id="btn-auto-gloss" onclick="autoGlossary()" data-tip="自動讀取目前遊戲的角色、技能與道具名稱，由 AI 生成對應術語表（每款遊戲獨立儲存）">AI 生成術語</button>
+        </div>
+        <div class="field">
+          <label class="field-label" for="glossary_raw" data-tip="每行一筆「原文=譯文」，以 # 開頭為註解。切換遊戲時會自動載入該遊戲專屬術語表">格式：原文=譯文（按遊戲獨立保存）</label>
+          <textarea id="glossary_raw" rows="16" placeholder="# 範例&#10;ハルカ=遙"></textarea>
+        </div>
+      </div>
+
+      <div class="panel stack">
+        <div class="section-head" style="margin-bottom:0">
+          <h2 class="section-title">翻譯風格提示詞</h2>
+          <div class="row">
+            <button type="button" class="btn btn-sm" onclick="resetDefaultPrompt()" data-tip="將翻譯風格提示詞還原為系統內建預設版本">重設預設</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="saveConfigWithToast()" data-tip="立即儲存術語表與提示詞設定">儲存設定</button>
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="r18_prompt" data-tip="控制劇情與 R18 場景的在地化口吻，支援 {target_lang} 與 {glossary_block} 變數">系統提示詞 (R18 / 劇情)</label>
+          <textarea id="r18_prompt" rows="16"></textarea>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: LIBRARY -->
+  <section id="tab-library" class="tab-panel">
+    <div class="stack">
+      <div class="panel">
+        <div class="row-between">
+          <div>
+            <h2 class="section-title">手機連線與背景無畫面伺服</h2>
+            <div class="meta-line" id="lan-status-box" style="margin-top:6px">背景伺服就緒 · 電腦端不顯示遊戲畫面 · 存檔雙向自動同步</div>
+          </div>
+          <div class="row">
+            <button type="button" class="btn btn-primary btn-sm" onclick="openMobileConnectModal()" data-tip="顯示方案 A (區網 HTTPS) 與方案 B (遠端 HTTPS 通道) QR Code、PIN 安全鎖與加入主畫面指引">QR 與 HTTPS 設定</button>
+            <button type="button" class="btn btn-sm" id="btn-lan-start" onclick="startLanServer()" data-tip="開啟背景書庫串流服務">開啟伺服</button>
+            <button type="button" class="btn btn-sm" id="btn-lan-stop" onclick="stopLanServer()" disabled data-tip="暫停背景書庫串流服務">停止</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel stack">
+        <div class="row-between">
+          <h2 class="section-title">遊戲書庫</h2>
+          <div class="row" style="flex:1;justify-content:flex-end;max-width:560px">
+            <input type="text" id="lib-add-dir" placeholder="貼上其他 RPG Maker 遊戲資料夾路徑..." style="flex:1;min-width:180px" />
+            <button type="button" class="btn btn-sm" onclick="addLibraryGame()" data-tip="將指定路徑的 RPG Maker 遊戲登錄至書庫清單">加入書庫</button>
+            <button type="button" class="btn btn-sm" onclick="refreshLibrary()" data-tip="重新讀取書庫清單、翻譯進度與電腦端存檔數量">重新整理</button>
+          </div>
+        </div>
+
+        <input type="file" id="lib-cover-file" accept="image/*" style="display:none" />
+        <div class="table-wrap" style="max-height:480px">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:92px">封面</th>
+                <th>遊戲名稱</th>
+                <th style="width:140px">進度 / 存檔</th>
+                <th>目錄路徑</th>
+                <th style="width:260px">操作</th>
+              </tr>
+            </thead>
+            <tbody id="library-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- Mobile Bottom Navigation Bar (<= 768px) -->
+<nav class="mobile-bottom-nav" aria-label="行動版主導覽">
+  <button type="button" class="mob-nav-btn active" data-tab="main" onclick="switchTab('main')">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h10"/><circle cx="18" cy="19" r="2"/></svg>
+    <span>工作台</span>
+  </button>
+  <button type="button" class="mob-nav-btn" data-tab="editor" onclick="switchTab('editor'); loadEditor();">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+    <span>校對編輯</span>
+  </button>
+  <button type="button" class="mob-nav-btn" data-tab="prompts" onclick="switchTab('prompts')">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+    <span>術語風格</span>
+  </button>
+  <button type="button" class="mob-nav-btn" data-tab="library" onclick="switchTab('library'); refreshLibrary(); refreshLanStatus();">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+    <span>遊戲書庫</span>
+  </button>
+</nav>
+
+<!-- Floating Tooltip & Toast -->
+<div id="ft-tooltip" role="tooltip" aria-hidden="true"></div>
+<div id="ft-toast" role="status" aria-live="polite"></div>
 
 <!-- Modal -->
 <div class="modal-bg" id="modal-bg" onclick="if(event.target===this) closeModal()">
-  <div class="modal">
-    <h2 id="modal-title" style="margin-top:0"></h2>
-    <div id="modal-body" style="line-height:1.6"></div>
-    <div class="row" style="justify-content:flex-end;margin-top:16px">
-      <button class="btn" onclick="closeModal()">關閉</button>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <h2 id="modal-title"></h2>
+    <div id="modal-body" class="modal-body"></div>
+    <div class="modal-actions" id="modal-actions">
+      <button type="button" class="btn" onclick="closeModal()">關閉</button>
     </div>
   </div>
 </div>
 
 <script>
-let MODELS = [];
+let MODEL_CATALOGS = null;
+let EDITOR_FILTER = "all";
+let SELECTED_SRC = "";
+let LAST_SCAN_MISSING = 0;
+let FS_CURRENT_DIR = "";
+let _editorSearchTimer = null;
+let _discoverTimer = null;
+
 const FIELDS = [
   "game_dir","api_base","api_keys_raw","model","reasoning_effort","target_lang",
-  "batch_size","concurrency","wrap_width","two_pass","polish_model",
-  "fallback_api_base","fallback_api_key","fallback_model",
+  "batch_size","concurrency","wrap_width","two_pass","polish_model","polish_reasoning_effort",
   "auto_replace_font","custom_font_path","install_qol_plugin","scan_plugins_js","auto_glossary_on_translate",
   "glossary_raw","r18_prompt"
 ];
+
+/* ---- Hover & Focus Floating Tooltip System ---- */
+const tooltipEl = document.getElementById("ft-tooltip");
+let activeTipTarget = null;
+
+function positionTooltip(target) {
+  const text = target.getAttribute("data-tip");
+  if (!text) return;
+  tooltipEl.textContent = text;
+  tooltipEl.classList.add("visible");
+  tooltipEl.setAttribute("aria-hidden", "false");
+
+  const rect = target.getBoundingClientRect();
+  const tt = tooltipEl.getBoundingClientRect();
+  const pad = 10;
+
+  let left = rect.left + (rect.width - tt.width) / 2;
+  left = Math.max(pad, Math.min(window.innerWidth - tt.width - pad, left));
+
+  let top = rect.top - tt.height - 8;
+  if (top < pad) {
+    top = rect.bottom + 8;
+  }
+  tooltipEl.style.left = Math.round(left) + "px";
+  tooltipEl.style.top = Math.round(top) + "px";
+}
+
+function hideTooltip() {
+  activeTipTarget = null;
+  tooltipEl.classList.remove("visible");
+  tooltipEl.setAttribute("aria-hidden", "true");
+}
+
+document.addEventListener("pointerover", (e) => {
+  const target = e.target && e.target.closest ? e.target.closest("[data-tip]") : null;
+  if (target && target !== activeTipTarget) {
+    activeTipTarget = target;
+    positionTooltip(target);
+  }
+});
+document.addEventListener("pointerout", (e) => {
+  if (!activeTipTarget) return;
+  const related = e.relatedTarget;
+  if (!related || !activeTipTarget.contains(related)) {
+    hideTooltip();
+  }
+});
+document.addEventListener("focusin", (e) => {
+  const target = e.target && e.target.closest ? e.target.closest("[data-tip]") : null;
+  if (target) {
+    activeTipTarget = target;
+    positionTooltip(target);
+  }
+});
+document.addEventListener("focusout", hideTooltip);
+window.addEventListener("scroll", hideTooltip, true);
+
+/* ---- Non-blocking Toast ---- */
+let toastTimer = null;
+function showToast(msg, type = "info") {
+  const el = document.getElementById("ft-toast");
+  el.textContent = msg;
+  el.className = "visible" + (type === "err" ? " toast-err" : type === "ok" ? " toast-ok" : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.classList.remove("visible"); }, 2600);
+}
+
+/* ---- Helpers ---- */
+function escapeHtml(s) {
+  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+
+function getCurrentGameDir() {
+  return document.getElementById("game_dir").value.trim();
+}
+
+function updateExportLinks() {
+  const gd = encodeURIComponent(getCurrentGameDir());
+  const q = gd ? `?game_dir=${gd}` : "";
+  document.getElementById("link-export-zip").href = `/api/export_patch_zip${q}`;
+  document.getElementById("link-export-json").href = `/api/export_json${q}`;
+}
 
 function collectConfig() {
   const obj = {};
@@ -371,6 +1612,108 @@ function collectConfig() {
   return obj;
 }
 
+function updateClearDirBtn() {
+  const btn = document.getElementById("btn-clear-dir");
+  if (!btn) return;
+  btn.classList.toggle("visible", Boolean(getCurrentGameDir()));
+}
+
+function clearGameDir() {
+  document.getElementById("game_dir").value = "";
+  updateClearDirBtn();
+  updateExportLinks();
+  resetEditorSelection();
+  document.getElementById("scan-summary").textContent = "路徑已清除，點擊「掃描」可彈出目錄搜尋視窗";
+  saveConfig().catch(() => {});
+}
+
+function populateRoleSelect(selectId, roleCatalog, preferredVal) {
+  const sel = document.getElementById(selectId);
+  if (!sel || !roleCatalog) return;
+  const keepVal = preferredVal !== undefined ? preferredVal : sel.value;
+  sel.innerHTML = "";
+
+  const recGroup = document.createElement("optgroup");
+  recGroup.label = "推薦模型（含 1M Token 成本）";
+  for (const m of roleCatalog.recommended || []) {
+    const opt = document.createElement("option");
+    opt.value = m.model_id;
+    opt.textContent = m.label;
+    recGroup.appendChild(opt);
+  }
+  sel.appendChild(recGroup);
+
+  const avail = roleCatalog.available || [];
+  if (avail.length > 0) {
+    const avGroup = document.createElement("optgroup");
+    avGroup.label = `API 可用模型（共 ${avail.length} 個）`;
+    for (const m of avail) {
+      const opt = document.createElement("option");
+      opt.value = m.model_id;
+      opt.textContent = m.label;
+      avGroup.appendChild(opt);
+    }
+    sel.appendChild(avGroup);
+  }
+
+  const targetVal = (keepVal && String(keepVal).trim()) || roleCatalog.default_model;
+  const hasOption = Array.from(sel.options).some(o => o.value === targetVal);
+  if (targetVal && !hasOption) {
+    const customOpt = document.createElement("option");
+    customOpt.value = targetVal;
+    customOpt.textContent = `${targetVal}（目前設定）`;
+    sel.appendChild(customOpt);
+  }
+  if (targetVal) sel.value = targetVal;
+}
+
+function renderAllModelSelects(catalogs, cfgOverride) {
+  MODEL_CATALOGS = catalogs;
+  populateRoleSelect("model", catalogs.main, cfgOverride?.model);
+  populateRoleSelect("polish_model", catalogs.polish, cfgOverride?.polish_model);
+  onModelChange();
+}
+
+async function discoverModels(silent = false) {
+  const btn = document.getElementById("btn-discover-models");
+  const statusEl = document.getElementById("model-discover-status");
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = "正在從 Gemini API 取得可用模型清單...";
+  try {
+    const res = await api("/api/models/discover", "POST", {
+      api_base: document.getElementById("api_base").value.trim(),
+      api_keys_raw: document.getElementById("api_keys_raw").value,
+    });
+    renderAllModelSelects(res);
+    if (res.discovered_count > 0) {
+      if (statusEl) statusEl.textContent = `已偵測 ${res.discovered_count} 個 Gemini 可用模型（含推薦清單與 1M 成本）`;
+      if (!silent) showToast(`已載入 ${res.discovered_count} 個可用 Gemini 模型`, "ok");
+    } else if (res.warning) {
+      if (statusEl) statusEl.textContent = `${res.warning}（目前顯示內建推薦清單）`;
+      if (!silent) showToast(res.warning, "err");
+    } else {
+      if (statusEl) statusEl.textContent = "已載入推薦模型清單（填入有效 API 金鑰後可偵測完整清單）";
+    }
+  } catch (e) {
+    if (statusEl) statusEl.textContent = `模型偵測失敗：${e.message}`;
+    if (!silent) showNotice(e.message, "模型偵測失敗");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function scheduleModelDiscover() {
+  clearTimeout(_discoverTimer);
+  const keyVal = document.getElementById("api_keys_raw").value.trim();
+  const baseVal = document.getElementById("api_base").value.trim();
+  _discoverTimer = setTimeout(() => {
+    saveConfig().catch(() => {});
+    if (keyVal && baseVal) {
+      discoverModels(true).catch(() => {});
+    }
+  }, 500);
+}
+
 function applyConfig(cfg) {
   for (const id of FIELDS) {
     const el = document.getElementById(id);
@@ -378,11 +1721,25 @@ function applyConfig(cfg) {
     if (el.type === "checkbox") el.checked = Boolean(cfg[id]);
     else el.value = cfg[id];
   }
+  if (MODEL_CATALOGS) {
+    renderAllModelSelects(MODEL_CATALOGS, cfg);
+  }
   onModelChange();
+  togglePolishRow();
+  updateExportLinks();
+  updateClearDirBtn();
 }
 
-async function api(url, method="GET", body=null) {
-  const opts = { method, headers: {} };
+function togglePolishRow() {
+  const wrap = document.getElementById("polish-model-wrap");
+  const enabled = document.getElementById("two_pass").checked;
+  if (wrap) {
+    wrap.classList.toggle("model-field-dim", !enabled);
+  }
+}
+
+async function api(url, method = "GET", body = null) {
+  const opts = { method, headers: { "X-Requested-With": "FapTool" } };
   if (body !== null) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
@@ -394,199 +1751,643 @@ async function api(url, method="GET", body=null) {
 }
 
 async function saveConfig() {
+  updateExportLinks();
+  updateClearDirBtn();
   await api("/api/config", "POST", collectConfig());
 }
 
+async function saveConfigWithToast() {
+  try {
+    await saveConfig();
+    showToast("設定已儲存", "ok");
+  } catch (e) {
+    showNotice(e.message, "儲存失敗");
+  }
+}
+
 function onModelChange() {
-  const m = MODELS.find(x => x.model_id === document.getElementById("model").value);
+  const val = document.getElementById("model").value;
+  const allMain = MODEL_CATALOGS ? [...(MODEL_CATALOGS.main.recommended || []), ...(MODEL_CATALOGS.main.available || [])] : [];
+  const m = allMain.find(x => x.model_id === val);
   const note = document.getElementById("model-note");
-  if (m) note.textContent = `推薦思考強度：${m.recommended_reasoning} ｜ ${m.note}`;
+  if (m) note.textContent = `建議思考：${m.recommended_reasoning} · ${m.note}`;
   else note.textContent = "";
 }
 
 function switchTab(name, btn) {
+  hideTooltip();
   document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
-  document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-  document.getElementById("tab-" + name).classList.add("active");
-  btn.classList.add("active");
-}
-
-function showModal(title, html) {
-  document.getElementById("modal-title").textContent = title;
-  document.getElementById("modal-body").innerHTML = html;
-  document.getElementById("modal-bg").classList.add("open");
-}
-function closeModal() { document.getElementById("modal-bg").classList.remove("open"); }
-
-async function browseGameDir() {
-  try {
-    const res = await api("/api/browse_dir", "POST", {});
-    if (res.path) {
-      document.getElementById("game_dir").value = res.path;
-      await saveConfig();
-      return res.path;
-    }
-    return "";
-  } catch (e) {
-    alert(e.message);
-    return "";
+  document.querySelectorAll(".nav-link").forEach(b => b.classList.toggle("active", b.getAttribute("data-tab") === name));
+  document.querySelectorAll(".mob-nav-btn").forEach(b => b.classList.toggle("active", b.getAttribute("data-tab") === name));
+  const panel = document.getElementById("tab-" + name);
+  if (panel) panel.classList.add("active");
+  if (btn && btn.classList) btn.classList.add("active");
+  if (window.innerWidth <= 768) {
+    window.scrollTo({ top: 0, behavior: "instant" });
   }
 }
 
-async function hideToTray() {
+function jumpToMissingEditor() {
+  const editorNav = document.querySelector('.nav-link[data-tab="editor"]');
+  const missingSeg = document.querySelector('.seg-btn[data-filter="untranslated"]');
+  switchTab("editor", editorNav);
+  setEditorFilter("untranslated", missingSeg);
+}
+
+/* ---- Modal ---- */
+function showModal(title, html, actionsHtml) {
+  document.getElementById("modal-title").textContent = title;
+  document.getElementById("modal-body").innerHTML = html;
+  const actions = document.getElementById("modal-actions");
+  actions.innerHTML = actionsHtml || '<button type="button" class="btn" onclick="closeModal()">關閉</button>';
+  document.getElementById("modal-bg").classList.add("open");
+}
+function closeModal() { document.getElementById("modal-bg").classList.remove("open"); }
+function showNotice(msg, title = "提示") {
+  showModal(title, `<p style="margin:0;white-space:pre-wrap">${escapeHtml(msg)}</p>`);
+}
+let _pendingConfirm = null;
+function _runConfirm() {
+  const fn = _pendingConfirm;
+  _pendingConfirm = null;
+  closeModal();
+  if (fn) fn();
+}
+function showConfirm(title, msg, onConfirm) {
+  _pendingConfirm = onConfirm;
+  showModal(
+    title,
+    `<p style="margin:0">${escapeHtml(msg)}</p>`,
+    '<button type="button" class="btn" onclick="closeModal()">取消</button><button type="button" class="btn btn-primary" onclick="_runConfirm()">確定</button>'
+  );
+}
+
+/* ---- Directory Search Modal (MV / MZ Browser + Demo Picker) ---- */
+async function openDirBrowserModal(startDir = "", query = "") {
   try {
-    const res = await api("/api/app/hide_to_tray", "POST", {});
-    alert(res.message || (res.ok ? "已縮小至系統匣背景運行" : "無法縮小至系統匣"));
-  } catch (e) { alert(e.message); }
+    const params = new URLSearchParams();
+    if (startDir) params.set("dir", startDir);
+    if (query) params.set("q", query);
+    const data = await api(`/api/fs/browse?${params.toString()}`);
+    FS_CURRENT_DIR = data.current_dir || "";
+
+    const detectedHtml = (data.detected_games || []).length > 0
+      ? data.detected_games.map(g => `
+          <div class="fs-item">
+            <div class="fs-item-main">
+              <div class="fs-item-name">
+                <span>${escapeHtml(g.name)}</span>
+                <span class="fs-tag">${escapeHtml(g.engine)}</span>
+                ${g.is_demo ? '<span class="fs-tag fs-tag-demo">內建範例</span>' : ""}
+              </div>
+              <div class="fs-item-path">${escapeHtml(g.path)}</div>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" onclick='selectScannedDir(${JSON.stringify(g.path)})'>載入並掃描</button>
+          </div>
+        `).join("")
+      : '<div class="fs-item" style="color:var(--muted)">此路徑下尚未自動偵測到 RPG Maker MV/MZ 遊戲</div>';
+
+    const subdirsHtml = (data.subdirs || []).length > 0
+      ? data.subdirs.map(d => `
+          <div class="fs-item">
+            <div class="fs-item-main">
+              <div class="fs-item-name">
+                <span>${escapeHtml(d.name)}</span>
+                ${d.is_rpgm ? `<span class="fs-tag">${escapeHtml(d.engine || "MV/MZ")}</span>` : ""}
+                ${d.is_demo ? '<span class="fs-tag fs-tag-demo">內建範例</span>' : ""}
+              </div>
+              <div class="fs-item-path">${escapeHtml(d.path)}</div>
+            </div>
+            <div class="row" style="gap:6px">
+              <button type="button" class="btn btn-sm" onclick='openDirBrowserModal(${JSON.stringify(d.path)}, "")'>進入</button>
+              ${d.is_rpgm ? `<button type="button" class="btn btn-primary btn-sm" onclick='selectScannedDir(${JSON.stringify(d.path)})'>選擇</button>` : ""}
+            </div>
+          </div>
+        `).join("")
+      : '<div class="fs-item" style="color:var(--muted)">沒有符合的子資料夾</div>';
+
+    const parentBtn = data.parent_dir
+      ? `<button type="button" class="btn btn-sm" onclick='openDirBrowserModal(${JSON.stringify(data.parent_dir)}, "")'>上一層</button>`
+      : "";
+    const pickCurrentBtn = data.current_is_rpgm
+      ? `<button type="button" class="btn btn-primary btn-sm" onclick='selectScannedDir(${JSON.stringify(data.current_dir)})'>選擇目前目錄 (${escapeHtml(data.current_engine)})</button>`
+      : "";
+
+    const bodyHtml = `
+      <div class="fs-toolbar">
+        <input type="text" id="fs-search-input" value="${escapeHtml(query)}" placeholder="搜尋遊戲名稱或資料夾..." onkeydown="if(event.key==='Enter') openDirBrowserModal(FS_CURRENT_DIR, this.value)" />
+        <button type="button" class="btn btn-sm" onclick="openDirBrowserModal(FS_CURRENT_DIR, document.getElementById('fs-search-input').value)">搜尋</button>
+        ${parentBtn}
+      </div>
+      <div class="fs-path-bar">${escapeHtml(data.current_dir)}</div>
+      <div class="fs-section-label">已偵測的 RPG Maker MV / MZ 遊戲（含內建範例）</div>
+      <div class="fs-list">${detectedHtml}</div>
+      <div class="fs-section-label">瀏覽子資料夾</div>
+      <div class="fs-list">${subdirsHtml}</div>
+    `;
+
+    showModal(
+      "搜尋並選擇 RPG Maker MV/MZ 遊戲目錄",
+      bodyHtml,
+      `${pickCurrentBtn}<button type="button" class="btn" onclick="closeModal()">關閉</button>`
+    );
+  } catch (e) {
+    showNotice(e.message, "開啟搜尋視窗失敗");
+  }
+}
+
+async function selectScannedDir(dirPath) {
+  closeModal();
+  document.getElementById("game_dir").value = dirPath;
+  updateClearDirBtn();
+  await scanGame();
+}
+
+function resetEditorSelection() {
+  SELECTED_SRC = "";
+  document.getElementById("edit-src").value = "";
+  document.getElementById("edit-dst").value = "";
+  document.getElementById("edit-reason").textContent = "";
+  document.getElementById("edit-meta").textContent = "點擊左側任一列開始編輯";
 }
 
 async function scanGame() {
   try {
-    const inp = document.getElementById("game_dir");
-    if (!inp.value.trim()) {
-      const picked = await browseGameDir();
-      if (!picked) return;
+    if (!getCurrentGameDir()) {
+      await openDirBrowserModal();
+      return;
     }
     const d = await api("/api/scan", "POST", collectConfig());
-    if (d.game_profile && Object.keys(d.game_profile).length > 0) {
+    if (d.game_profile) {
       applyConfig(d.game_profile);
     }
-    await saveConfig();
-    document.getElementById("scan-summary").textContent =
-      `偵測目錄：${d.data_dir} ｜ 總計 ${d.total} 句 (${d.total_chars.toLocaleString()} 字) ｜ 介面 ${d.ui_count} 句、對話 ${d.dialogue_count} 句、R18 偵測 ${d.r18_count} 句`;
-    const banner = document.getElementById("existing-banner");
-    if (d.has_cache_db || d.has_backup) {
-      banner.style.display = "block";
-      banner.innerHTML = `已偵測到此遊戲的翻譯紀錄：已翻譯 <b>${d.cached_count}</b> 句（失敗 <b>${d.failed_in_db}</b> 句），原檔備份：<b>${d.has_backup ? "有" : "無"}</b>。可直接前往「雙欄對照編輯器」微調，或按「繼續翻譯 / 批量潤色 / 全部重新翻譯」。`;
-      loadEditor();
-    } else {
-      banner.style.display = "none";
+    if (d.game_changed) {
+      resetEditorSelection();
+      showToast("已切換遊戲專案，快取與術語表已獨立隔離", "ok");
     }
-  } catch (e) { alert(e.message); }
+    await saveConfig();
+
+    LAST_SCAN_MISSING = Number(d.untranslated_count || 0);
+    const engineBadge = d.engine ? `<span>引擎 <strong>${escapeHtml(d.engine)}</strong></span><span class="meta-sep">·</span>` : "";
+    const cleanedPart = d.polluted_cleaned > 0 ? `<span class="meta-sep">·</span><span style="color:#fbbf24">已攔截汙染 ${d.polluted_cleaned}</span>` : "";
+    const missingAction = LAST_SCAN_MISSING > 0
+      ? `<span class="meta-sep">·</span><button type="button" class="meta-link" onclick="jumpToMissingEditor()">檢視 ${LAST_SCAN_MISSING} 句未譯/失敗</button>`
+      : `<span class="meta-sep">·</span><span style="color:#34d399">全部完成</span>`;
+
+    document.getElementById("scan-summary").innerHTML =
+      engineBadge +
+      `<span>總計 <strong>${d.total}</strong> 句 (${d.total_chars.toLocaleString()} 字)</span>` +
+      `<span class="meta-sep">·</span><span>已譯 <strong style="color:#34d399">${d.cached_count}</strong></span>` +
+      `<span class="meta-sep">·</span><span>未譯 <strong style="color:${LAST_SCAN_MISSING > 0 ? '#fbbf24' : '#34d399'}">${LAST_SCAN_MISSING}</strong></span>` +
+      `<span class="meta-sep">·</span><span>失敗 <strong style="color:${d.failed_in_db > 0 ? '#f87171' : 'inherit'}">${d.failed_in_db}</strong></span>` +
+      `<span class="meta-sep">·</span><span>備份 ${d.has_backup ? "有" : "無"}</span>` +
+      cleanedPart +
+      missingAction;
+
+    updateRetryButton(false, LAST_SCAN_MISSING);
+    loadEditor();
+  } catch (e) {
+    showNotice(e.message, "掃描失敗");
+  }
+}
+
+function updateRetryButton(running, count) {
+  const retryBtn = document.getElementById("btn-retry");
+  if (count > 0 && !running) {
+    retryBtn.style.display = "inline-flex";
+    document.getElementById("fail-cnt").textContent = count;
+  } else {
+    retryBtn.style.display = "none";
+  }
 }
 
 async function estimateCost() {
   try {
     const est = await api("/api/estimate", "POST", collectConfig());
     const mins = (est.est_seconds / 60).toFixed(1);
-    showModal("預估翻譯成本與時間", `
-      <p>總不重複句數：<b>${est.total_entries}</b> 句（已快取 <b>${est.cached_count}</b> 句，待翻譯 <b>${est.pending_count}</b> 句）</p>
-      <p>預估 Input Tokens：<b>${est.est_input_tokens.toLocaleString()}</b> ｜ Output Tokens：<b>${est.est_output_tokens.toLocaleString()}</b></p>
-      <p>預估 API 花費：<b style="color:#ec4899;font-size:18px">$${est.est_usd} USD</b>（約合台幣 <b>NT$ ${est.est_twd}</b>）</p>
-      <p>預估耗時：約 <b>${est.est_seconds} 秒</b>（約 ${mins} 分鐘）</p>
-      <p class="hint">目前模型建議思考強度：<b>${est.recommended_reasoning}</b>（將思考強度設為 none 或 low 可避免額外思考 Token 費用）</p>
+    showModal("成本與耗時預估", `
+      <p>總句數：<strong>${est.total_entries}</strong> 句（已譯 ${est.cached_count} · 待譯 ${est.pending_count}）</p>
+      <p>預估用量：Input <strong>${est.est_input_tokens.toLocaleString()}</strong> · Output <strong>${est.est_output_tokens.toLocaleString()}</strong> tokens</p>
+      <p>預估費用：<strong style="color:#fb7185;font-size:17px">$${est.est_usd} USD</strong>（約 NT$ ${est.est_twd}）</p>
+      <p>預估耗時：約 <strong>${est.est_seconds} 秒</strong>（${mins} 分鐘）</p>
+      <p style="color:var(--muted);margin-bottom:0">建議思考強度：${escapeHtml(est.recommended_reasoning)}</p>
     `);
-  } catch (e) { alert(e.message); }
+  } catch (e) { showNotice(e.message, "預估失敗"); }
 }
 
 async function previewR18() {
   try {
-    showModal("正在試譯 3 句 R18 預覽...", "<p>請稍候，正在呼叫 Gemini 模型...</p>");
+    showModal("R18 試譯預覽", "<p>正在自動挑選本遊戲最長的 3 句 R18 / 劇情台詞進行試譯...</p>");
     const res = await api("/api/preview_r18", "POST", collectConfig());
-    const html = res.samples.map((s, i) => `
-      <div style="border:1px solid var(--border);border-radius:6px;padding:10px;margin-bottom:10px;background:#0f172a">
-        <div class="badge">${s.category} #${i+1}</div>
-        <div style="color:var(--muted);margin-top:6px"><b>原文：</b>${escapeHtml(s.source)}</div>
-        <div style="color:#fbcfe8;margin-top:6px"><b>譯文：</b>${escapeHtml(s.translated)}</div>
+    const html = (res.samples || []).map((s, i) => `
+      <div class="sample-item">
+        <div class="meta-line"><span>#${i + 1} · ${escapeHtml(s.category)} · ${s.source.length} 字</span></div>
+        <div class="sample-src">${escapeHtml(s.source)}</div>
+        <div class="sample-dst">${escapeHtml(s.translated)}</div>
       </div>
-    `).join("") || "<p>找不到對話範例。</p>";
-    showModal("R18 試譯預覽結果（尚未寫入快取）", html);
-  } catch (e) { closeModal(); alert(e.message); }
+    `).join("") || "<p>找不到可供預覽的對話範例。</p>";
+    showModal("R18 長句試譯結果（未寫入快取）", html);
+  } catch (e) { closeModal(); showNotice(e.message, "預覽失敗"); }
 }
 
 async function startTranslate() {
-  try { await api("/api/translate/start", "POST", collectConfig()); }
-  catch (e) { alert(e.message); }
+  try {
+    await api("/api/translate/start", "POST", collectConfig());
+    showToast("翻譯已開始");
+  } catch (e) { showNotice(e.message, "無法啟動翻譯"); }
 }
+
 async function polishExisting() {
-  try { await api("/api/translate/polish_existing", "POST", collectConfig()); }
-  catch (e) { alert(e.message); }
+  try {
+    await api("/api/translate/polish_existing", "POST", collectConfig());
+    showToast("批量潤色已開始");
+  } catch (e) { showNotice(e.message, "無法啟動潤色"); }
 }
-async function retranslateAll() {
-  if (!confirm("確定要清空目前的翻譯快取，並從原始日文文本「全部重新翻譯」嗎？")) return;
-  try { await api("/api/translate/retranslate_all", "POST", collectConfig()); }
-  catch (e) { alert(e.message); }
+
+function retranslateAll() {
+  showConfirm(
+    "確認全部重新翻譯",
+    "確定清空目前遊戲的翻譯快取，並從原始日文全部重新翻譯？（不會影響其他遊戲快取）",
+    async () => {
+      try {
+        await api("/api/translate/retranslate_all", "POST", collectConfig());
+        showToast("已清空本遊戲快取並重新翻譯");
+      } catch (e) { showNotice(e.message, "重新翻譯失敗"); }
+    }
+  );
 }
+
 async function stopTranslate() {
-  try { await api("/api/translate/stop", "POST", {}); }
-  catch (e) { alert(e.message); }
+  try {
+    await api("/api/translate/stop", "POST", {});
+    showToast("正在安全暫停...");
+  } catch (e) { showNotice(e.message, "暫停失敗"); }
 }
+
 async function retryFailed() {
-  try { await api("/api/translate/retry_failed", "POST", collectConfig()); }
-  catch (e) { alert(e.message); }
+  try {
+    const res = await api("/api/translate/retry_failed", "POST", collectConfig());
+    showToast(`開始補譯 ${res.retrying} 句未譯 / 失敗文本`);
+  } catch (e) { showNotice(e.message, "補譯失敗"); }
 }
 
 async function patchGame() {
   try {
     const res = await api("/api/patch", "POST", collectConfig());
-    const fmsg = res.font && res.font.replaced_files ? `\n已替換字型：${res.font.replaced_files.join(", ")}` : "";
-    alert(`寫回完成！修改檔案 ${res.stats.files_modified} 個，替換字串 ${res.stats.strings_replaced} 處。${fmsg}`);
-  } catch (e) { alert(e.message); }
+    const parts = [`已修改 ${res.stats.files_modified} 個檔案，寫入 ${res.stats.strings_replaced} 處譯文。`];
+    if (res.polluted_blocked > 0) parts.push(`已自動攔截 ${res.polluted_blocked} 句異常汙染內容。`);
+    if (res.untranslated_remaining > 0) parts.push(`尚有 ${res.untranslated_remaining} 句未翻譯，可至「校對編輯 → 未譯與失敗」檢視。`);
+    if (res.qol && res.qol.recollection_map_id > 0) {
+      parts.push(`外掛已加入（回想地圖 #${res.qol.recollection_map_id}，安全開關 ${res.qol.safe_switch_count} 個，已排除 ${res.qol.excluded_danger_switches} 個自動事件開關）。`);
+    }
+    if (res.menu_hook && res.menu_hook.plugin_path) {
+      parts.push(`選單插件已加入（執行期攔截 ${res.menu_hook.entry_count || 0} 筆硬編碼選單譯文，未修改原插件檔案）。`);
+    }
+    showNotice(parts.join("\n"), "寫回完成");
+    scanGame();
+  } catch (e) { showNotice(e.message, "寫回失敗"); }
 }
 
 async function restoreGame() {
   try {
     const res = await api("/api/restore", "POST", collectConfig());
-    alert(res.ok ? `已還原原始遊戲檔案（含 ${res.fonts_restored} 個字型備份）！` : "找不到 data_backup 備份目錄。");
-  } catch (e) { alert(e.message); }
+    showNotice(res.ok ? `已還原原始遊戲檔案（含 ${res.fonts_restored} 個字型備份）。` : "找不到此遊戲的 data_backup 備份目錄。", "還原結果");
+    scanGame();
+  } catch (e) { showNotice(e.message, "還原失敗"); }
 }
 
-async function launchGame() {
-  try { await api("/api/launch_game", "POST", collectConfig()); }
-  catch (e) { alert(e.message); }
+/* ---- Mobile HTTPS Connect Modal (Headless PC + Scheme A & B + PIN Lock + PWA) ---- */
+let MOBILE_CONNECT_DATA = null;
+let CONNECT_SCHEME = "B";
+let CONNECT_GAME_ID = "";
+let DEFERRED_PWA_PROMPT = null;
+
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  DEFERRED_PWA_PROMPT = e;
+});
+
+async function triggerPwaInstall() {
+  if (DEFERRED_PWA_PROMPT) {
+    DEFERRED_PWA_PROMPT.prompt();
+    try { await DEFERRED_PWA_PROMPT.userChoice; } catch (_) {}
+    DEFERRED_PWA_PROMPT = null;
+    showToast("已觸發加入主畫面安裝", "ok");
+    return;
+  }
+  const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  showToast(
+    isIos
+      ? "iOS Safari：請點下方「分享」圖示 →「加入主畫面」"
+      : "請點擊瀏覽器右上選單 →「安裝應用程式」或「加入主畫面」",
+    "info"
+  );
+}
+
+async function copyTextToClipboard(text, label = "已複製到剪貼簿") {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    showToast(label, "ok");
+  } catch (_) {
+    showToast("請手動選取並複製文字", "err");
+  }
+}
+
+function renderMobileConnectModal() {
+  const d = MOBILE_CONNECT_DATA;
+  if (!d) return;
+
+  const useB = CONNECT_SCHEME === "B";
+  const activeUrl = useB
+    ? (d.scheme_b_url || d.preferred_url)
+    : (d.local_https_active ? d.scheme_a_https_url : d.scheme_a_http_url);
+  const activeQr = useB
+    ? (d.qr_remote_svg || d.qr_svg)
+    : (d.qr_lan_svg || d.qr_svg);
+  const gameNote = d.target_game_title
+    ? `<div class="meta-line" style="margin-bottom:8px;color:#fda4af">直達遊戲：<strong>${escapeHtml(d.target_game_title)}</strong></div>`
+    : "";
+
+  const schemePanelHtml = useB
+    ? `
+      <div class="field" style="margin-top:10px">
+        <label class="field-label" for="mc-remote-url">方案 B：私密遠端 HTTPS 網址（Tailscale Serve / Cloudflare Tunnel）</label>
+        <div class="row" style="flex-wrap:nowrap">
+          <input type="text" id="mc-remote-url" value="${escapeHtml(d.remote_https_url || "")}" placeholder="https://my-pc.tailnet.ts.net" />
+          <button type="button" class="btn btn-primary btn-sm" onclick="saveRemoteHttpsSettings()">套用</button>
+        </div>
+      </div>
+      <div class="meta-line" style="margin-top:8px">於電腦終端執行以下任一指令即可取得正式 HTTPS 憑證（出門 4G/5G 也能連）：</div>
+      <div class="connect-cmd">
+        <code>${escapeHtml(d.commands.scheme_b_tailscale)}</code>
+        <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(d.commands.scheme_b_tailscale)}, "已複製 Tailscale 指令")'>複製</button>
+      </div>
+      <div class="connect-cmd">
+        <code>${escapeHtml(d.commands.scheme_b_cloudflare)}</code>
+        <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(d.commands.scheme_b_cloudflare)}, "已複製 Cloudflare 指令")'>複製</button>
+      </div>
+    `
+    : `
+      <div class="meta-line" style="margin-top:10px">
+        方案 A（家中同 Wi-Fi 零延遲）：本機 HTTPS 狀態
+        <span class="${d.local_https_active ? "status-dot-ok" : "status-dot-warn"}">${d.local_https_active ? "已啟用 HTTPS :" + d.lan_https_port : "目前 HTTP :" + d.port + "（可依下方啟用本機 HTTPS）"}</span>
+      </div>
+      <div class="field" style="margin-top:8px">
+        <label class="field-label" for="mc-lan-port">區網 HTTPS 連接埠</label>
+        <div class="row" style="flex-wrap:nowrap">
+          <input type="number" id="mc-lan-port" min="1024" max="65535" value="${escapeHtml(String(d.lan_https_port || 3443))}" style="max-width:140px" />
+          <button type="button" class="btn btn-sm" onclick="saveRemoteHttpsSettings()">儲存埠號</button>
+        </div>
+      </div>
+      <div class="connect-cmd">
+        <code>${escapeHtml(d.commands.scheme_a_mkcert)}</code>
+        <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(d.commands.scheme_a_mkcert)}, "已複製 mkcert 憑證指令")'>複製</button>
+      </div>
+      <div class="connect-cmd">
+        <code>${escapeHtml(d.commands.scheme_a_run)}</code>
+        <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(d.commands.scheme_a_run)}, "已複製 HTTPS 啟動指令")'>複製</button>
+      </div>
+    `;
+
+  const pinSectionHtml = d.pin_env_managed
+    ? `<div class="meta-line">目前由環境變數 <strong>FAPTOOL_ACCESS_PIN</strong> 啟用保護。</div>`
+    : `
+      <div class="row" style="margin-top:6px">
+        <input type="password" id="mc-pin-input" placeholder="${d.pin_enabled ? "輸入新密碼（至少 4 碼）更新" : "設定 4 碼以上存取密碼鎖（防他人誤連）"}" style="flex:1;min-width:160px" />
+        <button type="button" class="btn btn-primary btn-sm" onclick="saveAccessPin()">${d.pin_enabled ? "更新密碼" : "啟用密碼鎖"}</button>
+        ${d.pin_enabled ? '<button type="button" class="btn btn-danger btn-sm" onclick="clearAccessPin()">停用</button>' : ""}
+      </div>
+    `;
+
+  const bodyHtml = `
+    <div class="connect-hero">
+      <div class="qr-box">${activeQr}</div>
+      <div>
+        ${gameNote}
+        <div class="meta-line">
+          <span class="status-dot-ok">電腦端零畫面背景模式</span>
+          <span class="meta-sep">·</span>
+          <span class="status-dot-ok">PC ⇄ 手機存檔自動同步</span>
+        </div>
+        <div class="connect-url-box">${escapeHtml(activeUrl)}</div>
+        <div class="row" style="gap:6px">
+          <button type="button" class="btn btn-primary btn-sm" onclick='copyTextToClipboard(${JSON.stringify(activeUrl)}, "已複製手機連線網址")'>複製網址</button>
+          <button type="button" class="btn btn-sm" onclick="triggerPwaInstall()">加入主畫面 (PWA)</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="seg-group" style="width:100%;display:grid;grid-template-columns:1fr 1fr">
+      <button type="button" class="seg-btn ${useB ? "active" : ""}" onclick="switchConnectScheme('B')">方案 B：遠端 HTTPS 通道</button>
+      <button type="button" class="seg-btn ${!useB ? "active" : ""}" onclick="switchConnectScheme('A')">方案 A：區網 Wi-Fi HTTPS</button>
+    </div>
+
+    ${schemePanelHtml}
+
+    <div class="connect-section">
+      <div class="connect-section-title">
+        <span>私密書庫 PIN 密碼鎖</span>
+        <span class="meta-line"><span class="${d.pin_enabled ? "status-dot-ok" : "status-dot-warn"}">${d.pin_enabled ? "已鎖定保護" : "未設定密碼"}</span></span>
+      </div>
+      ${pinSectionHtml}
+    </div>
+  `;
+
+  showModal(
+    "手機 HTTPS 連線與背景伺服",
+    bodyHtml,
+    `<a class="btn btn-sm" href="${escapeHtml(d.target_play_path || "/lan/")}">在此裝置預覽書庫</a><button type="button" class="btn" onclick="closeModal()">關閉</button>`
+  );
+}
+
+function switchConnectScheme(scheme) {
+  CONNECT_SCHEME = scheme === "A" ? "A" : "B";
+  renderMobileConnectModal();
+}
+
+async function openMobileConnectModal(gameId = "") {
+  try {
+    CONNECT_GAME_ID = gameId || "";
+    const qs = CONNECT_GAME_ID ? `?game_id=${encodeURIComponent(CONNECT_GAME_ID)}` : "";
+    const data = await api(`/api/mobile/connect${qs}`);
+    MOBILE_CONNECT_DATA = data;
+    CONNECT_SCHEME = data.scheme_b_url ? "B" : "A";
+    renderMobileConnectModal();
+  } catch (e) {
+    showNotice(e.message, "讀取手機連線設定失敗");
+  }
+}
+
+async function saveRemoteHttpsSettings() {
+  try {
+    const urlEl = document.getElementById("mc-remote-url");
+    const portEl = document.getElementById("mc-lan-port");
+    const payload = {
+      remote_https_url: urlEl ? urlEl.value.trim() : (MOBILE_CONNECT_DATA?.remote_https_url || ""),
+      lan_https_port: portEl ? Number(portEl.value) : (MOBILE_CONNECT_DATA?.lan_https_port || 3443),
+      game_id: CONNECT_GAME_ID || "",
+    };
+    MOBILE_CONNECT_DATA = await api("/api/mobile/settings", "POST", payload);
+    renderMobileConnectModal();
+    refreshLanStatus();
+    showToast("HTTPS 連線設定已更新", "ok");
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function saveAccessPin() {
+  const inp = document.getElementById("mc-pin-input");
+  const pin = inp ? inp.value.trim() : "";
+  if (pin.length < 4) return showToast("密碼至少需 4 碼", "err");
+  try {
+    await api("/api/auth/pin", "POST", { action: "set", pin });
+    showToast("私密書庫 PIN 密碼鎖已啟用", "ok");
+    await openMobileConnectModal(CONNECT_GAME_ID);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+async function clearAccessPin() {
+  try {
+    await api("/api/auth/pin", "POST", { action: "clear" });
+    showToast("已停用密碼鎖");
+    await openMobileConnectModal(CONNECT_GAME_ID);
+  } catch (e) {
+    showToast(e.message, "err");
+  }
+}
+
+/* ---- Editor ---- */
+function setEditorFilter(filter, btn) {
+  EDITOR_FILTER = filter;
+  document.querySelectorAll(".seg-btn").forEach(b => b.classList.remove("active"));
+  if (btn) btn.classList.add("active");
+  loadEditor();
+}
+
+function debouncedLoadEditor() {
+  clearTimeout(_editorSearchTimer);
+  _editorSearchTimer = setTimeout(() => { loadEditor(); }, 180);
 }
 
 async function loadEditor() {
   try {
-    const q = encodeURIComponent(document.getElementById("search-q").value);
-    const onlyFailed = document.getElementById("only-failed").checked ? "1" : "0";
-    const res = await api(`/api/editor/search?q=${q}&only_failed=${onlyFailed}`);
-    document.getElementById("editor-fail-cnt").textContent = res.failed_in_db || 0;
+    const rawQ = document.getElementById("search-q").value;
+    const q = encodeURIComponent(rawQ);
+    const gd = encodeURIComponent(getCurrentGameDir());
+    const lang = encodeURIComponent(document.getElementById("target_lang").value.trim() || "繁體中文");
+    const res = await api(`/api/editor/search?game_dir=${gd}&target_lang=${lang}&filter=${EDITOR_FILTER}&q=${q}`);
+
+    document.getElementById("cnt-all").textContent = res.total_count || 0;
+    document.getElementById("cnt-missing").textContent = res.untranslated_count || 0;
+    document.getElementById("cnt-done").textContent = res.translated_count || 0;
+
+    const matchEl = document.getElementById("editor-match-info");
+    if (matchEl) {
+      const mc = res.matched_count !== undefined ? res.matched_count : (res.rows || []).length;
+      matchEl.textContent = rawQ.trim()
+        ? `搜尋「${rawQ.trim()}」符合 ${mc} 筆（已比對原文與譯文）`
+        : `顯示 ${mc} / ${res.total_count || 0} 筆`;
+    }
+
+    LAST_SCAN_MISSING = Number(res.untranslated_count || 0);
     const tbody = document.getElementById("editor-tbody");
     tbody.innerHTML = "";
+
+    if (!res.rows || res.rows.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="2" style="text-align:center;color:var(--muted);padding:32px">沒有符合條件的文本</td></tr>';
+      return;
+    }
+
     for (const r of res.rows) {
       const tr = document.createElement("tr");
-      let badge = "";
-      if (r.is_failed) {
-        badge = '<span class="badge" style="background:#dc2626;color:#fff;margin-right:6px">失敗</span>';
-      } else if (r.is_deepseek) {
-        badge = '<span class="badge" style="background:#0284c7;color:#fff;margin-right:6px">DeepSeek補救</span>';
+      tr.className = "selectable" + (r.src === SELECTED_SRC ? " selected" : "");
+
+      let statusLabel = "";
+      if (r.status === "failed") {
+        statusLabel = '<span class="status-txt st-failed">[失敗]</span>';
+      } else if (r.status === "untranslated") {
+        statusLabel = '<span class="status-txt st-untranslated">[未譯]</span>';
       }
-      tr.innerHTML = `<td>${escapeHtml(r.src)}</td><td>${badge}${escapeHtml(r.dst)}</td>`;
+
+      const dstDisplay = r.status === "untranslated"
+        ? '<span style="color:var(--muted)">（尚未翻譯）</span>'
+        : escapeHtml(r.dst);
+
+      tr.innerHTML = `<td>${escapeHtml(r.src)}</td><td>${statusLabel}${dstDisplay}</td>`;
       tr.onclick = () => {
+        SELECTED_SRC = r.src;
+        tbody.querySelectorAll("tr.selected").forEach(el => el.classList.remove("selected"));
+        tr.classList.add("selected");
         document.getElementById("edit-src").value = r.src;
-        document.getElementById("edit-dst").value = r.dst;
+        document.getElementById("edit-dst").value = r.status === "untranslated" ? "" : r.dst;
+        document.getElementById("edit-meta").textContent = `${r.category} · ${r.model || "未翻譯"}`;
+        document.getElementById("edit-reason").textContent = r.fail_reason && r.status !== "translated" ? `原因：${r.fail_reason}` : "";
+        if (window.innerWidth <= 768) {
+          const card = document.getElementById("editor-detail-card");
+          if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
       };
       tbody.appendChild(tr);
     }
   } catch (e) { console.error(e); }
 }
 
+function scrollToEditorList() {
+  const sec = document.getElementById("tab-editor");
+  if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
 async function saveEditorRow() {
   const src = document.getElementById("edit-src").value;
   const dst = document.getElementById("edit-dst").value;
-  if (!src) return;
+  if (!src) return showToast("請先選取一筆文本", "err");
   try {
-    await api("/api/editor/save", "POST", { src, dst });
+    await api("/api/editor/save", "POST", {
+      game_dir: getCurrentGameDir(),
+      target_lang: document.getElementById("target_lang").value.trim() || "繁體中文",
+      src,
+      dst,
+    });
+    showToast("譯文已儲存至本遊戲快取", "ok");
     await loadEditor();
-  } catch (e) { alert(e.message); }
+  } catch (e) { showNotice(e.message, "儲存失敗"); }
 }
 
 async function aiPolishRow() {
   const src = document.getElementById("edit-src").value;
   const dst = document.getElementById("edit-dst").value;
-  if (!src) return alert("請先選取一筆翻譯");
+  if (!src) return showToast("請先選取一筆文本", "err");
   const btn = document.getElementById("btn-ai-polish");
   btn.disabled = true;
   try {
     await saveConfig();
-    const res = await api("/api/editor/ai_polish", "POST", { src, dst });
+    const res = await api("/api/editor/ai_polish", "POST", {
+      game_dir: getCurrentGameDir(),
+      src,
+      dst: dst || src,
+    });
     document.getElementById("edit-dst").value = res.polished;
+    showToast("AI 潤色完成並已儲存", "ok");
     await loadEditor();
-  } catch (e) { alert(e.message); }
+  } catch (e) { showNotice(e.message, "潤色失敗"); }
   finally { btn.disabled = false; }
 }
 
+/* ---- Glossary & Prompt ---- */
 async function autoGlossary() {
   const btn = document.getElementById("btn-auto-gloss");
   btn.disabled = true;
@@ -594,33 +2395,36 @@ async function autoGlossary() {
     const res = await api("/api/glossary/auto_generate", "POST", collectConfig());
     document.getElementById("glossary_raw").value = res.glossary;
     await saveConfig();
-    alert("AI 術語表已生成並自動儲存！");
-  } catch (e) { alert(e.message); }
+    showToast("已為本遊戲生成專屬術語表", "ok");
+  } catch (e) { showNotice(e.message, "生成失敗"); }
   finally { btn.disabled = false; }
 }
 
-function escapeHtml(s) {
-  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+async function resetDefaultPrompt() {
+  try {
+    const res = await api("/api/default_prompt");
+    document.getElementById("r18_prompt").value = res.r18_prompt;
+    await saveConfig();
+    showToast("已還原預設提示詞", "ok");
+  } catch (e) { showNotice(e.message, "還原失敗"); }
 }
 
+/* ---- Status Polling ---- */
 async function pollStatus() {
   try {
     const st = await api("/api/translate/status");
     const pct = st.total > 0 ? Math.min(100, Math.round((st.done / st.total) * 100)) : 0;
     document.getElementById("prog-bar").style.width = pct + "%";
-    document.getElementById("prog-text").textContent = `進度：${st.done} / ${st.total} (${pct}%)`;
-    document.getElementById("run-state").textContent = st.running ? "翻譯中..." : "待命";
+    document.getElementById("prog-text").textContent = `${st.done} / ${st.total} (${pct}%)`;
+    document.getElementById("run-state").textContent = st.running ? "翻譯中" : "待命";
     document.getElementById("btn-start").disabled = st.running;
     document.getElementById("btn-polish-all").disabled = st.running;
     document.getElementById("btn-retranslate").disabled = st.running;
     document.getElementById("btn-stop").disabled = !st.running;
-    const retryBtn = document.getElementById("btn-retry");
-    if (st.failed_count > 0 && !st.running) {
-      retryBtn.style.display = "inline-block";
-      document.getElementById("fail-cnt").textContent = st.failed_count;
-    } else {
-      retryBtn.style.display = "none";
-    }
+
+    const retryCount = Math.max(Number(st.failed_count || 0), LAST_SCAN_MISSING);
+    updateRetryButton(st.running, retryCount);
+
     const logBox = document.getElementById("log-box");
     const newLogs = st.logs.join("\n");
     if (logBox.textContent !== newLogs) {
@@ -630,79 +2434,37 @@ async function pollStatus() {
   } catch (_) {}
 }
 
-let LAN_STATUS = { running: false, url: "" };
-
+/* ---- Library & Portal ---- */
 function renderLanStatus(st) {
-  LAN_STATUS = st || { running: false, url: "" };
   const box = document.getElementById("lan-status-box");
   const startBtn = document.getElementById("btn-lan-start");
   const stopBtn = document.getElementById("btn-lan-stop");
   if (!box) return;
-  startBtn.disabled = !!st.running;
-  stopBtn.disabled = !st.running;
+  if (startBtn) startBtn.disabled = !!st.running;
+  if (stopBtn) stopBtn.disabled = !st.running;
 
-  const port = st.port || Number(document.getElementById("lan-port").value || 8888);
-  const allLanIps = Array.isArray(st.lan_ips) && st.lan_ips.length ? st.lan_ips : [st.lan_ip || "127.0.0.1"];
-  const lanLinks = st.running
-    ? allLanIps.map(ip => `<a href="http://${escapeHtml(ip)}:${port}/" target="_blank" style="color:#38bdf8;font-weight:bold;margin-right:10px">http://${escapeHtml(ip)}:${port}/</a>`).join(" ")
-    : allLanIps.map(ip => `<b style="margin-right:8px">${escapeHtml(ip)}</b>`).join(" ");
-
-  const tsLine = st.tailscale_ip
-    ? (st.running
-        ? `<div style="margin-top:6px">🌐 <b>Tailscale 外網網址</b>：<a href="${escapeHtml(st.tailscale_url)}" target="_blank" style="color:#f472b6;font-weight:bold;font-size:15px">${escapeHtml(st.tailscale_url)}</a>${st.tailscale_dns_url ? ` ｜ MagicDNS：<a href="${escapeHtml(st.tailscale_dns_url)}" target="_blank" style="color:#c084fc">${escapeHtml(st.tailscale_dns_url)}</a>` : ""} <span style="color:var(--muted);font-size:12px">(若外網連不上請點上方「放行 Windows 防火牆」或「啟用 Tailscale Serve」)</span></div>`
-        : `<div style="margin-top:4px;color:var(--muted)">🌐 Tailscale IP 偵測為：<b>${escapeHtml(st.tailscale_ip)}</b>${st.tailscale_dns ? ` (${escapeHtml(st.tailscale_dns)})` : ""}</div>`)
-    : `<div style="margin-top:4px;color:var(--muted);font-size:12px">🌐 未偵測到 Tailscale（電腦與手機安裝並登入同一個 Tailscale 帳號後，點「重新整理狀態」即可取得外網連線網址）</div>`;
-
+  const portalHref = st.portal_path || "/lan/";
   if (st.running) {
-    box.innerHTML = `狀態：<b style="color:#4ade80">運行中</b> ｜ 📱 區網手機請開啟：${lanLinks}${tsLine}`;
+    box.innerHTML = `狀態：<strong style="color:#34d399">背景無畫面伺服運行中</strong><span class="meta-sep">·</span><span>PC ⇄ 手機存檔自動同步</span><span class="meta-sep">·</span><a href="${escapeHtml(portalHref)}" style="color:#38bdf8;font-weight:600;text-decoration:none">${escapeHtml(st.url || (window.location.origin + portalHref))}</a>`;
   } else {
-    box.innerHTML = `狀態：<span style="color:var(--muted)">未啟動</span>（偵測到區網 IP：${lanLinks}）${tsLine}`;
+    box.innerHTML = `狀態：未啟動<span class="meta-sep">·</span>點擊「開啟伺服」或「手機連線」即可從手機遊玩`;
   }
 }
 
-async function allowFirewall() {
-  try {
-    const port = Number(document.getElementById("lan-port").value || 8888);
-    const res = await api("/api/lan/firewall", "POST", { port });
-    alert(res.message || "完成");
-  } catch (e) { alert(e.message); }
-}
-
-async function enableTailscaleServe() {
-  try {
-    if (!LAN_STATUS.running) {
-      await startLanServer();
-    }
-    const port = LAN_STATUS.port || Number(document.getElementById("lan-port").value || 8888);
-    const res = await api("/api/lan/tailscale_serve", "POST", { port });
-    if (res.ok) {
-      showModal("Tailscale Serve HTTPS 外網已啟用", `請在手機或外部電腦使用此加密網址連線（免設定防火牆）：<br><br><a href="${escapeHtml(res.message)}" target="_blank" style="color:#f472b6;font-weight:bold;font-size:15px">${escapeHtml(res.message)}</a>`);
-    } else {
-      alert(res.message || "啟用失敗");
-    }
-  } catch (e) { alert(e.message); }
-}
-
 async function refreshLanStatus() {
-  try {
-    const st = await api("/api/lan/status");
-    renderLanStatus(st);
-  } catch (_) {}
+  try { renderLanStatus(await api("/api/lan/status")); } catch (_) {}
 }
-
 async function startLanServer() {
   try {
-    const port = Number(document.getElementById("lan-port").value || 8888);
-    const st = await api("/api/lan/start", "POST", { port });
-    renderLanStatus(st);
-  } catch (e) { alert(e.message); }
+    renderLanStatus(await api("/api/lan/start", "POST", {}));
+    showToast("背景無畫面伺服已開啟", "ok");
+  } catch (e) { showNotice(e.message, "開啟失敗"); }
 }
-
 async function stopLanServer() {
   try {
-    const st = await api("/api/lan/stop", "POST", {});
-    renderLanStatus(st);
-  } catch (e) { alert(e.message); }
+    renderLanStatus(await api("/api/lan/stop", "POST", {}));
+    showToast("背景無畫面伺服已停止");
+  } catch (e) { showNotice(e.message, "停止失敗"); }
 }
 
 async function refreshLibrary() {
@@ -713,37 +2475,34 @@ async function refreshLibrary() {
     tbody.innerHTML = "";
     const games = res.games || [];
     if (games.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px">書庫尚無遊戲。掃描或寫回遊戲後會自動加入，或於上方貼上路徑手動加入。</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:32px">書庫尚無遊戲，請在工作台掃描或在上方加入路徑</td></tr>';
       return;
     }
     for (const g of games) {
       const tr = document.createElement("tr");
-      const titleHtml = g.exists
-        ? `<b>${escapeHtml(g.title)}</b>`
-        : `<b style="color:#f87171">${escapeHtml(g.title)} (目錄不存在)</b>`;
-      const rjHtml = g.rj_code
-        ? `<div style="margin-top:4px"><span class="badge" style="background:rgba(236,72,153,0.18);color:#f9a8d4">${escapeHtml(g.rj_code)}</span></div>`
-        : "";
       const coverHtml = g.has_cover
-        ? `<img src="/api/library/cover/${encodeURIComponent(g.id)}?v=${g.cover_ver || 0}" alt="cover" style="width:84px;height:63px;object-fit:cover;border-radius:6px;border:1px solid var(--border);display:block" />`
-        : `<div style="width:84px;height:63px;border-radius:6px;border:1px dashed var(--border);display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--muted)">無封面</div>`;
+        ? `<img class="cover-thumb" src="/api/library/cover/${encodeURIComponent(g.id)}?v=${g.cover_ver || 0}" alt="${escapeHtml(g.title)}" referrerpolicy="no-referrer" />`
+        : `<div class="cover-fallback">${escapeHtml(g.engine || "MZ")}</div>`;
+      const metaSub = [g.engine || "MV/MZ", g.rj_code || ""].filter(Boolean).join(" · ");
+      const titleHtml = g.exists
+        ? `<div style="font-weight:600">${escapeHtml(g.title)}</div><div class="meta-line" style="margin-top:2px">${escapeHtml(metaSub)}</div>`
+        : `<div style="font-weight:600;color:#f87171">${escapeHtml(g.title)}（目錄不存在）</div>`;
+      const saveCount = Number(g.save_count || 0);
       const dlBtn = g.rj_code
-        ? `<button class="btn btn-ghost" style="padding:4px 8px;font-size:12px" onclick='fetchLibraryCover(${JSON.stringify(g.id)})'>抓DLsite封面</button>`
+        ? `<button type="button" class="btn btn-sm" onclick='fetchLibraryCover(${JSON.stringify(g.id)})' data-tip="從 DLsite 自動下載此作品封面">抓封面</button>`
         : "";
       tr.innerHTML = `
-        <td>${coverHtml}</td>
-        <td>${titleHtml}${rjHtml}</td>
-        <td><span class="badge">${escapeHtml(g.engine || "MV/MZ")}</span></td>
-        <td>${g.cached_count || 0} 句</td>
-        <td style="font-size:12px;color:var(--muted);word-break:break-all">${escapeHtml(g.game_dir)}</td>
-        <td>
-          <div class="row" style="gap:4px">
-            <button class="btn" style="padding:4px 8px;font-size:12px" onclick='loadLibraryGame(${JSON.stringify(g.game_dir)})'>載入翻譯</button>
-            <button class="btn btn-ok" style="padding:4px 8px;font-size:12px" onclick='launchLibraryGame(${JSON.stringify(g.game_dir)})'>電腦啟動</button>
-            <button class="btn btn-pink" style="padding:4px 8px;font-size:12px" onclick='playInBrowser(${JSON.stringify(g.id)})'>網頁試玩</button>
+        <td class="lib-td-cover">${coverHtml}</td>
+        <td>${titleHtml}</td>
+        <td class="num-col"><div>${g.cached_count || 0} 句</div><div class="meta-line" style="margin-top:2px">存檔 ${saveCount} 筆</div></td>
+        <td class="path-col">${escapeHtml(g.game_dir)}</td>
+        <td class="lib-td-actions">
+          <div class="row" style="gap:6px">
+            <button type="button" class="btn btn-primary btn-sm" onclick='playInBrowser(${JSON.stringify(g.id)})' data-tip="在此裝置瀏覽器直接開始遊玩（自動雙向同步電腦存檔，電腦端不開遊戲視窗）">遊玩</button>
+            <button type="button" class="btn btn-sm" onclick='loadLibraryGame(${JSON.stringify(g.game_dir)})' data-tip="切換工作台至此遊戲並載入其獨立快取與術語表">載入</button>
             ${dlBtn}
-            <button class="btn btn-ghost" style="padding:4px 8px;font-size:12px" onclick='pickLocalCover(${JSON.stringify(g.id)})'>本地封面</button>
-            <button class="btn btn-ghost" style="padding:4px 8px;font-size:12px" onclick='removeLibraryGame(${JSON.stringify(g.id)})'>移除</button>
+            <button type="button" class="btn btn-sm" onclick='pickLocalCover(${JSON.stringify(g.id)})' data-tip="從本機上傳自訂封面圖片">封面</button>
+            <button type="button" class="btn btn-sm" onclick='removeLibraryGame(${JSON.stringify(g.id)})' data-tip="僅從書庫清單移除，不刪除硬碟遊戲檔">移除</button>
           </div>
         </td>
       `;
@@ -756,7 +2515,8 @@ async function fetchLibraryCover(gameId) {
   try {
     await api("/api/library/fetch_cover", "POST", { id: gameId });
     await refreshLibrary();
-  } catch (e) { alert(e.message); }
+    showToast("封面下載完成", "ok");
+  } catch (e) { showNotice(e.message, "抓取封面失敗"); }
 }
 
 function pickLocalCover(gameId) {
@@ -774,7 +2534,8 @@ function pickLocalCover(gameId) {
           data_base64: reader.result,
         });
         await refreshLibrary();
-      } catch (e) { alert(e.message); }
+        showToast("封面已更新", "ok");
+      } catch (e) { showNotice(e.message, "上傳封面失敗"); }
     };
     reader.readAsDataURL(file);
   };
@@ -784,80 +2545,78 @@ function pickLocalCover(gameId) {
 async function addLibraryGame() {
   const inp = document.getElementById("lib-add-dir");
   const gdir = inp.value.trim();
-  if (!gdir) return alert("請輸入遊戲目錄路徑");
+  if (!gdir) return showToast("請先輸入遊戲目錄路徑", "err");
   try {
     await api("/api/library/add", "POST", { game_dir: gdir });
     inp.value = "";
     await refreshLibrary();
-  } catch (e) { alert(e.message); }
+    showToast("已加入書庫", "ok");
+  } catch (e) { showNotice(e.message, "加入失敗"); }
 }
 
 async function removeLibraryGame(id) {
   try {
     await api("/api/library/remove", "POST", { id });
     await refreshLibrary();
-  } catch (e) { alert(e.message); }
+    showToast("已從書庫移除");
+  } catch (e) { showNotice(e.message, "移除失敗"); }
 }
 
 async function loadLibraryGame(gameDir) {
   document.getElementById("game_dir").value = gameDir;
-  const firstTabBtn = document.querySelector(".tab-btn");
-  switchTab("main", firstTabBtn);
+  const mainNav = document.querySelector('.nav-link[data-tab="main"]');
+  switchTab("main", mainNav);
   await scanGame();
 }
 
-async function launchLibraryGame(gameDir) {
-  try {
-    await api("/api/launch_game", "POST", { game_dir: gameDir });
-  } catch (e) { alert(e.message); }
-}
-
 async function playInBrowser(gameId) {
-  const win = window.open("about:blank", "_blank");
   try {
-    let st = LAN_STATUS;
-    if (!st.running) {
-      const port = Number(document.getElementById("lan-port").value || 8888);
-      st = await api("/api/lan/start", "POST", { port });
-      renderLanStatus(st);
-    }
-    const activePort = st.port || Number(document.getElementById("lan-port").value || 8888);
-    const host = window.location.hostname || "127.0.0.1";
-    const localUrl = `http://${host}:${activePort}/play/${gameId}/`;
-    if (win && !win.closed) {
-      win.location.href = localUrl;
-    } else {
-      openModal("網頁試玩連結", `瀏覽器封鎖了自動彈窗，請直接點擊下方連結開啟遊戲：<br><br><a href="${escapeHtml(localUrl)}" target="_blank" style="color:#38bdf8;font-weight:bold">${escapeHtml(localUrl)}</a>`);
-    }
+    await api("/api/lan/start", "POST", {});
+    window.location.href = `/play/${encodeURIComponent(gameId)}/`;
   } catch (e) {
-    if (win && !win.closed) win.close();
-    alert(e.message);
+    showNotice(e.message, "無法開啟試玩");
   }
 }
 
 async function init() {
-  MODELS = await api("/api/models");
-  for (const selId of ["model", "polish_model"]) {
-    const sel = document.getElementById(selId);
-    for (const m of MODELS) {
-      const opt = document.createElement("option");
-      opt.value = m.model_id;
-      opt.textContent = m.label;
-      sel.appendChild(opt);
-    }
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
+  const catalogs = await api("/api/models");
   const cfg = await api("/api/config");
+  renderAllModelSelects(catalogs, cfg);
   applyConfig(cfg);
+
   for (const id of FIELDS) {
     const el = document.getElementById(id);
-    if (el) el.addEventListener("change", () => saveConfig().catch(() => {}));
+    if (!el) continue;
+    if (id === "game_dir") {
+      el.addEventListener("input", updateClearDirBtn);
+      el.addEventListener("change", () => {
+        updateExportLinks();
+        updateClearDirBtn();
+        resetEditorSelection();
+      });
+    } else if (id === "api_base" || id === "api_keys_raw") {
+      el.addEventListener("input", scheduleModelDiscover);
+      el.addEventListener("change", () => {
+        saveConfig().catch(() => {});
+        scheduleModelDiscover();
+      });
+    } else {
+      el.addEventListener("change", () => saveConfig().catch(() => {}));
+    }
+  }
+
+  if (cfg.api_keys_raw && cfg.api_keys_raw.trim()) {
+    discoverModels(true).catch(() => {});
   }
   if (cfg.game_dir && cfg.game_dir.trim()) {
     scanGame().catch(() => {});
   }
   refreshLanStatus();
   refreshLibrary();
-  setInterval(pollStatus, 900);
+  setInterval(pollStatus, 1000);
 }
 init();
 </script>
