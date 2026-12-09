@@ -57,22 +57,30 @@ Write-Host "Creating Track 1 Core Hot-Update ZIP -> $CoreZip"
 Compress-Archive -Path (Join-Path $CoreStage "app") -DestinationPath $CoreZip -CompressionLevel Optimal
 
 # 3. Download pinned Node.js x64 portable runtime (only node.exe is needed!)
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $NodeZip = Join-Path $CacheDir "node-v$NodeVersion-win-x64.zip"
 $NodeUrl = "https://nodejs.org/dist/v$NodeVersion/node-v$NodeVersion-win-x64.zip"
 if (-not (Test-Path $NodeZip)) {
   Write-Host "Downloading Node.js v$NodeVersion (win-x64)..."
-  Invoke-WebRequest -Uri $NodeUrl -OutFile $NodeZip
+  Invoke-WebRequest -Uri $NodeUrl -OutFile $NodeZip -UseBasicParsing
 }
 $NodeExtract = Join-Path $CacheDir "node-extract"
 if (Test-Path $NodeExtract) { Remove-Item -Recurse -Force $NodeExtract }
 Expand-Archive -Path $NodeZip -DestinationPath $NodeExtract -Force
-Copy-Item -Force (Join-Path $NodeExtract "node-v$NodeVersion-win-x64\node.exe") (Join-Path $StageDir "node\node.exe")
+$NodeDest = Join-Path $StageDir "node\node.exe"
+Copy-Item -Force (Join-Path $NodeExtract "node-v$NodeVersion-win-x64\node.exe") $NodeDest
+if ((Get-Item $NodeDest).Length -lt 1000000) {
+  throw "Downloaded node.exe appears corrupted or incomplete"
+}
 
 # 4. Download pinned cloudflared-windows-amd64.exe for zero-CLI One-Click External HTTPS Tunnel
 $CfDest = Join-Path $StageDir "bin\cloudflared.exe"
 $CfUrl = "https://github.com/cloudflare/cloudflared/releases/download/$CloudflaredVersion/cloudflared-windows-amd64.exe"
 Write-Host "Downloading cloudflared v$CloudflaredVersion (win-x64)..."
-Invoke-WebRequest -Uri $CfUrl -OutFile $CfDest
+Invoke-WebRequest -Uri $CfUrl -OutFile $CfDest -UseBasicParsing
+if ((Get-Item $CfDest).Length -lt 1000000) {
+  throw "Downloaded cloudflared.exe appears corrupted or incomplete"
+}
 
 # 5. Generate FapTool.ico from web_ui/icons/pwa-512x512.png using .NET System.Drawing
 $IconPng = Join-Path $Root "web_ui\icons\pwa-512x512.png"

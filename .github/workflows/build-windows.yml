@@ -1,12 +1,22 @@
-name: Build Portable Windows Dual-Track Release
+name: Release FapTool Windows Portable (Dual-Track)
 
 on:
   workflow_dispatch:
     inputs:
       release_notes:
-        description: '本次發行說明（選填）'
+        description: '本次發行說明（選填，將寫入 update-manifest.json 與 Release 頁面）'
         required: false
         default: ''
+      draft:
+        description: '建立為草稿發行（Draft）'
+        type: boolean
+        required: false
+        default: false
+      prerelease:
+        description: '標記為預發行版本（Pre-release）'
+        type: boolean
+        required: false
+        default: false
   push:
     branches:
       - main
@@ -18,11 +28,12 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: faptool-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  build-windows-portable:
+  release-windows-portable:
+    name: Build & Publish Windows Portable Dual-Track Release
     runs-on: windows-latest
 
     steps:
@@ -37,25 +48,108 @@ jobs:
       - name: Install dependencies
         run: npm install
 
+      - name: Verify Version Alignment & Read Metadata
+        id: ver
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pkg = Get-Content -Path "package.json" -Raw | ConvertFrom-Json
+          $version = ([string]$pkg.version).Trim()
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            throw "package.json is missing version"
+          }
+
+          $updaterSrc = Get-Content -Path "src/lib/updater.ts" -Raw
+          if ($updaterSrc -notmatch "export\s+const\s+APP_VERSION\s*=\s*'([^']+)'") {
+            throw "Could not parse APP_VERSION from src/lib/updater.ts"
+          }
+          $appVersion = $Matches[1].Trim()
+          if ($appVersion -ne $version) {
+            throw "Version mismatch: package.json ($version) != src/lib/updater.ts APP_VERSION ($appVersion)"
+          }
+
+          $runtimeVersion = "1"
+          if ($updaterSrc -match "export\s+const\s+RUNTIME_VERSION\s*=\s*'([^']+)'") {
+            $runtimeVersion = $Matches[1].Trim()
+          }
+
+          $expectedTag = "v$version"
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne $expectedTag) {
+            throw "Git tag ($env:GITHUB_REF_NAME) does not match package.json version ($expectedTag)"
+          }
+
+          echo "version=$version" >> $env:GITHUB_OUTPUT
+          echo "runtime_version=$runtimeVersion" >> $env:GITHUB_OUTPUT
+          echo "tag=$expectedTag" >> $env:GITHUB_OUTPUT
+          Write-Host "Verified release version: $expectedTag (runtime r$runtimeVersion)" -ForegroundColor Green
+
       - name: Type-check & Unit Tests
         run: |
           npm run lint
           npm test
 
-      - name: Read Version from package.json
-        id: ver
-        shell: pwsh
-        run: |
-          $pkg = Get-Content -Path "package.json" -Raw | ConvertFrom-Json
-          $version = [string]$pkg.version
-          echo "version=$version" >> $env:GITHUB_OUTPUT
-          echo "tag=v$version" >> $env:GITHUB_OUTPUT
-
       - name: Package Portable Dual-Track ZIPs & Update Manifest
         shell: pwsh
+        env:
+          RELEASE_NOTES_INPUT: ${{ github.event.inputs.release_notes }}
         run: |
-          $notes = "${{ github.event.inputs.release_notes }}"
+          $ErrorActionPreference = "Stop"
+          $notes = if ($env:RELEASE_NOTES_INPUT) { $env:RELEASE_NOTES_INPUT.Trim() } else { "" }
           ./scripts/package-windows.ps1 -ReleaseNotes $notes
+
+      - name: Verify Release Artifacts & Compose Release Notes
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          RUNTIME_VERSION: ${{ steps.ver.outputs.runtime_version }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          RELEASE_NOTES_INPUT: ${{ github.event.inputs.release_notes }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:RELEASE_VERSION
+          $rt = $env:RUNTIME_VERSION
+          $tag = $env:RELEASE_TAG
+
+          $fullZip = "release/FapTool-v$ver-win-x64-portable.zip"
+          $coreZip = "release/faptool-core-v$ver.zip"
+          $manifest = "release/update-manifest.json"
+          $sums = "release/SHA256SUMS.txt"
+
+          foreach ($f in @($fullZip, $coreZip, $manifest, $sums)) {
+            if (-not (Test-Path $f)) {
+              throw "Missing expected release artifact: $f"
+            }
+          }
+
+          $shaText = (Get-Content -Path $sums -Raw).Trim()
+          $customNotes = if ($env:RELEASE_NOTES_INPUT) { $env:RELEASE_NOTES_INPUT.Trim() } else { "" }
+
+          $lines = New-Object System.Collections.Generic.List[string]
+          $lines.Add("## FapTool $tag (Windows x64 免安裝隨身版)")
+          $lines.Add("")
+          if ($customNotes) {
+            $lines.Add("### 本次更新重點")
+            $lines.Add($customNotes)
+            $lines.Add("")
+          }
+          $lines.Add("### 下載與使用方式")
+          $lines.Add("1. **首次使用／完整隨身版**：下載 ``FapTool-v$ver-win-x64-portable.zip``，解壓縮至任意資料夾後直接雙擊 ``FapTool.exe`` 啟動（內建 Node.js 與 ``cloudflared.exe``，免安裝）。")
+          $lines.Add("2. **既有隨身版快速更新**：開啟 FapTool 工作台右上角「更新」按鈕即可自動偵測並透過雙軌更新（Track 1 核心包 ``faptool-core-v$ver.zip`` 約 2 MB，完整保留 ``./data/`` 個人設定與 API Key）。")
+          $lines.Add("")
+          $lines.Add("### 發行資訊")
+          $lines.Add("- 版本：``$tag``（Runtime ``r$rt``）")
+          $lines.Add("- 隱私隔離檢查：已通過（不含任何個人設定、API Key、遊戲快取或憑證）")
+          $lines.Add("")
+          $lines.Add("### SHA-256 校驗碼")
+          $lines.Add('```text')
+          $lines.Add($shaText)
+          $lines.Add('```')
+
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Get-Location) "release/RELEASE_NOTES.md"),
+            ($lines -join "`n"),
+            (New-Object System.Text.UTF8Encoding($false))
+          )
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
@@ -68,16 +162,19 @@ jobs:
             release/SHA256SUMS.txt
           retention-days: 30
 
-      - name: Publish GitHub Release (Downloadable Portable Package)
+      - name: Publish GitHub Release (Downloadable Portable & Auto-Update Assets)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: FapTool ${{ steps.ver.outputs.tag }} (Windows 免安裝隨身版)
           target_commitish: ${{ github.sha }}
-          make_latest: true
+          body_path: release/RELEASE_NOTES.md
+          draft: ${{ github.event.inputs.draft == 'true' }}
+          prerelease: ${{ github.event.inputs.prerelease == 'true' }}
+          make_latest: ${{ github.event.inputs.prerelease != 'true' && github.event.inputs.draft != 'true' }}
+          generate_release_notes: true
           files: |
             release/FapTool-v*-win-x64-portable.zip
             release/faptool-core-v*.zip
             release/update-manifest.json
             release/SHA256SUMS.txt
-          generate_release_notes: true

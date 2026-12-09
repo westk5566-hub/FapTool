@@ -1557,11 +1557,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.7.0 release readiness: topbar amber Usage Guide button, 6 guide chapters, and version alignment', async () => {
+test('v2.8.0 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.7.0');
-  assert.equal(APP_VERSION, '2.7.0');
+  assert.equal(pkg.version, '2.8.0');
+  assert.equal(APP_VERSION, '2.8.0');
 
   const html = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
   assert.ok(html.includes('id="btn-topbar-guide"'));
@@ -1573,6 +1573,20 @@ test('v2.7.0 release readiness: topbar amber Usage Guide button, 6 guide chapter
   assert.ok(html.includes('4. 寫回、字型與外掛'));
   assert.ok(html.includes('5. 遠端連線遊玩'));
   assert.ok(html.includes('6. 隨身版、更新與排錯'));
+
+  const workflow = fs.readFileSync(
+    path.resolve(process.cwd(), '.github', 'workflows', 'build-windows.yml'),
+    'utf8',
+  );
+  assert.ok(workflow.includes('workflow_dispatch:'));
+  assert.ok(workflow.includes("tags:\n      - 'v*'"));
+  assert.ok(workflow.includes('contents: write'));
+  assert.ok(workflow.includes('softprops/action-gh-release@v2'));
+  assert.ok(workflow.includes('release/FapTool-v*-win-x64-portable.zip'));
+  assert.ok(workflow.includes('release/faptool-core-v*.zip'));
+  assert.ok(workflow.includes('release/update-manifest.json'));
+  assert.ok(workflow.includes('release/SHA256SUMS.txt'));
+  assert.ok(workflow.includes('RELEASE_NOTES_INPUT'));
 });
 
 test('DeepSeek fallback model rescues failed main translations and hands off to Pass 2 Polish Model cleanly', async () => {
