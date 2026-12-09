@@ -1574,10 +1574,9 @@ test('v2.8.0 release readiness: version alignment, Usage Guide chapters, and Git
   assert.ok(html.includes('5. 遠端連線遊玩'));
   assert.ok(html.includes('6. 隨身版、更新與排錯'));
 
-  const workflow = fs.readFileSync(
-    path.resolve(process.cwd(), '.github', 'workflows', 'build-windows.yml'),
-    'utf8',
-  );
+  const workflow = fs
+    .readFileSync(path.resolve(process.cwd(), '.github', 'workflows', 'build-windows.yml'), 'utf8')
+    .replace(/\r\n/g, '\n');
   assert.ok(workflow.includes('workflow_dispatch:'));
   assert.ok(workflow.includes("tags:\n      - 'v*'"));
   assert.ok(workflow.includes('contents: write'));
