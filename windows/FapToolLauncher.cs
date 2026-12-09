@@ -172,6 +172,7 @@ namespace FapToolLauncher
             _installRoot = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
             // Portable-only architecture: store user data inside ./data alongside FapTool.exe
             _dataDir = Path.Combine(_installRoot, "data");
+            EnsurePortableMarker();
 
             _statusItem = new ToolStripMenuItem("背景伺服器啟動中...") { Enabled = false };
             _checkUpdateItem = new ToolStripMenuItem("檢查私人更新...", null, (s, e) => Program.OpenAppWindowOrBrowser(GetWorkbenchUrl() + "#update"));
@@ -252,6 +253,22 @@ namespace FapToolLauncher
             }
         }
 
+        private void EnsurePortableMarker()
+        {
+            try
+            {
+                string flagPath = Path.Combine(_installRoot, "portable.flag");
+                if (!File.Exists(flagPath))
+                {
+                    File.WriteAllText(flagPath, "Portable mode enabled: user data is stored in ./data", new UTF8Encoding(false));
+                }
+            }
+            catch
+            {
+                // ignore if install root is temporarily read-only
+            }
+        }
+
         private void OpenDataFolder()
         {
             try
@@ -294,7 +311,9 @@ namespace FapToolLauncher
             {
                 FileName = nodeExe,
                 Arguments = "\"" + serverJs + "\"",
-                WorkingDirectory = Path.Combine(_installRoot, "app"),
+                // CRITICAL: Keep WorkingDirectory at _installRoot (NOT _installRoot\app) so
+                // Windows does NOT lock the `app` directory with EBUSY during Track 1 hot-updates.
+                WorkingDirectory = _installRoot,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden,
@@ -302,6 +321,7 @@ namespace FapToolLauncher
                 RedirectStandardError = true
             };
             psi.EnvironmentVariables["FAPTOOL_PACKAGED"] = "1";
+            psi.EnvironmentVariables["FAPTOOL_PORTABLE"] = "1";
             psi.EnvironmentVariables["FAPTOOL_AUTO_PORT"] = "1";
             psi.EnvironmentVariables["PORT"] = "3000";
             psi.EnvironmentVariables["HOST"] = "0.0.0.0";
@@ -424,16 +444,25 @@ namespace FapToolLauncher
                 "  if (-not (Get-Process -Id " + currentPid + " -ErrorAction SilentlyContinue)) { break }\n" +
                 "  Start-Sleep -Milliseconds 250\n" +
                 "}\n" +
-                "Start-Sleep -Milliseconds 300\n" +
+                "Start-Sleep -Milliseconds 400\n" +
                 "$skip = @('data', 'portable.flag', '.update_full_stage', '.update_full_pending.json')\n" +
                 "Get-ChildItem -Path $stage -Force | ForEach-Object {\n" +
                 "  if ($skip -contains $_.Name.ToLower()) { return }\n" +
                 "  $dest = Join-Path $root $_.Name\n" +
-                "  if ($_.PSIsContainer) {\n" +
-                "    if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }\n" +
-                "    Copy-Item -Recurse -Force $_.FullName $dest\n" +
-                "  } else {\n" +
-                "    Copy-Item -Force $_.FullName $dest\n" +
+                "  for ($try = 0; $try -lt 8; $try++) {\n" +
+                "    $ok = $true\n" +
+                "    try {\n" +
+                "      if ($_.PSIsContainer) {\n" +
+                "        if (Test-Path $dest) { Remove-Item -Recurse -Force $dest -ErrorAction Stop }\n" +
+                "        Copy-Item -Recurse -Force $_.FullName $dest -ErrorAction Stop\n" +
+                "      } else {\n" +
+                "        Copy-Item -Force $_.FullName $dest -ErrorAction Stop\n" +
+                "      }\n" +
+                "    } catch {\n" +
+                "      $ok = $false\n" +
+                "      Start-Sleep -Milliseconds 350\n" +
+                "    }\n" +
+                "    if ($ok) { break }\n" +
                 "  }\n" +
                 "}\n" +
                 "Remove-Item -Recurse -Force $stage\n" +

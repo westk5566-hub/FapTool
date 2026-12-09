@@ -122,11 +122,11 @@ if ($LASTEXITCODE -ne 0) {
   throw "csc.exe compilation failed with exit code $LASTEXITCODE"
 }
 
-# Copy documentation & portable marker
+# Copy documentation (do NOT pack portable.flag inside the ZIP so Track 2 updates pass protected-file checks;
+# FapTool.exe sets FAPTOOL_PORTABLE=1 and auto-creates portable.flag on first launch while preserving existing ./data)
 if (Test-Path (Join-Path $Root "FEATURES_AND_GUIDE.md")) {
   Copy-Item -Force (Join-Path $Root "FEATURES_AND_GUIDE.md") (Join-Path $StageDir "使用說明.md")
 }
-Set-Content -Path (Join-Path $StageDir "portable.flag") -Value "Portable mode enabled: user data is stored in ./data" -Encoding UTF8
 
 # 7. Build Track 2 Full Portable ZIP
 $FullAssetName = "FapTool-v$Version-win-x64-portable.zip"

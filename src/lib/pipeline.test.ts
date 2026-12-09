@@ -1558,11 +1558,12 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.9.0 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
-  const { APP_VERSION } = await import('./updater');
+test('v2.9.1 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+  const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.9.0');
-  assert.equal(APP_VERSION, '2.9.0');
+  assert.equal(pkg.version, '2.9.1');
+  assert.equal(APP_VERSION, '2.9.1');
+  assert.equal(RUNTIME_VERSION, '2');
 
   const html = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
   assert.ok(html.includes('id="btn-topbar-guide"'));
@@ -1888,43 +1889,71 @@ test('mobile F6 speed-up attaches asynchronously for RPG Maker MZ, survives late
     // 1. Run QoL BEFORE RPG Maker MZ engine globals exist (exact __r18_qol_auto.js async boot order!)
     vm.runInNewContext(code, sandbox);
     const api = (sandbox.window as Record<string, unknown>).__R18_QOL_API__ as {
+      ensureHooks: () => boolean;
       cycleSpeed: () => number;
-      getState: () => { hooksInstalled: boolean; speed: number };
+      getState: () => { hooksInstalled: boolean; speedHookMode: string; speed: number };
     };
     assert.equal(api.getState().hooksInstalled, false);
 
-    // 2. Simulate RPG Maker MZ js/main.js finishing async script loading AFTER QoL loaded
-    let sceneUpdateTicks = 0;
-    let frameCountTicks = 0;
-    sandbox.Graphics = { frameCount: 0 };
-    sandbox.Scene_Boot = function () {};
-    (sandbox.Scene_Boot as unknown as { prototype: Record<string, unknown> }).prototype = {
-      updateDocumentTitle() {},
-    };
+    // 2. Core classes appear while plugins are still loading (SceneManager._scene is still null!)
+    // QoL MUST wait until SceneManager._scene exists so it NEVER wraps mid-plugin-load!
+    class MockBoot {}
+    class MockMap {
+      isStarted() {
+        return true;
+      }
+      isBusy() {
+        return false;
+      }
+    }
+    sandbox.Scene_Boot = MockBoot;
     sandbox.SceneManager = {
-      _scene: { isBusy: () => false },
-      updateFrameCount() {
-        frameCountTicks++;
-        (sandbox.Graphics as { frameCount: number }).frameCount++;
+      _scene: null as unknown,
+      _nextScene: null as unknown,
+      isGameActive: () => true,
+      determineRepeatNumber(dt: number) {
+        return dt >= 1 ? 1 : 0;
       },
-      changeScene() {},
-      updateScene() {
-        sceneUpdateTicks++;
-      },
+      updateScene() {},
     };
     sandbox.Window_Message = function () {};
     (sandbox.Window_Message as unknown as { prototype: Record<string, unknown> }).prototype = {
       updateShowFast() {},
-      updateWait() {
-        return false;
-      },
     };
+    assert.equal(api.ensureHooks(), false, 'Must not hook before SceneManager._scene is booted');
 
-    // 3. Tap F6 / mobile speed button -> hooks attach automatically & cycle 1.5x -> 2x -> 3x!
+    // 3. Game boots Scene_Boot -> hooks attach ONCE in native MZ mode (mz_repeat),
+    // but Scene_Boot itself is NEVER accelerated!
+    (sandbox.SceneManager as { _scene: unknown })._scene = new MockBoot();
     assert.equal(api.cycleSpeed(), 1.5);
     assert.equal(api.getState().hooksInstalled, true);
+    assert.equal(api.getState().speedHookMode, 'mz_repeat');
     assert.equal(api.cycleSpeed(), 2);
     assert.equal(api.cycleSpeed(), 3);
+    assert.equal(
+      (sandbox.SceneManager as { determineRepeatNumber: (dt: number) => number }).determineRepeatNumber(1),
+      1,
+      'Must NOT accelerate during Scene_Boot',
+    );
+
+    // 4. Transition to active Scene_Map -> determineRepeatNumber cleanly returns 3 at 3x,
+    // returns 0 on 120Hz idle frame (dt=0), and drops to 1 whenever _nextScene is queued!
+    (sandbox.SceneManager as { _scene: unknown })._scene = new MockMap();
+    assert.equal(
+      (sandbox.SceneManager as { determineRepeatNumber: (dt: number) => number }).determineRepeatNumber(1),
+      3,
+    );
+    assert.equal(
+      (sandbox.SceneManager as { determineRepeatNumber: (dt: number) => number }).determineRepeatNumber(0),
+      0,
+    );
+    (sandbox.SceneManager as { _nextScene: unknown })._nextScene = new MockMap();
+    assert.equal(
+      (sandbox.SceneManager as { determineRepeatNumber: (dt: number) => number }).determineRepeatNumber(1),
+      1,
+      'Must pause acceleration during scene transition (_nextScene)',
+    );
+    (sandbox.SceneManager as { _nextScene: unknown })._nextScene = null;
 
     // Verify outer mobile toast & parent postMessage received the state update
     assert.ok(outerToasts.some((t) => t.includes('3x')));
@@ -1934,31 +1963,100 @@ test('mobile F6 speed-up attaches asynchronously for RPG Maker MZ, survives late
       ),
     );
 
-    // One engine frame at 3x MUST run updateScene 3 times & advance frameCount!
-    (sandbox.SceneManager as { updateScene: () => void }).updateScene();
-    assert.equal(sceneUpdateTicks, 3);
-    assert.equal(frameCountTicks, 2);
-
-    // Window_Message shows fast and shortens wait count at 3x
+    // Window_Message sets _showFast at 3x without mutating _waitCount
     const msgWin = { _showFast: false, _waitCount: 12 };
     ((sandbox.Window_Message as unknown as { prototype: Record<string, (this: typeof msgWin) => void> }).prototype).updateShowFast.call(msgWin);
-    ((sandbox.Window_Message as unknown as { prototype: Record<string, (this: typeof msgWin) => void> }).prototype).updateWait.call(msgWin);
     assert.equal(msgWin._showFast, true);
-    assert.equal(msgWin._waitCount, 4);
+    assert.equal(msgWin._waitCount, 12);
 
-    // 4. Simulate a late third-party plugin overwriting SceneManager.updateScene
-    let thirdPartyTicks = 0;
-    (sandbox.SceneManager as { updateScene: () => void }).updateScene = function () {
-      thirdPartyTicks++;
+    // 5. Verify RPG Maker MV path (no determineRepeatNumber): NEVER calls changeScene(),
+    // stops immediately on scene transition, and self-heals to 1x if a plugin throws!
+    const mvSandbox: Record<string, unknown> = {
+      document: {
+        title: 'MV Test',
+        body: null,
+        documentElement: null,
+        addEventListener: () => {},
+        getElementById: () => null,
+      },
+      setInterval: (fn: () => void, ms: number) => {
+        const id = setInterval(fn, ms);
+        timers.push(id);
+        return id;
+      },
+      clearInterval,
+      setTimeout,
+      clearTimeout,
     };
-    // Cycle 3x -> 1x -> 1.5x -> 2x: QoL must detect missing wrapper and re-wrap!
-    assert.equal(api.cycleSpeed(), 1);
-    assert.equal(api.cycleSpeed(), 1.5);
-    assert.equal(api.cycleSpeed(), 2);
-    (sandbox.SceneManager as { updateScene: () => void }).updateScene();
-    assert.equal(thirdPartyTicks, 2);
+    const mvToasts: string[] = [];
+    mvSandbox.window = {
+      parent: {
+        __R18_QOL_OUTER__: true,
+        __R18_SHOW_OUTER_TOAST__: (t: string) => mvToasts.push(t),
+        postMessage: () => {},
+      },
+      location: { origin: 'http://localhost:3000' },
+      addEventListener: () => {},
+    };
+    let mvSceneUpdates = 0;
+    let mvChangeSceneCalls = 0;
+    let mvThrowOnSecondTick = false;
+    let mvQueueTransitionOnFirstTick = false;
+    const mvScene = {
+      isStarted: () => true,
+      isBusy: () => false,
+      update() {
+        mvSceneUpdates++;
+        if (mvQueueTransitionOnFirstTick && mvSceneUpdates === 1) {
+          (mvSandbox.SceneManager as { _nextScene: unknown })._nextScene = {};
+        }
+        if (mvThrowOnSecondTick && mvSceneUpdates === 2) {
+          throw new Error('Third-party plugin error during extra tick');
+        }
+      },
+    };
+    mvSandbox.SceneManager = {
+      _scene: mvScene,
+      _nextScene: null as unknown,
+      isCurrentSceneStarted: () => true,
+      changeScene() {
+        mvChangeSceneCalls++;
+      },
+      updateScene() {
+        mvScene.update();
+      },
+    };
+    vm.runInNewContext(code, mvSandbox);
+    const mvApi = (mvSandbox.window as Record<string, unknown>).__R18_QOL_API__ as {
+      cycleSpeed: () => number;
+      getState: () => { hooksInstalled: boolean; speedHookMode: string; speed: number };
+    };
+    assert.equal(mvApi.getState().speedHookMode, 'mv_scene_update');
+    mvApi.cycleSpeed(); // 1.5x
+    mvApi.cycleSpeed(); // 2x
+    mvApi.cycleSpeed(); // 3x
 
-    // 5. Play shell renders one-tap #speed-toggle dock button & state sync bridge
+    // Normal MV frame at 3x runs 3 scene updates and ZERO changeScene() calls!
+    (mvSandbox.SceneManager as { updateScene: () => void }).updateScene();
+    assert.equal(mvSceneUpdates, 3);
+    assert.equal(mvChangeSceneCalls, 0);
+
+    // If tick 1 queues _nextScene, extra ticks MUST stop immediately (only 1 update)!
+    mvSceneUpdates = 0;
+    mvQueueTransitionOnFirstTick = true;
+    (mvSandbox.SceneManager as { updateScene: () => void }).updateScene();
+    assert.equal(mvSceneUpdates, 1);
+    mvQueueTransitionOnFirstTick = false;
+    (mvSandbox.SceneManager as { _nextScene: unknown })._nextScene = null;
+
+    // If a plugin throws on extra tick 2, QoL MUST catch it (no crash!) and revert to 1x!
+    mvSceneUpdates = 0;
+    mvThrowOnSecondTick = true;
+    (mvSandbox.SceneManager as { updateScene: () => void }).updateScene();
+    assert.equal(mvApi.getState().speed, 1);
+    assert.ok(mvToasts.some((t) => t.includes('自動恢復 1x')));
+
+    // 6. Play shell renders one-tap #speed-toggle dock button & state sync bridge
     const playHtml = renderPlayShellHtml('demo_mz', 'MZ Test', { engine: 'MZ', initialSaveCount: 1 });
     assert.ok(playHtml.includes('id="speed-toggle"'));
     assert.ok(playHtml.includes('id="btn-qol-speed"'));
@@ -1968,3 +2066,95 @@ test('mobile F6 speed-up attaches asynchronously for RPG Maker MZ, survives late
     for (const id of timers) clearInterval(id);
   }
 });
+
+test('Windows updater EBUSY lock resilience: chdir release, transient retry, in-place fallback, and Track 2 launcher/packager fixes', async () => {
+  const { atomicSwapAppDirectory, safeExtractZipToDir } = await import('./updater');
+  const { default: JSZip } = await import('jszip');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-ebusy-'));
+  try {
+    const installRoot = path.join(tmpRoot, 'FapTool');
+    const appDir = path.join(installRoot, 'app');
+    const stage1 = path.join(installRoot, '.stage1');
+    fs.mkdirSync(path.join(appDir, 'web_ui'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'server.cjs'), '// old-v2.8.0', 'utf8');
+    fs.writeFileSync(path.join(appDir, 'stale.txt'), 'remove-me', 'utf8');
+    fs.writeFileSync(path.join(appDir, 'web_ui', 'index.html'), 'old-ui', 'utf8');
+
+    fs.mkdirSync(path.join(stage1, 'web_ui'), { recursive: true });
+    fs.writeFileSync(path.join(stage1, 'server.cjs'), '// new-v2.9.1', 'utf8');
+    fs.writeFileSync(path.join(stage1, 'web_ui', 'index.html'), 'new-ui', 'utf8');
+
+    // Case 1: Node CWD is inside `app` + rename throws transient EBUSY once -> chdir to installRoot & retry succeeds!
+    const chdirLog: string[] = [];
+    let renameAttempts = 0;
+    const res1 = atomicSwapAppDirectory(installRoot, stage1, {
+      getCwd: () => appDir,
+      chdir: (dir) => chdirLog.push(dir),
+      sleepMs: () => {},
+      renameSync: (from, to) => {
+        renameAttempts += 1;
+        if (renameAttempts === 1) {
+          const e = new Error(`EBUSY: resource busy or locked, rename '${from}' -> '${to}'`) as NodeJS.ErrnoException;
+          e.code = 'EBUSY';
+          throw e;
+        }
+        fs.renameSync(from, to);
+      },
+    });
+    assert.equal(res1.mode, 'rename');
+    assert.deepEqual(chdirLog, [path.resolve(installRoot)]);
+    assert.equal(fs.readFileSync(path.join(appDir, 'server.cjs'), 'utf8'), '// new-v2.9.1');
+    assert.equal(fs.readFileSync(path.join(installRoot, 'app.bak', 'server.cjs'), 'utf8'), '// old-v2.8.0');
+
+    // Case 2: External Explorer/Antivirus permanently locks `app` directory rename with EBUSY ->
+    // falls back cleanly to copy-backup + in-place mirror sync & removes stale files!
+    const stage2 = path.join(installRoot, '.stage2');
+    fs.mkdirSync(path.join(stage2, 'web_ui'), { recursive: true });
+    fs.writeFileSync(path.join(stage2, 'server.cjs'), '// new-v2.9.2', 'utf8');
+    fs.writeFileSync(path.join(stage2, 'web_ui', 'index.html'), 'new-ui-2', 'utf8');
+    fs.writeFileSync(path.join(appDir, 'obsolete.txt'), 'old-file', 'utf8');
+
+    const res2 = atomicSwapAppDirectory(installRoot, stage2, {
+      getCwd: () => installRoot,
+      chdir: () => {},
+      sleepMs: () => {},
+      renameSync: (from, to) => {
+        const e = new Error(`EBUSY: resource busy or locked, rename '${from}' -> '${to}'`) as NodeJS.ErrnoException;
+        e.code = 'EBUSY';
+        throw e;
+      },
+    });
+    assert.equal(res2.mode, 'inplace_fallback');
+    assert.equal(fs.readFileSync(path.join(appDir, 'server.cjs'), 'utf8'), '// new-v2.9.2');
+    assert.equal(fs.readFileSync(path.join(appDir, 'web_ui', 'index.html'), 'utf8'), 'new-ui-2');
+    assert.equal(fs.existsSync(path.join(appDir, 'obsolete.txt')), false);
+    assert.equal(fs.readFileSync(path.join(installRoot, 'app.bak', 'server.cjs'), 'utf8'), '// new-v2.9.1');
+
+    // Case 3: Track 2 ZIP extraction with skipPortableFlag safely skips portable.flag while still blocking data/
+    const zipWithFlag = new JSZip();
+    zipWithFlag.file('FapTool.exe', 'EXE');
+    zipWithFlag.file('portable.flag', 'should-be-skipped');
+    const flagBuf = await zipWithFlag.generateAsync({ type: 'nodebuffer' });
+    const extractDir = path.join(tmpRoot, 'extract-t2');
+    const files = await safeExtractZipToDir(flagBuf, extractDir, {
+      rejectProtectedData: true,
+      skipPortableFlag: true,
+    });
+    assert.deepEqual(files, ['FapTool.exe']);
+    assert.equal(fs.existsSync(path.join(extractDir, 'portable.flag')), false);
+
+    // Case 4: Verify FapToolLauncher.cs uses _installRoot as WorkingDirectory (not app) and sets FAPTOOL_PORTABLE=1
+    const launcherSrc = fs.readFileSync(path.resolve(process.cwd(), 'windows', 'FapToolLauncher.cs'), 'utf8');
+    assert.ok(launcherSrc.includes('WorkingDirectory = _installRoot,'));
+    assert.equal(launcherSrc.includes('WorkingDirectory = Path.Combine(_installRoot, "app")'), false);
+    assert.ok(launcherSrc.includes('psi.EnvironmentVariables["FAPTOOL_PORTABLE"] = "1";'));
+    assert.ok(launcherSrc.includes('EnsurePortableMarker();'));
+
+    // Case 5: Verify package-windows.ps1 does NOT pack portable.flag into Full Portable ZIP (so old v2.7/v2.8 installs upgrade cleanly via Track 2)
+    const psSrc = fs.readFileSync(path.resolve(process.cwd(), 'scripts', 'package-windows.ps1'), 'utf8');
+    assert.equal(psSrc.includes('Set-Content -Path (Join-Path $StageDir "portable.flag")'), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+

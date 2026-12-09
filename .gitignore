@@ -23,5 +23,6 @@ windows/obj/
 
 # Local test / automation artifacts
 .playwright-cli/
+public/assets/aistudio/
 demo_game/save/
 *.log

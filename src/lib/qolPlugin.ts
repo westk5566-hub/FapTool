@@ -299,6 +299,7 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
     var godMode = false;
     var walkThrough = false;
     var hooksInstalled = false;
+    var speedHookMode = "none";
     var hookedTitle = false;
     var hookedMapLoaded = false;
     var hookedMessage = false;
@@ -408,56 +409,115 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
         showToast("地圖碰撞特殊，已自動開啟穿牆防卡點 (按 Ins 可關閉)");
     }
 
-    function wrapSceneManagerSpeed() {
-        if (typeof SceneManager === "undefined" || !SceneManager || typeof SceneManager.updateScene !== "function") {
-            return false;
-        }
-        if (SceneManager.updateScene.__r18SpeedWrapped) {
-            hooksInstalled = true;
-            return true;
-        }
-        var _origUpdateScene = SceneManager.updateScene;
-        var wrappedUpdateScene = function() {
-            var mult = SPEEDS[speedIdx];
-            if (mult <= 1 || inSpeedStep) {
-                _origUpdateScene.call(this);
-                return;
-            }
-            inSpeedStep = true;
-            try {
-                speedAcc += mult;
-                var steps = Math.floor(speedAcc);
-                if (steps < 1) steps = 1;
-                speedAcc -= steps;
-                // Cap per-frame logic ticks to avoid spiral-of-death on low-end phones
-                if (steps > 4) steps = 4;
-                for (var i = 0; i < steps; i++) {
-                    if (i > 0) {
-                        if (typeof this.updateFrameCount === "function") {
-                            this.updateFrameCount();
-                        } else if (typeof Graphics !== "undefined" && Graphics && typeof Graphics.frameCount === "number") {
-                            Graphics.frameCount++;
-                        }
-                        if (typeof this.changeScene === "function") {
-                            this.changeScene();
-                        }
-                        if (this._scene && typeof this._scene.isBusy === "function" && this._scene.isBusy()) {
-                            break;
-                        }
-                    }
-                    _origUpdateScene.call(this);
-                }
-            } finally {
-                inSpeedStep = false;
-            }
-        };
-        wrappedUpdateScene.__r18SpeedWrapped = true;
-        SceneManager.updateScene = wrappedUpdateScene;
-        hooksInstalled = true;
+    function isSafeToAccelerateScene(sm) {
+        if (!sm || !sm._scene) return false;
+        // NEVER accelerate while a scene transition or exit is queued/in-progress
+        if (sm._nextScene || sm._exiting) return false;
+        if (typeof sm.isSceneChanging === "function" && sm.isSceneChanging()) return false;
+        // NEVER accelerate during Boot, Save, Load, or Gameover scenes
+        if (typeof Scene_Boot !== "undefined" && Scene_Boot && sm._scene instanceof Scene_Boot) return false;
+        if (typeof Scene_Save !== "undefined" && Scene_Save && sm._scene instanceof Scene_Save) return false;
+        if (typeof Scene_Load !== "undefined" && Scene_Load && sm._scene instanceof Scene_Load) return false;
+        if (typeof Scene_Gameover !== "undefined" && Scene_Gameover && sm._scene instanceof Scene_Gameover) return false;
+        // Require the current scene to be fully started and idle (not loading/fading/busy)
+        if (typeof sm.isCurrentSceneStarted === "function" && !sm.isCurrentSceneStarted()) return false;
+        if (typeof sm._scene.isStarted === "function" && !sm._scene.isStarted()) return false;
+        if (typeof sm.isCurrentSceneBusy === "function" && sm.isCurrentSceneBusy()) return false;
+        if (typeof sm._scene.isBusy === "function" && sm._scene.isBusy()) return false;
+        if (typeof sm.isGameActive === "function" && !sm.isGameActive()) return false;
         return true;
     }
 
+    function wrapSceneManagerSpeed() {
+        if (hooksInstalled) return true;
+        if (typeof SceneManager === "undefined" || !SceneManager) {
+            return false;
+        }
+        // Wait until the game has booted (all core scripts & third-party plugins loaded)
+        // so we NEVER wrap SceneManager mid-plugin-init or double-wrap plugin aliases.
+        if (!SceneManager._scene) {
+            return false;
+        }
+
+        // Preferred Path A (RPG Maker MZ native): hook SceneManager.determineRepeatNumber(deltaTime).
+        // MZ's own SceneManager.update() natively loops updateMain() (updateFrameCount -> updateInputData
+        // -> updateEffekseer -> changeScene -> updateScene) inside catchException, avoiding ALL out-of-order
+        // stage/Effekseer/transition crashes!
+        if (typeof SceneManager.determineRepeatNumber === "function") {
+            var _origDetermineRepeatNumber = SceneManager.determineRepeatNumber;
+            SceneManager.determineRepeatNumber = function(deltaTime) {
+                var baseN = _origDetermineRepeatNumber.call(this, deltaTime);
+                var mult = SPEEDS[speedIdx];
+                if (mult <= 1 || baseN <= 0 || !isSafeToAccelerateScene(this)) {
+                    speedAcc = 0;
+                    return baseN;
+                }
+                speedAcc += baseN * mult;
+                var steps = Math.floor(speedAcc);
+                if (steps < 1) steps = 1;
+                if (steps > 3) steps = 3;
+                speedAcc -= steps;
+                return steps;
+            };
+            speedHookMode = "mz_repeat";
+            hooksInstalled = true;
+            return true;
+        }
+
+        // Fallback Path B (RPG Maker MV): hook SceneManager.updateScene safely.
+        // NEVER calls changeScene() or mutates Graphics.frameCount inside updateScene();
+        // only runs extra this._scene.update() ticks when the scene is started, active, and not transitioning,
+        // with automatic fallback to 1x if any exotic plugin throws.
+        if (typeof SceneManager.updateScene === "function") {
+            var _origUpdateScene = SceneManager.updateScene;
+            SceneManager.updateScene = function() {
+                _origUpdateScene.call(this);
+                var mult = SPEEDS[speedIdx];
+                if (mult <= 1 || inSpeedStep || !isSafeToAccelerateScene(this)) {
+                    speedAcc = 0;
+                    return;
+                }
+                inSpeedStep = true;
+                try {
+                    speedAcc += (mult - 1);
+                    var extra = Math.floor(speedAcc);
+                    if (extra > 2) extra = 2;
+                    speedAcc -= extra;
+                    for (var i = 0; i < extra; i++) {
+                        if (!isSafeToAccelerateScene(this)) {
+                            speedAcc = 0;
+                            break;
+                        }
+                        if (this._scene && typeof this._scene.update === "function") {
+                            this._scene.update();
+                        } else {
+                            break;
+                        }
+                    }
+                } catch (err) {
+                    // Self-heal instead of crashing the game if a third-party plugin dislikes extra ticks
+                    speedIdx = 0;
+                    speedAcc = 0;
+                    notifyParentState();
+                    showToast("此場景不支援倍速，已自動恢復 1x 防止崩潰");
+                } finally {
+                    inSpeedStep = false;
+                }
+            };
+            speedHookMode = "mv_scene_update";
+            hooksInstalled = true;
+            return true;
+        }
+
+        return false;
+    }
+
     function installEngineHooks() {
+        // Always wait until SceneManager._scene exists (meaning core + plugins finished loading)
+        if (typeof SceneManager === "undefined" || !SceneManager || !SceneManager._scene) {
+            return false;
+        }
+
         var speedReady = wrapSceneManagerSpeed();
 
         if (!hookedTitle && typeof Scene_Boot !== "undefined" && Scene_Boot && Scene_Boot.prototype && Scene_Boot.prototype.updateDocumentTitle) {
@@ -489,15 +549,6 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
                     if (SPEEDS[speedIdx] > 1) {
                         this._showFast = true;
                     }
-                };
-            }
-            if (typeof Window_Message.prototype.updateWait === "function") {
-                var _Window_Message_updateWait = Window_Message.prototype.updateWait;
-                Window_Message.prototype.updateWait = function() {
-                    if (SPEEDS[speedIdx] > 1 && this._waitCount > 1) {
-                        this._waitCount = Math.max(1, Math.floor(this._waitCount / SPEEDS[speedIdx]));
-                    }
-                    return _Window_Message_updateWait.call(this);
                 };
             }
         }
@@ -537,28 +588,20 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
 
     installEngineHooks();
 
-    // RPG Maker MZ loads core scripts asynchronously via js/main.js, so keep polling
-    // until all engine hooks attach (and re-check after plugins load).
+    // RPG Maker MZ loads core scripts and plugins asynchronously via js/main.js.
+    // Poll lightly ONLY until SceneManager._scene is created (meaning all plugins have finished loading),
+    // install hooks ONCE, then immediately stop polling.
     var hookPollCount = 0;
-    var hookPollTimer = setInterval(function() {
-        hookPollCount++;
-        installEngineHooks();
-        var allReady = hooksInstalled && hookedMapLoaded && hookedMessage && hookedPlayer && hookedActor && hookedBattler;
-        if (allReady && hookPollCount >= 12) {
-            clearInterval(hookPollTimer);
-            notifyParentState();
-        } else if (hookPollCount >= 250) {
-            clearInterval(hookPollTimer);
-        }
-    }, 120);
-
-    if (typeof window !== "undefined" && window.addEventListener) {
-        window.addEventListener("DOMContentLoaded", function() { installEngineHooks(); notifyParentState(); });
-        window.addEventListener("load", function() {
-            installEngineHooks();
-            setTimeout(function() { installEngineHooks(); notifyParentState(); }, 400);
-            setTimeout(function() { installEngineHooks(); notifyParentState(); }, 1500);
-        });
+    var hookPollTimer = null;
+    if (!hooksInstalled) {
+        hookPollTimer = setInterval(function() {
+            hookPollCount++;
+            if (installEngineHooks() || hookPollCount >= 200) {
+                clearInterval(hookPollTimer);
+                hookPollTimer = null;
+                notifyParentState();
+            }
+        }, 150);
     }
 
     function toggleWalkThrough() {
@@ -574,7 +617,7 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
         speedAcc = 0;
         notifyParentState();
         if (!hooksInstalled) {
-            showToast("遊戲速度已排程: " + SPEEDS[speedIdx] + "x（等待引擎載入完成即自動套用）");
+            showToast("遊戲速度已排程: " + SPEEDS[speedIdx] + "x（等待遊戲載入完成即自動套用）");
         } else {
             showToast("遊戲速度: " + SPEEDS[speedIdx] + "x" + (SPEEDS[speedIdx] > 1 ? " (對話瞬顯)" : ""));
         }
@@ -723,9 +766,9 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
         giveGoldAndHeal: function() { giveGoldAndHeal(); },
         triggerMenu: function() { triggerMenu(); },
         getState: function() {
-            installEngineHooks();
             return {
                 hooksInstalled: hooksInstalled,
+                speedHookMode: speedHookMode,
                 walkThrough: walkThrough,
                 speed: SPEEDS[speedIdx],
                 godMode: godMode,

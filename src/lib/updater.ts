@@ -21,8 +21,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
 
-export const APP_VERSION = '2.9.0';
-export const RUNTIME_VERSION = '1';
+export const APP_VERSION = '2.9.1';
+export const RUNTIME_VERSION = '2';
 
 export type UpdateTrack = 'none' | 'core' | 'full';
 
@@ -219,9 +219,10 @@ export function isAllowedDownloadUrl(rawUrl: string): boolean {
 export async function safeExtractZipToDir(
   zipBuffer: Buffer,
   destDir: string,
-  options: { rejectProtectedData?: boolean } = {},
+  options: { rejectProtectedData?: boolean; skipPortableFlag?: boolean } = {},
 ): Promise<string[]> {
   const rejectProtected = options.rejectProtectedData !== false;
+  const skipPortableFlag = options.skipPortableFlag === true;
   const zip = await JSZip.loadAsync(zipBuffer);
   const resolvedDest = path.resolve(destDir);
   fs.mkdirSync(resolvedDest, { recursive: true });
@@ -252,6 +253,9 @@ export async function safeExtractZipToDir(
     if (!normalizedRel) continue;
 
     const topSegment = normalizedRel.split('/')[0].toLowerCase();
+    if (skipPortableFlag && topSegment === 'portable.flag') {
+      continue;
+    }
     if (rejectProtected && PROTECTED_TOP_SEGMENTS.has(topSegment)) {
       throw new Error(`更新包嘗試覆寫受保護的個人資料路徑（${topSegment}），已拒絕套用`);
     }
@@ -276,11 +280,84 @@ export async function safeExtractZipToDir(
   return extracted;
 }
 
+export interface SwapDirectoryHooks {
+  getCwd?: () => string;
+  chdir?: (dir: string) => void;
+  renameSync?: (oldPath: string, newPath: string) => void;
+  sleepMs?: (ms: number) => void;
+}
+
+const WINDOWS_LOCK_ERR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']);
+
+function isWindowsLockError(err: unknown): boolean {
+  const code = String((err as NodeJS.ErrnoException | undefined)?.code || '').toUpperCase();
+  return WINDOWS_LOCK_ERR_CODES.has(code);
+}
+
+function isPathSameOrInside(candidatePath: string, parentDir: string): boolean {
+  const normCandidate = path.resolve(candidatePath).toLowerCase();
+  const normParent = path.resolve(parentDir).toLowerCase();
+  return normCandidate === normParent || normCandidate.startsWith(normParent + path.sep);
+}
+
+function defaultSleepMs(ms: number): void {
+  if (ms <= 0) return;
+  try {
+    const sab = new SharedArrayBuffer(4);
+    Atomics.wait(new Int32Array(sab), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      // fallback short spin
+    }
+  }
+}
+
+function syncDirectoryInPlace(srcDir: string, destDir: string): void {
+  fs.mkdirSync(destDir, { recursive: true });
+  const srcEntries = fs.readdirSync(srcDir, { withFileTypes: true });
+  const srcNames = new Set(srcEntries.map((e) => e.name.toLowerCase()));
+
+  // Copy/overwrite all files and subdirectories from staged app into current app
+  for (const ent of srcEntries) {
+    const srcPath = path.join(srcDir, ent.name);
+    const destPath = path.join(destDir, ent.name);
+    if (ent.isDirectory()) {
+      syncDirectoryInPlace(srcPath, destPath);
+    } else if (ent.isFile()) {
+      fs.copyFileSync(srcPath, destPath);
+    }
+  }
+
+  // Best-effort cleanup of stale files/dirs that no longer exist in staged app
+  for (const existing of fs.readdirSync(destDir, { withFileTypes: true })) {
+    if (srcNames.has(existing.name.toLowerCase())) continue;
+    const stalePath = path.join(destDir, existing.name);
+    try {
+      fs.rmSync(stalePath, { recursive: true, force: true });
+    } catch {
+      // Ignore locked stale entries on Windows; core runtime files are already updated
+    }
+  }
+}
+
 /**
  * Atomically swaps `<installRoot>/app` with `<stagedAppDir>`, keeping `<installRoot>/app.bak`
  * and rolling back automatically if the replacement fails.
+ *
+ * Windows lock resilience:
+ * 1. If the current Node process's working directory is inside `app` or `app.bak`, moves CWD
+ *    to `<installRoot>` first so Windows releases the directory lock before renaming.
+ * 2. Retries transient `EBUSY`/`EPERM`/`EACCES` errors (e.g. antivirus scanners).
+ * 3. If an external process (e.g. File Explorer) still holds a directory rename lock on `app/`,
+ *    falls back safely to backing up `app/` -> `app.bak` via copy and mirroring `stagedAppDir`
+ *    into `app/` in-place so the Track 1 hot-update still succeeds cleanly.
  */
-export function atomicSwapAppDirectory(installRoot: string, stagedAppDir: string): void {
+export function atomicSwapAppDirectory(
+  installRoot: string,
+  stagedAppDir: string,
+  hooks: SwapDirectoryHooks = {},
+): { mode: 'rename' | 'inplace_fallback' } {
   const resolvedRoot = path.resolve(installRoot);
   const currentApp = path.join(resolvedRoot, 'app');
   const backupApp = path.join(resolvedRoot, 'app.bak');
@@ -290,27 +367,100 @@ export function atomicSwapAppDirectory(installRoot: string, stagedAppDir: string
     throw new Error('更新暫存目錄缺少 app/server.cjs，已中止套用');
   }
 
-  // Clear previous backup before swapping
-  if (fs.existsSync(backupApp)) {
-    fs.rmSync(backupApp, { recursive: true, force: true });
+  const getCwd = hooks.getCwd || (() => process.cwd());
+  const chdir = hooks.chdir || ((dir: string) => process.chdir(dir));
+  const renameFn = hooks.renameSync || ((a: string, b: string) => fs.renameSync(a, b));
+  const sleepFn = hooks.sleepMs || defaultSleepMs;
+
+  // Step 1: Release self CWD lock on `app/` or `app.bak/` (primary cause of Windows EBUSY)
+  try {
+    const cwd = getCwd();
+    if (isPathSameOrInside(cwd, currentApp) || isPathSameOrInside(cwd, backupApp)) {
+      chdir(resolvedRoot);
+    }
+  } catch {
+    // best-effort; fallback below still handles locked rename
   }
+
+  // Step 2: Clear previous backup before swapping (tolerate locked backup on Windows)
+  if (fs.existsSync(backupApp)) {
+    try {
+      fs.rmSync(backupApp, { recursive: true, force: true });
+    } catch (rmErr) {
+      if (isWindowsLockError(rmErr)) {
+        try {
+          renameFn(backupApp, path.join(resolvedRoot, `app.bak.${Date.now()}`));
+        } catch {
+          // Will overwrite backup via copy if rename fallback runs
+        }
+      } else {
+        throw rmErr;
+      }
+    }
+  }
+
+  const renameWithRetry = (from: string, to: string, maxAttempts = 4): void => {
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        renameFn(from, to);
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (!isWindowsLockError(err) || attempt === maxAttempts) {
+          throw err;
+        }
+        sleepFn(80 * attempt);
+      }
+    }
+    throw lastErr;
+  };
 
   let movedCurrentToBackup = false;
   try {
     if (fs.existsSync(currentApp)) {
-      fs.renameSync(currentApp, backupApp);
+      renameWithRetry(currentApp, backupApp);
       movedCurrentToBackup = true;
     }
-    fs.renameSync(resolvedStage, currentApp);
+    renameWithRetry(resolvedStage, currentApp);
+    return { mode: 'rename' };
   } catch (err) {
-    // Automatic rollback if swap fails mid-way
+    // If `app/` was already moved to `app.bak`, restore it before rethrowing
     if (movedCurrentToBackup && !fs.existsSync(currentApp) && fs.existsSync(backupApp)) {
       try {
-        fs.renameSync(backupApp, currentApp);
+        renameWithRetry(backupApp, currentApp, 3);
       } catch {
         // best-effort rollback
       }
+      throw err;
     }
+
+    // If `app/` itself could not be renamed due to Windows directory handle lock (EBUSY/EPERM),
+    // fall back to copy-backup + in-place file mirror replacement.
+    if (!movedCurrentToBackup && isWindowsLockError(err) && fs.existsSync(currentApp)) {
+      try {
+        fs.cpSync(currentApp, backupApp, { recursive: true, force: true });
+      } catch {
+        // Best-effort backup copy when app.bak is also locked
+      }
+
+      syncDirectoryInPlace(resolvedStage, currentApp);
+
+      // Verify core server bundle actually updated
+      const expectedServer = fs.readFileSync(path.join(resolvedStage, 'server.cjs'));
+      const actualServer = fs.readFileSync(path.join(currentApp, 'server.cjs'));
+      if (!expectedServer.equals(actualServer)) {
+        throw new Error('原地覆寫 app/server.cjs 驗證失敗，請關閉佔用程式後重試');
+      }
+
+      try {
+        fs.rmSync(resolvedStage, { recursive: true, force: true });
+      } catch {
+        // ignore stage cleanup lock
+      }
+      return { mode: 'inplace_fallback' };
+    }
+
     throw err;
   }
 }
@@ -673,7 +823,10 @@ export class PrivateUpdater {
       fs.rmSync(fullStageDir, { recursive: true, force: true });
 
       this.applyStage = '正在安全解壓完整隨身版更新包（軌道 2）...';
-      await safeExtractZipToDir(zipBuf, fullStageDir, { rejectProtectedData: true });
+      await safeExtractZipToDir(zipBuf, fullStageDir, {
+        rejectProtectedData: true,
+        skipPortableFlag: true,
+      });
 
       if (!fs.existsSync(path.join(fullStageDir, 'FapTool.exe')) || !fs.existsSync(path.join(fullStageDir, 'app', 'server.cjs'))) {
         fs.rmSync(fullStageDir, { recursive: true, force: true });
