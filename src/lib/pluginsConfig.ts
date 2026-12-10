@@ -1,0 +1,157 @@
+/**
+ * Safe RPG Maker MV/MZ `js/plugins.js` parser & updater.
+ *
+ * Why naive regex + JSON.parse fails on real games:
+ * - Comments, trailing commas, or extra JS lines after `var $plugins = [...];`
+ *   cause `JSON.parse` to throw, and a `catch { arr = []; }` fallback silently
+ *   wipes all game plugins and their parameters — causing `PluginManager.parameters`
+ *   to return `{}` and plugins to crash with `SyntaxError: "undefined" is not valid JSON`.
+ *
+ * This helper evaluates `js/plugins.js` safely inside an isolated Node `vm` context,
+ * never wipes an unparseable non-empty file, and auto-recovers original game plugins
+ * from `plugins.js.bak` if an earlier tool run left only FapTool plugins behind.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+
+export interface RpgmPluginEntry {
+  name: string;
+  status: boolean;
+  description: string;
+  parameters: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+const FAPTOOL_PLUGIN_NAMES = new Set(['R18Translator_QoL', 'FapTool_MenuTranslate']);
+
+function normalizePluginArray(candidate: unknown): RpgmPluginEntry[] | null {
+  if (!Array.isArray(candidate)) return null;
+  const out: RpgmPluginEntry[] = [];
+  for (const item of candidate) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.name !== 'string') continue;
+    const rawParams =
+      rec.parameters && typeof rec.parameters === 'object' && !Array.isArray(rec.parameters)
+        ? (rec.parameters as Record<string, unknown>)
+        : {};
+    out.push({
+      ...rec,
+      name: rec.name,
+      status: Boolean(rec.status),
+      description: typeof rec.description === 'string' ? rec.description : '',
+      parameters: rawParams,
+    });
+  }
+  return out;
+}
+
+/**
+ * Parses an RPG Maker `js/plugins.js` file safely.
+ * Returns `null` if the file contains non-empty content that cannot be parsed cleanly.
+ */
+export function parsePluginsJs(raw: string): RpgmPluginEntry[] | null {
+  const cleaned = String(raw || '').replace(/^\uFEFF/, '').trim();
+  if (!cleaned) return [];
+
+  // Primary: evaluate in an isolated VM sandbox (handles comments, trailing commas, ES syntax)
+  try {
+    const sandbox: Record<string, unknown> = { $plugins: undefined };
+    vm.runInNewContext(`${cleaned}\n;this.$plugins = typeof $plugins !== "undefined" ? $plugins : this.$plugins;`, sandbox, {
+      timeout: 500,
+    });
+    const normalized = normalizePluginArray(sandbox.$plugins);
+    if (normalized !== null) return normalized;
+  } catch {
+    // Fall through to strict JSON array extraction fallback
+  }
+
+  // Fallback: extract strict JSON array literal
+  const eqIdx = cleaned.indexOf('=');
+  const startIdx = cleaned.indexOf('[', eqIdx >= 0 ? eqIdx : 0);
+  const endIdx = cleaned.lastIndexOf(']');
+  if (startIdx >= 0 && endIdx > startIdx) {
+    try {
+      const parsed = JSON.parse(cleaned.slice(startIdx, endIdx + 1));
+      const normalized = normalizePluginArray(parsed);
+      if (normalized !== null) return normalized;
+    } catch {
+      // Unparseable
+    }
+  }
+
+  return null;
+}
+
+function hasOnlyFapToolPlugins(arr: RpgmPluginEntry[]): boolean {
+  return arr.length > 0 && arr.every((p) => FAPTOOL_PLUGIN_NAMES.has(p.name));
+}
+
+/**
+ * Safely upserts a FapTool plugin entry into `<jsDir>/plugins.js` without ever
+ * wiping or corrupting existing game plugins and their parameters.
+ */
+export function upsertFapToolPlugin(
+  jsDir: string,
+  entry: RpgmPluginEntry,
+  options: { placeAtEnd?: boolean } = {},
+): RpgmPluginEntry[] {
+  const pluginsJs = path.join(jsDir, 'plugins.js');
+  const bak = path.join(jsDir, 'plugins.js.bak');
+
+  let arr: RpgmPluginEntry[] = [];
+
+  if (fs.existsSync(pluginsJs)) {
+    if (!fs.existsSync(bak)) {
+      fs.copyFileSync(pluginsJs, bak);
+    }
+    const raw = fs.readFileSync(pluginsJs, 'utf8');
+    const parsed = parsePluginsJs(raw);
+
+    if (parsed !== null && !hasOnlyFapToolPlugins(parsed)) {
+      arr = parsed;
+    } else if (fs.existsSync(bak)) {
+      // Auto-heal: if plugins.js was previously wiped to only FapTool plugins or corrupted,
+      // recover original game plugins from plugins.js.bak and preserve existing FapTool entries.
+      const bakParsed = parsePluginsJs(fs.readFileSync(bak, 'utf8'));
+      if (bakParsed !== null) {
+        const preservedFapTool = (parsed || []).filter((p) => FAPTOOL_PLUGIN_NAMES.has(p.name));
+        const existingNames = new Set(bakParsed.map((p) => p.name));
+        arr = [...bakParsed];
+        for (const fp of preservedFapTool) {
+          if (!existingNames.has(fp.name)) {
+            arr.push(fp);
+          }
+        }
+      } else if (parsed !== null) {
+        arr = parsed;
+      } else {
+        throw new Error('無法安全解析 js/plugins.js，已中止寫入以保護原本的遊戲外掛設定');
+      }
+    } else if (parsed !== null) {
+      arr = parsed;
+    } else {
+      throw new Error('無法安全解析 js/plugins.js，已中止寫入以保護原本的遊戲外掛設定');
+    }
+  }
+
+  if (options.placeAtEnd) {
+    arr = arr.filter((p) => p.name !== entry.name);
+    arr.push(entry);
+  } else {
+    const existingIdx = arr.findIndex((p) => p.name === entry.name);
+    if (existingIdx >= 0) {
+      arr[existingIdx] = entry;
+    } else {
+      arr.push(entry);
+    }
+  }
+
+  const output = `// Generated by FapTool\nvar $plugins =\n${JSON.stringify(arr, null, 2)};\n`;
+  const tmpPath = `${pluginsJs}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, output, 'utf8');
+  fs.renameSync(tmpPath, pluginsJs);
+  return arr;
+}

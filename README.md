@@ -6,12 +6,13 @@
 
 ## 從 GitHub 直接下載使用（Windows 免安裝版）
 
-1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.9.1-win-x64-portable.zip`**。
+1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.9.2-win-x64-portable.zip`**。
 2. 解壓縮至任意資料夾（例如 `D:\Tools\FapTool\`），直接雙擊 **`FapTool.exe`** 啟動。
 3. 系統匣常駐圖示與獨立工作台視窗會自動開啟，所有個人設定與金鑰皆存放於同目錄 `./data/` 內，不寫入系統登錄檔。
 
 ## 核心亮點
-- **Windows 一鍵更新 EBUSY 修復（v2.9.1 修復）**：修復啟動器鎖定 `app` 目錄導致 `EBUSY: rename app -> app.bak` 無法更新的問題，並新增目錄鎖定自動退避與原地安全覆寫機制；舊版升級至 v2.9.1 將自動切換軌道 2 完整替換啟動器並完整保留 `./data/`。
+- **開局 `SyntaxError: "undefined" is not valid JSON` 全面修復（v2.9.2）**：修復 MZ 雲端存檔同步在無存檔時回傳 Reject 導致第三方插件誤傳 `undefined` 進 `JSON.parse()`、MV/MZ 空白與損壞存檔防呆、`js/plugins.js` 改用安全 JS 語法解析（含 `plugins.js.bak` 自動復原，徹底避免含註解的遊戲被清空插件參數）、修正範本 `$` 符號逸出，並於遊戲頁內建錯誤堆疊診斷條（僅在遊戲報錯時顯示精確來源與行號）。
+- **Windows 一鍵更新 EBUSY 修復（v2.9.1 修復）**：修復啟動器鎖定 `app` 目錄導致 `EBUSY: rename app -> app.bak` 無法更新的問題，並新增目錄鎖定自動退避與原地安全覆寫機制；舊版升級至 v2.9.1+ 將自動切換軌道 2 完整替換啟動器並完整保留 `./data/`。
 - **手機端 F6 倍速修復與單手快捷鈕（v2.9.1 防崩潰強化）**：等待遊戲與外掛完整載入後才掛載倍速，RPG Maker MZ 改採原生 `determineRepeatNumber` 推進、MV 採場景切換安全防護與異常自動退回 `1x` 機制（啟動／存讀檔／過場自動暫停倍速防崩潰），並於手機遊玩畫面左上角提供一鍵倍速切換鈕（`1x` / `1.5x` / `2x` / `3x`）。
 - **DeepSeek 備援模型接力潤色（v2.8 新增）**：於模型設定填入 DeepSeek API Key 即可自動啟用 `deepseek-chat` / `deepseek-reasoner` 備援；當主力模型翻譯失敗或遭拒時自動改由 DeepSeek 補譯，並無縫接續送交潤色模型精修。
 - **外網通道與驗證頁體驗升級（v2.8 修正）**：一鍵外網 HTTPS 通道改採更穩定的 HTTP/2 連線、支援啟動中隨時取消與所有視窗固定關閉按鈕；修正本機 HTTP 環境 Cookie 誤跳驗證頁問題，並於驗證頁提供免輸入返回按鈕。

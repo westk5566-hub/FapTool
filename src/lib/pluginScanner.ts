@@ -13,6 +13,8 @@
  * display-only UI whitelist so ONLY safe visible Japanese UI labels are extracted/patched.
  */
 
+import { parsePluginsJs } from './pluginsConfig';
+
 const HAS_KANA_RE = /[\u3040-\u30ff]/;
 
 const UNSAFE_VALUE_RE =
@@ -366,15 +368,8 @@ function walkPluginParams(
  * Never touches plugin names, descriptions, filenames, symbols, switches, or script formulas.
  */
 export function extractSafePluginsConfigStrings(pluginsJsSource: string): string[] {
-  const m = /(\[\s*\{[\s\S]*\}\s*\])/.exec(pluginsJsSource);
-  if (!m) return [];
-  let arr: unknown;
-  try {
-    arr = JSON.parse(m[1]);
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(arr)) return [];
+  const arr = parsePluginsJs(pluginsJsSource);
+  if (!arr || arr.length === 0) return [];
 
   const seen = new Set<string>();
   const out: string[] = [];

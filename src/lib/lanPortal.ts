@@ -714,6 +714,70 @@ export function renderPlayShellHtml(
     @media (hover: hover) and (pointer: fine) and (min-width: 901px) {
       #vpad-toggle { display: none; }
     }
+
+    /* Hidden by default; appears ONLY if the game throws an uncaught runtime error */
+    #game-error-banner {
+      display: none;
+      position: fixed;
+      left: 50%;
+      bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%);
+      z-index: 1000000;
+      width: min(680px, calc(100vw - 24px));
+      background: rgba(15, 19, 28, 0.96);
+      border: 1px solid #e11d48;
+      border-radius: 12px;
+      padding: 12px 14px;
+      color: #f3f4f6;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.85);
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    #game-error-banner.open { display: block; }
+    .err-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 6px;
+    }
+    .err-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #fda4af;
+    }
+    .err-actions {
+      display: flex;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .err-btn {
+      min-height: 30px;
+      padding: 0 10px;
+      border-radius: 7px;
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #f3f4f6;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .err-btn:hover { border-color: #64748b; }
+    .err-detail {
+      margin: 0;
+      padding: 8px 10px;
+      max-height: 150px;
+      overflow: auto;
+      border-radius: 8px;
+      background: #0b0d12;
+      border: 1px solid #232938;
+      color: #cbd5e1;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
   </style>
 </head>
 <body>
@@ -769,6 +833,18 @@ export function renderPlayShellHtml(
   </div>
 
   <div id="outer-toast" role="status" aria-live="polite"></div>
+
+  <div id="game-error-banner" role="alert" aria-live="assertive">
+    <div class="err-head">
+      <div class="err-title" id="game-error-title">遊戲腳本錯誤診斷</div>
+      <div class="err-actions">
+        <button type="button" class="err-btn" id="btn-copy-game-err">複製錯誤詳情</button>
+        <button type="button" class="err-btn" id="btn-reload-game">重新載入</button>
+        <button type="button" class="err-btn" id="btn-close-game-err">關閉</button>
+      </div>
+    </div>
+    <pre class="err-detail" id="game-error-detail"></pre>
+  </div>
 
   <script>
     window.__R18_QOL_OUTER__ = true;
@@ -960,11 +1036,69 @@ export function renderPlayShellHtml(
       focusGameFrame();
     });
 
-    // Listen to Host <-> Client save sync & QoL state messages from iframe
+    var errBanner = document.getElementById("game-error-banner");
+    var errTitleEl = document.getElementById("game-error-title");
+    var errDetailEl = document.getElementById("game-error-detail");
+    var lastErrorReport = "";
+
+    function showGameErrorDiagnostic(msg) {
+      if (!errBanner || !errTitleEl || !errDetailEl) return;
+      var name = String(msg.name || "Error");
+      var text = String(msg.message || "");
+      var source = String(msg.source || "");
+      var line = Number(msg.line || 0);
+      var col = Number(msg.col || 0);
+      var stack = String(msg.stack || "").trim();
+      var loc = source ? (source + (line ? ":" + line + (col ? ":" + col : "") : "")) : "";
+      var lines = [];
+      lines.push(name + (text ? ": " + text : ""));
+      if (loc) lines.push("來源位置: " + loc);
+      if (stack) lines.push(stack);
+      lastErrorReport = lines.join("\n");
+      errTitleEl.textContent = "遊戲啟動／腳本錯誤：" + name + (text ? " (" + text.slice(0, 64) + ")" : "");
+      errDetailEl.textContent = lastErrorReport;
+      errBanner.classList.add("open");
+    }
+
+    var copyErrBtn = document.getElementById("btn-copy-game-err");
+    if (copyErrBtn) {
+      copyErrBtn.addEventListener("click", function () {
+        if (!lastErrorReport) return;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(lastErrorReport).then(function () {
+            showOuterToast("已複製完整錯誤堆疊");
+          }).catch(function () {
+            showOuterToast("無法存取剪貼簿，請手動選取文字複製");
+          });
+        } else {
+          showOuterToast("請手動選取下方錯誤文字複製");
+        }
+      });
+    }
+    var reloadGameBtn = document.getElementById("btn-reload-game");
+    if (reloadGameBtn) {
+      reloadGameBtn.addEventListener("click", function () {
+        if (errBanner) errBanner.classList.remove("open");
+        frame.src = frame.src;
+      });
+    }
+    var closeErrBtn = document.getElementById("btn-close-game-err");
+    if (closeErrBtn) {
+      closeErrBtn.addEventListener("click", function () {
+        if (errBanner) errBanner.classList.remove("open");
+        focusGameFrame();
+      });
+    }
+
+    // Listen to Host <-> Client save sync, QoL state, and runtime error messages from iframe
     window.addEventListener("message", function (ev) {
       if (ev.origin !== window.location.origin) return;
       var msg = ev.data;
       if (!msg) return;
+      if (msg.type === "faptool-game-error") {
+        showGameErrorDiagnostic(msg);
+        return;
+      }
       if (msg.type === "faptool-qol-state") {
         applyQolUiState(msg);
         return;

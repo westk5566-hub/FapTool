@@ -2442,7 +2442,13 @@ app.use('/game/:gid', requireMobileAuth('json'), requireLanEnabled('json'), (req
     res.status(404).send('Game not found in library');
     return;
   }
-  const relRaw = decodeURIComponent(req.path || '/').replace(/^\/+/, '') || 'index.html';
+  let decodedPath = req.path || '/';
+  try {
+    decodedPath = decodeURIComponent(decodedPath);
+  } catch {
+    // Keep raw path if filename contains literal '%'
+  }
+  const relRaw = decodedPath.replace(/^\/+/, '') || 'index.html';
 
   if (relRaw === '__r18_save_sync.js') {
     const cfg = loadConfig(CONFIG_PATH);
