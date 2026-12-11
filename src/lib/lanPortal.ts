@@ -972,8 +972,18 @@ export function renderPlayShellHtml(
         focusGameFrame();
       });
     }
+    try {
+      var savedOpacity = localStorage.getItem("faptool_vpad_opacity");
+      if (savedOpacity !== null) {
+        var numOp = Math.max(25, Math.min(100, Number(savedOpacity) || 72));
+        opacitySlider.value = String(numOp);
+        vpadLayer.style.opacity = String(numOp / 100);
+      }
+    } catch (_) {}
     opacitySlider.addEventListener("input", function () {
-      vpadLayer.style.opacity = String(Number(opacitySlider.value) / 100);
+      var numOp = Math.max(25, Math.min(100, Number(opacitySlider.value) || 72));
+      vpadLayer.style.opacity = String(numOp / 100);
+      try { localStorage.setItem("faptool_vpad_opacity", String(numOp)); } catch (_) {}
     });
 
     // Close Q drawer when clicking outside #outer-qol
@@ -1014,8 +1024,8 @@ export function renderPlayShellHtml(
         });
         Object.defineProperty(forwarded, "keyCode", { get: function () { return e.keyCode; } });
         Object.defineProperty(forwarded, "which", { get: function () { return e.which; } });
+        // bubbles: true already propagates from cw.document to cw (window) — never dispatch twice!
         cw.document.dispatchEvent(forwarded);
-        cw.dispatchEvent(forwarded);
         if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," ","Enter","Escape","Insert","F6","F7","F8","F9","F10","F11"].indexOf(e.key) !== -1) {
           e.preventDefault();
         }
@@ -1054,7 +1064,7 @@ export function renderPlayShellHtml(
       lines.push(name + (text ? ": " + text : ""));
       if (loc) lines.push("來源位置: " + loc);
       if (stack) lines.push(stack);
-      lastErrorReport = lines.join("\n");
+      lastErrorReport = lines.join("\\n");
       errTitleEl.textContent = "遊戲啟動／腳本錯誤：" + name + (text ? " (" + text.slice(0, 64) + ")" : "");
       errDetailEl.textContent = lastErrorReport;
       errBanner.classList.add("open");
@@ -1210,12 +1220,23 @@ export function renderPlayShellHtml(
         });
         Object.defineProperty(evt, "keyCode", { get: function () { return keyCode; } });
         Object.defineProperty(evt, "which", { get: function () { return keyCode; } });
+        // bubbles: true already propagates from cw.document to cw (window) — never dispatch twice!
         cw.document.dispatchEvent(evt);
-        cw.dispatchEvent(evt);
       } catch (_) {}
     }
 
     var latchedCtrl = false;
+    var activeHoldReleasers = [];
+    function releaseAllVpadHolds() {
+      for (var i = 0; i < activeHoldReleasers.length; i++) {
+        try { activeHoldReleasers[i](); } catch (_) {}
+      }
+    }
+    window.addEventListener("blur", releaseAllVpadHolds);
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState !== "visible") releaseAllVpadHolds();
+    });
+
     document.querySelectorAll("#vpad-layer [data-input]").forEach(function (btn) {
       var inputName = btn.getAttribute("data-input");
       var keyName = btn.getAttribute("data-key");
@@ -1234,22 +1255,32 @@ export function renderPlayShellHtml(
         return;
       }
 
+      var isHeld = false;
+      var releaseHold = function () {
+        if (!isHeld) return;
+        isHeld = false;
+        btn.classList.remove("pressed");
+        setGameInput(inputName, keyName, keyCode, false);
+      };
+      activeHoldReleasers.push(releaseHold);
+
       var downHandler = function (e) {
         e.preventDefault();
         if (btn.setPointerCapture) {
           try { btn.setPointerCapture(e.pointerId); } catch (_) {}
         }
+        isHeld = true;
         btn.classList.add("pressed");
         setGameInput(inputName, keyName, keyCode, true);
       };
       var upHandler = function (e) {
-        e.preventDefault();
-        btn.classList.remove("pressed");
-        setGameInput(inputName, keyName, keyCode, false);
+        if (e && e.preventDefault) e.preventDefault();
+        releaseHold();
       };
       btn.addEventListener("pointerdown", downHandler);
       btn.addEventListener("pointerup", upHandler);
       btn.addEventListener("pointercancel", upHandler);
+      btn.addEventListener("lostpointercapture", releaseHold);
     });
   </script>
 </body>

@@ -122,13 +122,28 @@ export function loadConfig(configPath: string): AppConfig {
   }
   if (needsPersistInstanceId) {
     try {
-      fs.mkdirSync(path.dirname(configPath), { recursive: true });
-      fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2), 'utf8');
+      writeJsonAtomic(configPath, cfg);
     } catch {
       // Read-only fallback
     }
   }
   return cfg;
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
 }
 
 export function saveConfig(configPath: string, data: Partial<AppConfig>): void {
@@ -154,8 +169,7 @@ export function saveConfig(configPath: string, data: Partial<AppConfig>): void {
   } else {
     merged.r18_prompt = activeStyle.system_prompt;
   }
-  fs.mkdirSync(path.dirname(configPath), { recursive: true });
-  fs.writeFileSync(configPath, JSON.stringify(merged, null, 2), 'utf8');
+  writeJsonAtomic(configPath, merged);
 }
 
 export function loadGameProfile(gameDir: string): Partial<AppConfig> {
@@ -188,9 +202,5 @@ export function saveGameProfile(gameDir: string, data: Partial<AppConfig>): void
       profile[k] = data[k];
     }
   }
-  fs.writeFileSync(
-    path.join(gameDir, 'rpgm_game_profile.json'),
-    JSON.stringify(profile, null, 2),
-    'utf8',
-  );
+  writeJsonAtomic(path.join(gameDir, 'rpgm_game_profile.json'), profile);
 }

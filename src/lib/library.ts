@@ -200,7 +200,18 @@ export class GameLibrary {
 
   private saveRaw(items: LibraryEntry[]): void {
     fs.mkdirSync(path.dirname(this.libraryPath), { recursive: true });
-    fs.writeFileSync(this.libraryPath, JSON.stringify(items, null, 2), 'utf8');
+    const tmp = `${this.libraryPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(items, null, 2), 'utf8');
+      fs.renameSync(tmp, this.libraryPath);
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
   }
 
   private resolveCover(entry: LibraryEntry): string | null {

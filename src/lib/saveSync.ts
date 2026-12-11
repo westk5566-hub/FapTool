@@ -260,20 +260,136 @@ export function renderSaveSyncBridgeJs(
   }
 
   // Early boot error capture (runs in <head> before RPG Maker core/plugins load)
+  var lastJsonParseErr = null;
+  var reportedErrorSig = "";
+  try {
+    var _origJsonParse = JSON.parse;
+    if (typeof _origJsonParse === "function" && !_origJsonParse.__faptoolTracked) {
+      var trackedJsonParse = function (text, reviver) {
+        try {
+          return arguments.length >= 2
+            ? _origJsonParse.call(this, text, reviver)
+            : _origJsonParse.call(this, text);
+        } catch (e) {
+          lastJsonParseErr = {
+            time: Date.now(),
+            message: (e && e.message) ? String(e.message) : String(e),
+            argType: typeof text,
+            argPreview: typeof text === "string" ? text.slice(0, 80) : String(text),
+            stack: (e && e.stack) ? String(e.stack) : ""
+          };
+          throw e;
+        }
+      };
+      trackedJsonParse.__faptoolTracked = true;
+      JSON.parse = trackedJsonParse;
+    }
+  } catch (_) {}
+
+  function enrichWithJsonParseTrace(name, message, stack) {
+    var outStack = String(stack || "").trim();
+    if (
+      lastJsonParseErr &&
+      (Date.now() - lastJsonParseErr.time) < 10000 &&
+      (String(name || "").indexOf("SyntaxError") !== -1 || String(message || "").indexOf("JSON") !== -1)
+    ) {
+      var detail = "JSON.parse 傳入值型別: " + lastJsonParseErr.argType + " (預覽: " + lastJsonParseErr.argPreview + ")";
+      if (!outStack && lastJsonParseErr.stack) {
+        outStack = detail + "\\n" + lastJsonParseErr.stack;
+      } else if (outStack && outStack.indexOf("JSON.parse 傳入值型別") === -1) {
+        outStack = detail + "\\n" + outStack;
+      } else if (!outStack) {
+        outStack = detail;
+      }
+    }
+    return outStack;
+  }
+
   function forwardBootError(name, message, stack, source, line, col) {
     try {
+      var n = String(name || "Error");
+      var m = String(message || "");
+      var s = enrichWithJsonParseTrace(n, m, stack);
+      var sig = n + "|" + m + "|" + s.slice(0, 120);
+      if (sig === reportedErrorSig) return;
+      reportedErrorSig = sig;
       if (window.parent && window.parent !== window) {
         window.parent.postMessage({
           type: "faptool-game-error",
-          name: String(name || "Error"),
-          message: String(message || ""),
-          stack: String(stack || "").slice(0, 2400),
+          name: n,
+          message: m,
+          stack: s.slice(0, 2400),
           source: String(source || ""),
           line: Number(line || 0),
           col: Number(col || 0)
         }, window.location.origin);
       }
     } catch (_) {}
+  }
+
+  function installEarlyErrorHooks() {
+    var hookedAll = true;
+    try {
+      var SMgr = window.SceneManager;
+      if (SMgr && !SMgr.__faptoolErrHooked) {
+        SMgr.__faptoolErrHooked = true;
+        if (typeof SMgr.catchException === "function") {
+          var _origCatchEx = SMgr.catchException;
+          SMgr.catchException = function (e) {
+            try {
+              if (e instanceof Error) {
+                forwardBootError(e.name || "Error", e.message || "", e.stack || "", "", 0, 0);
+              } else if (e !== undefined && e !== null) {
+                forwardBootError("Error", String(e), "", "", 0, 0);
+              }
+            } catch (_) {}
+            return _origCatchEx.apply(this, arguments);
+          };
+        }
+        if (typeof SMgr.catchNormalError === "function") {
+          var _origCatchNorm = SMgr.catchNormalError;
+          SMgr.catchNormalError = function (e) {
+            try {
+              if (e instanceof Error) {
+                forwardBootError(e.name || "Error", e.message || "", e.stack || "", "", 0, 0);
+              }
+            } catch (_) {}
+            return _origCatchNorm.apply(this, arguments);
+          };
+        }
+      } else if (!SMgr) {
+        hookedAll = false;
+      }
+    } catch (_) {}
+
+    try {
+      var Gfx = window.Graphics;
+      if (Gfx && typeof Gfx.printError === "function" && !Gfx.__faptoolEarlyErrHooked) {
+        Gfx.__faptoolEarlyErrHooked = true;
+        var _origPrintErr = Gfx.printError;
+        Gfx.printError = function (name, message, error) {
+          try {
+            var stack = (error && error.stack) ? String(error.stack) : "";
+            forwardBootError(name || "Error", message || "", stack, "", 0, 0);
+          } catch (_) {}
+          return _origPrintErr.apply(this, arguments);
+        };
+      } else if (!Gfx) {
+        hookedAll = false;
+      }
+    } catch (_) {}
+
+    try {
+      if (typeof document !== "undefined") {
+        var ep = document.getElementById("errorPrinter") || document.getElementById("ErrorPrinter");
+        if (ep && ep.textContent && ep.textContent.trim().length > 0 && !reportedErrorSig) {
+          var rawTxt = ep.textContent.trim().replace(/\\s+/g, " ");
+          forwardBootError("Error", rawTxt, "", "", 0, 0);
+        }
+      }
+    } catch (_) {}
+
+    return hookedAll;
   }
 
   window.addEventListener("error", function (ev) {
@@ -651,15 +767,19 @@ export function renderSaveSyncBridgeJs(
   // Hydrate immediately before RPG Maker scripts execute
   pullBundleSync();
 
-  // Attach hooks as soon as StorageManager is defined
-  if (!installStorageHooks()) {
+  // Attach hooks as soon as StorageManager / SceneManager / Graphics are defined
+  var storageReady = installStorageHooks();
+  var errHooksReady = installEarlyErrorHooks();
+  if (!storageReady || !errHooksReady) {
     var attempts = 0;
     var timer = setInterval(function () {
       attempts++;
-      if (installStorageHooks() || attempts > 200) {
+      if (!storageReady) storageReady = installStorageHooks();
+      if (!errHooksReady) errHooksReady = installEarlyErrorHooks();
+      if ((storageReady && errHooksReady) || attempts > 300) {
         clearInterval(timer);
       }
-    }, 25);
+    }, 20);
   }
 
   if (typeof document !== "undefined") {

@@ -19,6 +19,17 @@ export function findFontsDir(gameRoot: string): string {
   return fontsDir;
 }
 
+const SKIP_NON_TEXT_FONT_RE =
+  /(?:fontawesome|icomoon|icon|symbol|emoji|material|number|digit|damage|wingding|webding)/i;
+
+function isValidFontBuffer(buf: Buffer): boolean {
+  if (!buf || buf.length < 10_000) return false;
+  const tag = buf.subarray(0, 4).toString('ascii');
+  // TrueType (\0\1\0\0 or 'true'), OpenType ('OTTO'), TTC ('ttcf'), WOFF ('wOFF'), WOFF2 ('wOF2')
+  const isTtf = buf[0] === 0x00 && buf[1] === 0x01 && buf[2] === 0x00 && buf[3] === 0x00;
+  return isTtf || tag === 'OTTO' || tag === 'true' || tag === 'ttcf' || tag === 'wOFF' || tag === 'wOF2';
+}
+
 export async function ensureNotoSansTc(
   assetsDir: string,
   customFontPath = '',
@@ -38,7 +49,19 @@ export async function ensureNotoSansTc(
   ]) {
     const cand = path.join(cacheDir, name);
     if (fs.existsSync(cand) && fs.statSync(cand).size > 100_000) {
-      return cand;
+      try {
+        const fd = fs.openSync(cand, 'r');
+        const head = Buffer.alloc(16);
+        fs.readSync(fd, head, 0, 16, 0);
+        fs.closeSync(fd);
+        const tag = head.subarray(0, 4).toString('ascii');
+        const isTtf = head[0] === 0x00 && head[1] === 0x01 && head[2] === 0x00 && head[3] === 0x00;
+        if (isTtf || tag === 'OTTO' || tag === 'true' || tag === 'ttcf' || tag === 'wOFF' || tag === 'wOF2') {
+          return cand;
+        }
+      } catch {
+        // Re-download if corrupt
+      }
     }
   }
 
@@ -46,10 +69,15 @@ export async function ensureNotoSansTc(
   let lastErr: unknown = null;
   for (const url of [NOTO_SANS_TC_FALLBACK_URL, NOTO_SANS_TC_URL]) {
     try {
-      const resp = await fetch(url, { redirect: 'follow' });
+      const resp = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(30_000) });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const buf = Buffer.from(await resp.arrayBuffer());
-      fs.writeFileSync(target, buf);
+      if (buf.length < 100_000 || !isValidFontBuffer(buf)) {
+        throw new Error('下載的字型檔案不完整或格式無效');
+      }
+      const tmp = `${target}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(tmp, buf);
+      fs.renameSync(tmp, target);
       return target;
     } catch (err) {
       lastErr = err;
@@ -76,6 +104,7 @@ export function applyTcFont(
   const targets = new Set<string>([path.join(fontsDir, 'mplus-1m-regular.ttf')]);
   for (const name of fs.readdirSync(fontsDir)) {
     const lower = name.toLowerCase();
+    if (SKIP_NON_TEXT_FONT_RE.test(lower)) continue;
     if ((lower.endsWith('.ttf') || lower.endsWith('.otf')) && !lower.endsWith('.bak')) {
       targets.add(path.join(fontsDir, name));
     }
@@ -94,8 +123,9 @@ export function applyTcFont(
   if (fs.existsSync(sysJson)) {
     try {
       const sysData = JSON.parse(fs.readFileSync(sysJson, 'utf8').replace(/^\uFEFF/, ''));
-      const mzFontName = sysData?.advanced?.mainFontFilename;
-      if (typeof mzFontName === 'string' && mzFontName) {
+      const rawMzFontName = sysData?.advanced?.mainFontFilename;
+      const mzFontName = typeof rawMzFontName === 'string' ? path.basename(rawMzFontName.trim()) : '';
+      if (mzFontName && !SKIP_NON_TEXT_FONT_RE.test(mzFontName)) {
         const mzTarget = path.join(fontsDir, mzFontName);
         const mzBak = `${mzTarget}.bak`;
         if (fs.existsSync(mzTarget) && !fs.existsSync(mzBak)) {

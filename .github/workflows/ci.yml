@@ -1,0 +1,54 @@
+name: CI Verification (Type-Check, Unit Tests & Privacy Bundle Audit)
+
+on:
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faptool-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Lint, Test & Privacy Bundle Audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Verify Version Alignment
+        run: |
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            const src = fs.readFileSync('src/lib/updater.ts', 'utf8');
+            const m = src.match(/export\s+const\s+APP_VERSION\s*=\s*'([^']+)'/);
+            if (!m || m[1] !== pkg.version) {
+              throw new Error('Version mismatch between package.json (' + pkg.version + ') and src/lib/updater.ts (' + (m ? m[1] : 'missing') + ')');
+            }
+            console.log('Version aligned:', pkg.version);
+          "
+
+      - name: TypeScript Type-Check
+        run: npm run lint
+
+      - name: Run Unit Test Suite
+        run: npm test
+
+      - name: Build Production Bundle & Privacy Audit
+        run: npm run bundle

@@ -170,10 +170,31 @@ export function extractJsonItems(
   const m = JSON_FENCE_RE.exec(text);
   if (m) text = m[1].trim();
 
-  const data = JSON.parse(text);
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch (firstErr) {
+    // Recover when model adds short prose before/after the JSON payload without markdown fences
+    const firstObj = text.indexOf('{');
+    const lastObj = text.lastIndexOf('}');
+    const firstArr = text.indexOf('[');
+    const lastArr = text.lastIndexOf(']');
+    let candidate = '';
+    if (firstObj >= 0 && lastObj > firstObj && (firstArr < 0 || firstObj < firstArr)) {
+      candidate = text.slice(firstObj, lastObj + 1);
+    } else if (firstArr >= 0 && lastArr > firstArr) {
+      candidate = text.slice(firstArr, lastArr + 1);
+    }
+    if (candidate) {
+      data = JSON.parse(candidate);
+    } else {
+      throw firstErr;
+    }
+  }
+
   let itemsList: unknown[];
-  if (data && typeof data === 'object' && !Array.isArray(data) && Array.isArray(data.items)) {
-    itemsList = data.items;
+  if (data && typeof data === 'object' && !Array.isArray(data) && Array.isArray((data as Record<string, unknown>).items)) {
+    itemsList = (data as Record<string, unknown>).items as unknown[];
   } else if (Array.isArray(data)) {
     itemsList = data;
   } else {
@@ -184,7 +205,10 @@ export function extractJsonItems(
   for (const item of itemsList) {
     if (item && typeof item === 'object' && 'id' in item && 'text' in item) {
       const rec = item as Record<string, unknown>;
-      mapping.set(Number(rec.id), String(rec.text));
+      // Strictly require string text so null/undefined never leaks as literal "null"/"undefined"
+      if (typeof rec.text === 'string') {
+        mapping.set(Number(rec.id), rec.text);
+      }
     }
   }
 
@@ -210,6 +234,7 @@ async function callChatCompletion(opts: {
   systemPrompt: string;
   userText: string;
   jsonMode?: boolean;
+  stopSignal?: StopSignal;
 }): Promise<string> {
   let url = opts.apiBase.replace(/\/+$/, '');
   if (!url.endsWith('/chat/completions')) {
@@ -255,6 +280,9 @@ async function callChatCompletion(opts: {
 
   let lastErr: unknown = null;
   for (let attempt = 0; attempt < opts.maxRetries; attempt++) {
+    if (opts.stopSignal?.stopped) {
+      throw new Error('已暫停翻譯');
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), opts.timeoutSec * 1000);
     try {
@@ -290,6 +318,9 @@ async function callChatCompletion(opts: {
       lastErr = err;
       if (err instanceof ApiRequestError && err.nonRetryable) {
         throw err;
+      }
+      if (opts.stopSignal?.stopped) {
+        throw new Error('已暫停翻譯');
       }
       if (attempt < opts.maxRetries - 1) {
         await sleep(1500 * Math.pow(2, attempt));
@@ -503,6 +534,7 @@ export async function translateEntries(
             systemPrompt: sysPrompt,
             userText: userPayload,
             jsonMode: true,
+            stopSignal,
           });
           const idMap = extractJsonItems(
             raw,
@@ -760,6 +792,7 @@ export async function translateEntries(
               systemPrompt: polishPrompt,
               userText: JSON.stringify({ items: polishItems }),
               jsonMode: true,
+              stopSignal,
             });
             const polishedMap = extractJsonItems(rawPolish, polishIndices);
             didPolish = true;
@@ -813,13 +846,22 @@ export async function generateGlossaryWithAi(
   config: TranslatorConfig,
 ): Promise<string> {
   if (terms.length === 0) return '';
-  const apiKey = config.apiKeys[0] || '';
+  const hasMain = config.apiKeys.length > 0;
+  const fallbackKeys = (config.fallbackApiKeys || []).filter((k) => k && !isPlaceholderApiKey(k));
+  const useFallback = !hasMain && fallbackKeys.length > 0;
+  const apiBase = useFallback
+    ? (config.fallbackApiBase || DEFAULT_DEEPSEEK_API_BASE).trim() || DEFAULT_DEEPSEEK_API_BASE
+    : config.apiBase;
+  const apiKey = useFallback ? fallbackKeys[0] : (config.apiKeys[0] || '');
+  const model = useFallback
+    ? (config.fallbackModel || DEFAULT_DEEPSEEK_MODEL).trim() || DEFAULT_DEEPSEEK_MODEL
+    : config.model;
   const sysPrompt = AUTO_GLOSSARY_PROMPT.replaceAll('{target_lang}', config.targetLang);
   const raw = await callChatCompletion({
-    apiBase: config.apiBase,
+    apiBase,
     apiKey,
-    model: config.model,
-    reasoningEffort: config.reasoningEffort,
+    model,
+    reasoningEffort: useFallback ? 'default' : config.reasoningEffort,
     temperature: 0.2,
     maxRetries: config.maxRetries,
     timeoutSec: config.timeoutSec,
@@ -846,7 +888,16 @@ export async function polishSingleWithAi(
   currentTranslation: string,
   config: TranslatorConfig,
 ): Promise<string> {
-  const apiKey = config.apiKeys[0] || '';
+  const hasMain = config.apiKeys.length > 0;
+  const fallbackKeys = (config.fallbackApiKeys || []).filter((k) => k && !isPlaceholderApiKey(k));
+  const useFallback = !hasMain && fallbackKeys.length > 0;
+  const apiBase = useFallback
+    ? (config.fallbackApiBase || DEFAULT_DEEPSEEK_API_BASE).trim() || DEFAULT_DEEPSEEK_API_BASE
+    : config.apiBase;
+  const apiKey = useFallback ? fallbackKeys[0] : (config.apiKeys[0] || '');
+  const model = useFallback
+    ? (config.fallbackModel || DEFAULT_DEEPSEEK_MODEL).trim() || DEFAULT_DEEPSEEK_MODEL
+    : (config.polishModel || config.model);
   const sysPrompt = renderPrompt(
     config.singlePolishPromptTemplate || SINGLE_POLISH_PROMPT,
     config.targetLang,
@@ -855,10 +906,10 @@ export async function polishSingleWithAi(
   const { masked: maskedSrc } = protectControlCodes(sourceText);
   const { masked: maskedDst, tags: tagsDst } = protectControlCodes(currentTranslation);
   const raw = await callChatCompletion({
-    apiBase: config.apiBase,
+    apiBase,
     apiKey,
-    model: config.polishModel || config.model,
-    reasoningEffort: config.polishReasoningEffort,
+    model,
+    reasoningEffort: useFallback ? 'default' : config.polishReasoningEffort,
     temperature: 0.55,
     maxRetries: config.maxRetries,
     timeoutSec: config.timeoutSec,
@@ -1035,9 +1086,11 @@ export async function previewR18Samples(
       rawP,
       samples.map((_, i) => i),
     );
-    outTexts = outTexts.map((zh, idx) =>
-      restoreControlCodes(pMap.get(idx) ?? zh, pTags.get(idx) ?? []),
-    );
+    outTexts = outTexts.map((zh, idx) => {
+      const candidate = restoreControlCodes(pMap.get(idx) ?? zh, pTags.get(idx) ?? []);
+      const check = validateTranslation(samples[idx].text, candidate, config.targetLang);
+      return check.ok ? candidate : zh;
+    });
   }
 
   return samples.map((s, idx) => ({
@@ -1075,8 +1128,16 @@ export async function polishExistingEntries(
     config.targetLang,
     config.glossary,
   );
-  const polishModel = config.polishModel || config.model;
-  const keys = config.apiKeys.length > 0 ? config.apiKeys : [''];
+  const hasMain = config.apiKeys.length > 0;
+  const fallbackKeys = (config.fallbackApiKeys || []).filter((k) => k && !isPlaceholderApiKey(k));
+  const useFallback = !hasMain && fallbackKeys.length > 0;
+  const polishApiBase = useFallback
+    ? (config.fallbackApiBase || DEFAULT_DEEPSEEK_API_BASE).trim() || DEFAULT_DEEPSEEK_API_BASE
+    : config.apiBase;
+  const polishModel = useFallback
+    ? (config.fallbackModel || DEFAULT_DEEPSEEK_MODEL).trim() || DEFAULT_DEEPSEEK_MODEL
+    : (config.polishModel || config.model);
+  const keys = useFallback ? fallbackKeys : (config.apiKeys.length > 0 ? config.apiKeys : ['']);
   let keyCursor = 0;
   const nextKey = () => keys[keyCursor++ % keys.length];
 
@@ -1104,16 +1165,17 @@ export async function polishExistingEntries(
 
       try {
         const raw = await callChatCompletion({
-          apiBase: config.apiBase,
+          apiBase: polishApiBase,
           apiKey: nextKey(),
           model: polishModel,
-          reasoningEffort: config.polishReasoningEffort,
+          reasoningEffort: useFallback ? 'default' : config.polishReasoningEffort,
           temperature: 0.45,
           maxRetries: config.maxRetries,
           timeoutSec: config.timeoutSec,
           systemPrompt: polishPrompt,
           userText: JSON.stringify({ items: itemsPayload }),
           jsonMode: true,
+          stopSignal,
         });
         const idMap = extractJsonItems(
           raw,

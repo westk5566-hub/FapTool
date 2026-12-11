@@ -1248,6 +1248,173 @@
   }
   .status-dot-ok { color: #34d399; font-weight: 600; }
   .status-dot-warn { color: #fbbf24; font-weight: 600; }
+
+  /* Unified Step-by-Step Remote Play Setup (Zero nested cards, hairline dividers) */
+  .remote-guide-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .remote-guide-lead {
+    margin: 5px 0 0;
+    font-size: 13px;
+    color: var(--text-secondary);
+    line-height: 1.55;
+  }
+  .setup-steps-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .setup-step {
+    padding: 18px 20px 18px 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+  }
+  .setup-step + .setup-step {
+    padding-left: 20px;
+    border-left: 1px solid var(--border);
+  }
+  .setup-step:last-child {
+    padding-right: 0;
+  }
+  .step-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .step-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+  }
+  .step-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+  .setup-step.is-done .step-num {
+    background: rgba(16, 185, 129, 0.16);
+    border-color: rgba(16, 185, 129, 0.45);
+    color: #34d399;
+  }
+  .step-state {
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .step-desc {
+    margin: 6px 0 0;
+    font-size: 13px;
+    color: var(--text-secondary);
+    line-height: 1.55;
+  }
+  .step-url {
+    margin-top: 6px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: #7dd3fc;
+    word-break: break-all;
+  }
+  .step-url a {
+    color: #7dd3fc;
+    text-decoration: none;
+  }
+  .step-url a:hover { text-decoration: underline; }
+  .step-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: auto;
+  }
+  .devices-subblock {
+    padding-top: 16px;
+  }
+  .devices-subhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .devices-subtitle {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .modal-steps-list {
+    margin: 0 0 10px;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+  }
+  .modal-steps-list strong {
+    color: var(--text);
+  }
+  .adv-details {
+    margin-top: 12px;
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+  }
+  .adv-details > summary {
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--muted);
+    user-select: none;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .adv-details > summary::-webkit-details-marker { display: none; }
+  .adv-details > summary:hover { color: var(--text); }
+  .adv-details > summary::after {
+    content: "展開";
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .adv-details[open] > summary::after {
+    content: "收合";
+  }
+  .adv-details-body {
+    padding-top: 10px;
+  }
+
   .device-list {
     display: flex;
     flex-direction: column;
@@ -1589,8 +1756,17 @@
       gap: 8px;
     }
     .project-row .btn { width: 100%; }
-    .workspace-grid, .editor-layout, .grid2, .grid3, .model-pair, .connect-hero {
+    .workspace-grid, .editor-layout, .grid2, .grid3, .model-pair, .connect-hero, .setup-steps-grid {
       grid-template-columns: 1fr;
+    }
+    .setup-step, .setup-step + .setup-step {
+      padding: 14px 0;
+      border-left: none;
+      border-top: 1px solid var(--border);
+    }
+    .setup-step:first-child {
+      border-top: none;
+      padding-top: 14px;
     }
     .param-strip {
       grid-template-columns: 1fr 1fr;
@@ -1883,7 +2059,7 @@
         <div class="row">
           <button type="button" class="btn btn-primary" id="btn-start" onclick="startTranslate()" data-tip="開始或繼續翻譯尚未完成的句子（自動跳過已驗證快取，並攔截 AI 拒答或殘留日文）">開始翻譯</button>
           <button type="button" class="btn btn-warn" id="btn-stop" onclick="stopTranslate()" disabled data-tip="安全暫停翻譯，已完成批次會立即保留於本遊戲快取">暫停</button>
-          <button type="button" class="btn btn-ok" onclick="patchGame()" data-tip="將已驗證的譯文寫回遊戲檔案（自動建立 data_backup 備份，絕不寫入失敗或汙染句）">寫回遊戲</button>
+          <button type="button" class="btn btn-ok" id="btn-patch" onclick="patchGame()" data-tip="將已驗證的譯文寫回遊戲檔案（自動建立 data_backup 備份，絕不寫入失敗或汙染句）">寫回遊戲</button>
           <button type="button" class="btn btn-danger" id="btn-retry" onclick="retryFailed()" style="display:none" data-tip="針對本遊戲所有未翻譯與被拒答的句子重新翻譯">補譯缺漏 (<span id="fail-cnt">0</span>)</button>
         </div>
 
@@ -1892,7 +2068,7 @@
           <button type="button" class="btn btn-sm" onclick="previewR18()" data-tip="自動挑選本遊戲最長的 3 句 R18 / 劇情台詞即時試譯預覽（不會寫入快取）">R18 試譯</button>
           <button type="button" class="btn btn-sm" id="btn-polish-all" onclick="polishExisting()" data-tip="使用潤色模型對本遊戲已翻譯的劇情對話進行二次潤色">批量潤色</button>
           <button type="button" class="btn btn-sm" id="btn-retranslate" onclick="retranslateAll()" data-tip="清空目前遊戲的翻譯快取，從原始日文全部重新翻譯">重新翻譯</button>
-          <button type="button" class="btn btn-sm" onclick="restoreGame()" data-tip="從 data_backup 還原原始日文遊戲檔、字型與 plugins.js">還原備份</button>
+          <button type="button" class="btn btn-sm" id="btn-restore" onclick="restoreGame()" data-tip="從 data_backup 還原原始日文遊戲檔、字型與 plugins.js">還原備份</button>
           <a class="btn btn-sm" id="link-export-zip" href="/api/export_patch_zip" onclick="return downloadExportFile(this.href, 'patch.zip')" data-tip="將已寫回的翻譯檔案、字型與外掛打包下載為補丁壓縮檔">匯出補丁</a>
           <a class="btn btn-sm" id="link-export-json" href="/api/export_json" onclick="return downloadExportFile(this.href, 'translations_export.json')" data-tip="將本遊戲所有已驗證的翻譯對照表匯出為 JSON 檔">匯出 JSON</a>
         </div>
@@ -2258,34 +2434,77 @@
   <section id="tab-library" class="tab-panel">
     <div class="stack">
       <div class="panel">
-        <div class="row-between">
+        <div class="remote-guide-head">
           <div>
-            <h2 class="section-title">遠端連線與背景無畫面伺服</h2>
-            <div class="meta-line" id="lan-status-box" style="margin-top:6px">支援手機與其他電腦瀏覽器 · 主機端不顯示遊戲畫面 · 跨裝置存檔雙向自動同步</div>
+            <h2 class="section-title">手機／其他電腦遠端遊玩</h2>
+            <p class="remote-guide-lead">依照下方 3 個步驟即可用手機或別台電腦直接玩，主機端不開遊戲畫面，存檔會自動同步。</p>
+            <div class="meta-line" id="lan-status-box" style="margin-top:8px">目前尚未開啟遠端連線</div>
           </div>
           <div class="row">
-            <button type="button" class="btn btn-ok btn-sm" id="btn-lib-tunnel" onclick="toggleQuickTunnelFromLibrary()" data-tip="一鍵啟動 Cloudflare 外網 HTTPS 加密通道（免打指令，並自動鎖定裝置白名單防陌生連線）">一鍵開外網</button>
-            <button type="button" class="btn btn-primary btn-sm" onclick="openMobileConnectModal()" data-tip="顯示方案 A (區網 HTTPS) 與方案 B (遠端 HTTPS 通道) 網址、QR Code、PIN 安全鎖與加入主畫面指引">遠端 HTTPS 設定</button>
-            <button type="button" class="btn btn-sm" id="btn-lan-start" onclick="startLanServer()" data-tip="開啟背景書庫串流服務">開啟伺服</button>
-            <button type="button" class="btn btn-sm" id="btn-lan-stop" onclick="stopLanServer()" disabled data-tip="暫停背景書庫串流服務">停止</button>
+            <button type="button" class="btn btn-sm" onclick="openMobileConnectModal()" data-tip="開啟完整連線視窗、外網切換與進階選項">進階設定</button>
           </div>
         </div>
-      </div>
 
-      <div class="panel stack">
-        <div class="row-between">
-          <div>
-            <h2 class="section-title">已驗證的裝置（驗證過後免再重複驗證）</h2>
-            <div class="meta-line" id="devices-status-line" style="margin-top:6px">讀取裝置白名單狀態中...</div>
+        <div class="setup-steps-grid" aria-label="遠端連線三步驟教學">
+          <!-- Step 1 -->
+          <div class="setup-step" id="remote-step-1">
+            <div>
+              <div class="step-head">
+                <h3 class="step-title"><span class="step-num">1</span>開啟連線</h3>
+                <span class="step-state" id="step1-state">尚未開啟</span>
+              </div>
+              <p class="step-desc">在家用同一個 Wi-Fi 點「開啟（家裡）」；想出門用 4G/5G 玩就點「一鍵開外網」。</p>
+              <div class="step-url" id="step1-url" style="display:none"></div>
+            </div>
+            <div class="step-actions">
+              <button type="button" class="btn btn-sm" id="btn-lan-start" onclick="startLanServer()" data-tip="只開家裡 Wi-Fi 連線，速度最快">開啟（家裡 Wi-Fi）</button>
+              <button type="button" class="btn btn-ok btn-sm" id="btn-lib-tunnel" onclick="toggleQuickTunnelFromLibrary()" data-tip="自動產生加密外網網址，出門用 4G/5G 也能玩，並自動上鎖保護">一鍵開外網</button>
+              <button type="button" class="btn btn-sm" id="btn-lan-stop" onclick="stopLanServer()" style="display:none" data-tip="關閉遠端連線服務">關閉連線</button>
+            </div>
           </div>
-          <div class="row">
-            <button type="button" class="btn btn-primary btn-sm" onclick="openMobileConnectModal('', true)" data-tip="產生限時 5 分鐘單次配對 QR Code 與 6 位數配對碼，手機或另一台電腦掃描一次即永久免重複驗證">＋ 配對新裝置</button>
-            <button type="button" class="btn btn-sm" id="btn-toggle-device-lock" onclick="toggleStrictDeviceLock()" data-tip="開啟後只有清單內已驗證的裝置能連線與同步存檔，完全防止他人誤連或污染">啟用白名單鎖定</button>
-            <button type="button" class="btn btn-danger btn-sm" id="btn-revoke-others" onclick="revokeOtherDevices()" style="display:none" data-tip="立即踢除除目前裝置外的所有已驗證機器">移除其他全部</button>
+
+          <!-- Step 2 -->
+          <div class="setup-step" id="remote-step-2">
+            <div>
+              <div class="step-head">
+                <h3 class="step-title"><span class="step-num">2</span>手機掃碼綁定</h3>
+                <span class="step-state" id="step2-state">0 台已綁定</span>
+              </div>
+              <p class="step-desc">點下方顯示 QR Code，用手機相機掃一下（或別台電腦輸入 6 位數碼）即綁定完成，之後免重複驗證。</p>
+            </div>
+            <div class="step-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-step2-pair" onclick="openMobileConnectModal('', true)" data-tip="自動開啟連線並顯示 5 分鐘有效的一次性 QR Code 與 6 位數配對碼">顯示 QR Code 配對</button>
+            </div>
+          </div>
+
+          <!-- Step 3 -->
+          <div class="setup-step" id="remote-step-3">
+            <div>
+              <div class="step-head">
+                <h3 class="step-title"><span class="step-num">3</span>防陌生人連入</h3>
+                <span class="step-state" id="step3-state">未上鎖</span>
+              </div>
+              <p class="step-desc">「一鍵開外網」會自動幫您上鎖；在家使用也可開啟安全鎖，讓未綁定的陌生手機無法開啟您的遊戲。</p>
+            </div>
+            <div class="step-actions">
+              <button type="button" class="btn btn-sm" id="btn-toggle-device-lock" onclick="toggleStrictDeviceLock()" data-tip="開啟後只有下方清單內已綁定的手機或電腦能連入與同步存檔">開啟安全鎖</button>
+            </div>
           </div>
         </div>
-        <div class="device-list" id="devices-list">
-          <div class="meta-line" style="padding:12px 0">載入已驗證裝置清單...</div>
+
+        <div class="devices-subblock">
+          <div class="devices-subhead">
+            <div>
+              <h3 class="devices-subtitle">已綁定的手機與電腦</h3>
+              <div class="meta-line" id="devices-status-line" style="margin-top:4px">讀取已綁定裝置中...</div>
+            </div>
+            <div class="row">
+              <button type="button" class="btn btn-danger btn-sm" id="btn-revoke-others" onclick="revokeOtherDevices()" style="display:none" data-tip="立即移除除本機以外的所有裝置">移除其他裝置</button>
+            </div>
+          </div>
+          <div class="device-list" id="devices-list">
+            <div class="meta-line" style="padding:10px 0">讀取已綁定裝置中...</div>
+          </div>
         </div>
       </div>
 
@@ -2994,7 +3213,7 @@ function openUsageGuideModal(chapterIdx = 0) {
   const ch = USAGE_GUIDE_CHAPTERS[safeIdx];
   const ver = (typeof UPDATE_STATE !== "undefined" && UPDATE_STATE && UPDATE_STATE.current_version)
     ? `v${UPDATE_STATE.current_version}`
-    : "v2.9.2";
+    : "v2.9.4";
 
   const navHtml = USAGE_GUIDE_CHAPTERS.map((c, idx) => `
     <button type="button" class="guide-tab ${idx === safeIdx ? "active" : ""}" data-guide-idx="${idx}" onclick="openUsageGuideModal(${idx})">${escapeHtml(c.tab)}</button>
@@ -3229,18 +3448,40 @@ async function previewR18() {
   } catch (e) { closeModal(); showNotice(e.message, "預覽失敗"); }
 }
 
+let TASK_ACTION_IN_FLIGHT = false;
+let PATCHING_IN_FLIGHT = false;
+let RESTORING_IN_FLIGHT = false;
+
 async function startTranslate() {
+  if (TASK_ACTION_IN_FLIGHT) return;
+  TASK_ACTION_IN_FLIGHT = true;
+  const btn = document.getElementById("btn-start");
+  if (btn) btn.disabled = true;
   try {
     await api("/api/translate/start", "POST", collectConfig());
     showToast("翻譯已開始");
-  } catch (e) { showNotice(e.message, "無法啟動翻譯"); }
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    showNotice(e.message, "無法啟動翻譯");
+  } finally {
+    TASK_ACTION_IN_FLIGHT = false;
+  }
 }
 
 async function polishExisting() {
+  if (TASK_ACTION_IN_FLIGHT) return;
+  TASK_ACTION_IN_FLIGHT = true;
+  const btn = document.getElementById("btn-polish-all");
+  if (btn) btn.disabled = true;
   try {
     await api("/api/translate/polish_existing", "POST", collectConfig());
     showToast("批量潤色已開始");
-  } catch (e) { showNotice(e.message, "無法啟動潤色"); }
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    showNotice(e.message, "無法啟動潤色");
+  } finally {
+    TASK_ACTION_IN_FLIGHT = false;
+  }
 }
 
 function retranslateAll() {
@@ -3264,13 +3505,30 @@ async function stopTranslate() {
 }
 
 async function retryFailed() {
+  if (TASK_ACTION_IN_FLIGHT) return;
+  TASK_ACTION_IN_FLIGHT = true;
+  const btn = document.getElementById("btn-retry");
+  if (btn) btn.disabled = true;
   try {
     const res = await api("/api/translate/retry_failed", "POST", collectConfig());
     showToast(`開始補譯 ${res.retrying} 句未譯 / 失敗文本`);
-  } catch (e) { showNotice(e.message, "補譯失敗"); }
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    showNotice(e.message, "補譯失敗");
+  } finally {
+    TASK_ACTION_IN_FLIGHT = false;
+  }
 }
 
 async function patchGame() {
+  if (PATCHING_IN_FLIGHT) return;
+  PATCHING_IN_FLIGHT = true;
+  const btn = document.getElementById("btn-patch");
+  const prevText = btn ? btn.textContent : "寫回遊戲";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "寫回中...";
+  }
   try {
     const res = await api("/api/patch", "POST", collectConfig());
     const parts = [`已修改 ${res.stats.files_modified} 個檔案，寫入 ${res.stats.strings_replaced} 處譯文。`];
@@ -3282,17 +3540,44 @@ async function patchGame() {
     if (res.menu_hook && res.menu_hook.plugin_path) {
       parts.push(`選單插件已加入（執行期攔截 ${res.menu_hook.entry_count || 0} 筆硬編碼選單譯文，未修改原插件檔案）。`);
     }
+    if (res.font_warning) parts.push(`⚠ ${res.font_warning}`);
+    if (res.qol_warning) parts.push(`⚠ ${res.qol_warning}`);
+    if (res.menu_hook_warning) parts.push(`⚠ ${res.menu_hook_warning}`);
     showNotice(parts.join("\n"), "寫回完成");
     scanGame();
-  } catch (e) { showNotice(e.message, "寫回失敗"); }
+  } catch (e) {
+    showNotice(e.message, "寫回失敗");
+  } finally {
+    PATCHING_IN_FLIGHT = false;
+    if (btn) {
+      btn.textContent = prevText;
+      btn.disabled = false;
+    }
+  }
 }
 
-async function restoreGame() {
-  try {
-    const res = await api("/api/restore", "POST", collectConfig());
-    showNotice(res.ok ? `已還原原始遊戲檔案（含 ${res.fonts_restored} 個字型備份）。` : "找不到此遊戲的 data_backup 備份目錄。", "還原結果");
-    scanGame();
-  } catch (e) { showNotice(e.message, "還原失敗"); }
+function restoreGame() {
+  if (RESTORING_IN_FLIGHT) return;
+  showConfirm(
+    "確認還原遊戲備份",
+    "確定要將此遊戲還原為原始未翻譯檔案？（不會刪除您已翻譯好的快取，隨時可再次點擊「寫回遊戲」）",
+    async () => {
+      if (RESTORING_IN_FLIGHT) return;
+      RESTORING_IN_FLIGHT = true;
+      const btn = document.getElementById("btn-restore");
+      if (btn) btn.disabled = true;
+      try {
+        const res = await api("/api/restore", "POST", collectConfig());
+        showNotice(res.ok ? `已還原原始遊戲檔案（含 ${res.fonts_restored} 個字型備份）。` : "找不到此遊戲的 data_backup 備份目錄。", "還原結果");
+        scanGame();
+      } catch (e) {
+        showNotice(e.message, "還原失敗");
+      } finally {
+        RESTORING_IN_FLIGHT = false;
+        if (btn) btn.disabled = false;
+      }
+    }
+  );
 }
 
 /* ---- Remote HTTPS Connect & One-Tap Device Pairing Modal ---- */
@@ -3397,9 +3682,14 @@ function renderMobileConnectModal() {
 
   const pairBlockHtml = hasPair
     ? `
+      <ol class="modal-steps-list">
+        <li><strong>1. 手機直接掃左側 QR Code</strong>（掃完即自動綁定，免打字）</li>
+        <li><strong>2. 另一台電腦</strong>可開下方網址並輸入這組 6 位數碼</li>
+        <li><strong>3. 綁定完成後</strong>會自動記住此裝置，存檔即時同步</li>
+      </ol>
       <div class="pair-code-box">
         <div>
-          <div style="font-size:11px;color:var(--text-secondary)">另一台電腦可輸入 6 位數單次配對碼</div>
+          <div style="font-size:11px;color:var(--text-secondary)">6 位數單次配對碼（給另一台電腦輸入）</div>
           <div class="pair-code-digits">${escapeHtml(ACTIVE_PAIR_TICKET.short_code)}</div>
         </div>
         <div class="row" style="gap:6px">
@@ -3408,23 +3698,21 @@ function renderMobileConnectModal() {
         </div>
       </div>
       <div class="meta-line" style="margin-bottom:6px">
-        <span>一次性免打字配對模式</span>
+        <span>限用一次</span>
         <span class="meta-sep">·</span>
-        <span id="mc-pair-ttl" class="status-dot-ok">限用一次</span>
+        <span id="mc-pair-ttl" class="status-dot-ok">倒數中</span>
       </div>
     `
     : `
-      <div class="meta-line" style="margin:6px 0 8px">
-        <span class="status-dot-ok">支援手機與其他電腦</span>
-        <span class="meta-sep">·</span>
-        <span class="status-dot-ok">主機端零畫面</span>
-        <span class="meta-sep">·</span>
-        <span class="status-dot-ok">跨裝置存檔隔離同步</span>
-      </div>
+      <ol class="modal-steps-list">
+        <li><strong>1. 先選下方連線方式</strong>（家裡同 Wi-Fi 或出門開外網）</li>
+        <li><strong>2. 點「產生配對 QR」</strong>後用手機相機掃描左側 QR Code</li>
+        <li><strong>3. 綁定一次即可</strong>，以後免重複驗證且存檔自動同步</li>
+      </ol>
     `;
 
   const autoHttpsBadge = window.location.protocol === "https:"
-    ? `<div class="meta-line" style="margin-top:8px"><span class="status-dot-ok">已自動偵測目前 HTTPS 加密連線</span><span class="meta-sep">·</span><span>無需額外設定即可直接配對</span></div>`
+    ? `<div class="meta-line" style="margin-top:8px"><span class="status-dot-ok">已自動偵測加密連線</span><span class="meta-sep">·</span><span>直接掃碼即可配對</span></div>`
     : "";
 
   const tunnel = d.tunnel || { running: false, starting: false, url: "", binary_found: false, install_hint: "", error: "" };
@@ -3436,35 +3724,35 @@ function renderMobileConnectModal() {
     ? `
       <div class="tunnel-card tunnel-active">
         <div class="tunnel-head">
-          <span class="tunnel-title">一鍵外網 HTTPS 通道（Cloudflare）</span>
-          <span class="status-dot-ok">已連線加密</span>
+          <span class="tunnel-title">出門外網連線（Cloudflare 加密）</span>
+          <span class="status-dot-ok">外網已開啟</span>
         </div>
         <div class="connect-url-box" style="margin:0">${escapeHtml(tunnel.url)}</div>
         <div class="row" style="gap:6px">
-          <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(tunnel.url + (d.target_play_path || "/lan/"))}, "已複製外網 HTTPS 網址")'>複製外網網址</button>
-          <button type="button" class="btn btn-danger btn-sm" id="btn-modal-tunnel-stop" onclick="stopQuickTunnel(true)">停止外網通道</button>
+          <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(tunnel.url + (d.target_play_path || "/lan/"))}, "已複製外網網址")'>複製外網網址</button>
+          <button type="button" class="btn btn-danger btn-sm" id="btn-modal-tunnel-stop" onclick="stopQuickTunnel(true)">關閉外網</button>
         </div>
       </div>
     `
     : `
       <div class="tunnel-card">
         <div class="tunnel-head">
-          <span class="tunnel-title">一鍵開啟外網 HTTPS 通道（免打指令）</span>
-          <span class="${tunnel.binary_found ? "status-dot-ok" : "status-dot-warn"}">${tunnel.binary_found ? "已就緒（Cloudflare HTTP/2）" : "未偵測到 cloudflared"}</span>
+          <span class="tunnel-title">出門用 4G/5G 玩：一鍵開外網</span>
+          <span class="${tunnel.binary_found ? "status-dot-ok" : "status-dot-warn"}">${tunnel.binary_found ? "已就緒" : "尚未安裝 cloudflared"}</span>
         </div>
         <div class="meta-line">
           ${tunnel.binary_found
-            ? "點擊下方按鈕即自動建立加密外網網址，連線成功後會自動啟用裝置白名單並產生單次配對 QR。"
-            : "Windows 正式隨身版已內建 cloudflared.exe；若於本機開發環境執行，請先安裝 cloudflared："}
+            ? "按一下即可產生外網加密網址，並自動上鎖防止陌生人連線。"
+            : "Windows 正式隨身版已內建 cloudflared.exe；若在開發環境執行請先安裝："}
         </div>
         ${tunnelErrHtml}
         <div class="row" style="gap:6px">
-          <button type="button" class="btn btn-ok btn-sm" id="btn-modal-tunnel-start" ${isTunnelStarting ? "disabled" : ""} onclick="startQuickTunnel(true)">${isTunnelStarting ? "正在建立加密通道..." : "一鍵開啟外網 HTTPS 通道"}</button>
+          <button type="button" class="btn btn-ok btn-sm" id="btn-modal-tunnel-start" ${isTunnelStarting ? "disabled" : ""} onclick="startQuickTunnel(true)">${isTunnelStarting ? "正在建立外網網址..." : "一鍵開啟外網"}</button>
           ${isTunnelStarting
-            ? `<button type="button" class="btn btn-danger btn-sm" id="btn-modal-tunnel-cancel" onclick="cancelQuickTunnelStart(false)">取消建立</button>`
+            ? `<button type="button" class="btn btn-danger btn-sm" id="btn-modal-tunnel-cancel" onclick="cancelQuickTunnelStart(false)">取消</button>`
             : ""}
           ${!tunnel.binary_found && tunnel.install_hint
-            ? `<button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(tunnel.install_hint)}, "已複製 cloudflared 安裝指令")'>複製安裝指令</button>`
+            ? `<button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(tunnel.install_hint)}, "已複製安裝指令")'>複製安裝指令</button>`
             : ""}
         </div>
       </div>
@@ -3474,10 +3762,32 @@ function renderMobileConnectModal() {
     ? `
       ${autoHttpsBadge}
       ${tunnelCardHtml}
+    `
+    : `
+      <div class="meta-line" style="margin-top:10px;line-height:1.6">
+        <strong>使用條件：</strong>手機與這台電腦連到<strong>同一個家裡 Wi-Fi</strong> 即可直接掃上方 QR Code 遊玩，速度最快也不需開外網。
+      </div>
+    `;
+
+  const pinSectionHtml = d.pin_env_managed
+    ? `<div class="meta-line" style="margin-top:8px">目前由系統環境變數控管備用 PIN 碼。</div>`
+    : `
       <div class="field" style="margin-top:10px">
-        <label class="field-label" for="mc-remote-url">進階：固定自訂外網 HTTPS 網址（Tailscale Serve / 自有網域，選填）</label>
+        <label class="field-label" for="mc-pin-input">備用 4 碼以上 PIN 密碼（選填，沒掃 QR 時可改輸密碼）</label>
+        <div class="row">
+          <input type="password" id="mc-pin-input" placeholder="${d.pin_enabled ? "輸入新 PIN 碼更新" : "例如 2468（不設也能正常配對）"}" style="flex:1;min-width:160px" />
+          <button type="button" class="btn btn-sm" onclick="saveAccessPin()">${d.pin_enabled ? "更新 PIN" : "設定 PIN"}</button>
+          ${d.pin_enabled ? '<button type="button" class="btn btn-danger btn-sm" onclick="clearAccessPin()">清除</button>' : ""}
+        </div>
+      </div>
+    `;
+
+  const advInnerHtml = useB
+    ? `
+      <div class="field">
+        <label class="field-label" for="mc-remote-url">固定自訂外網網址（Tailscale / 自有網域，一般用戶可留空）</label>
         <div class="row" style="flex-wrap:nowrap">
-          <input type="text" id="mc-remote-url" value="${escapeHtml(d.remote_https_url || "")}" placeholder="https://my-pc.tailnet.ts.net（留空自動使用一鍵通道或目前網址）" />
+          <input type="text" id="mc-remote-url" value="${escapeHtml(d.remote_https_url || "")}" placeholder="https://my-pc.tailnet.ts.net" />
           <button type="button" class="btn btn-primary btn-sm" onclick="saveRemoteHttpsSettings()">套用</button>
         </div>
       </div>
@@ -3487,11 +3797,10 @@ function renderMobileConnectModal() {
       </div>
     `
     : `
-      <div class="meta-line" style="margin-top:10px">
-        方案 A（家中同 Wi-Fi 零延遲）：本機 HTTPS 狀態
-        <span class="${d.local_https_active ? "status-dot-ok" : "status-dot-warn"}">${d.local_https_active ? "已啟用 HTTPS :" + d.lan_https_port : "目前 HTTP :" + d.port + "（可依下方啟用本機 HTTPS）"}</span>
+      <div class="meta-line" style="margin-bottom:8px">
+        本機加密狀態：<span class="${d.local_https_active ? "status-dot-ok" : "status-dot-warn"}">${d.local_https_active ? "已啟用本機 HTTPS :" + d.lan_https_port : "目前為一般區網 HTTP :" + d.port + "（家裡直接玩已足夠）"}</span>
       </div>
-      <div class="field" style="margin-top:8px">
+      <div class="field">
         <label class="field-label" for="mc-lan-port">區網 HTTPS 連接埠</label>
         <div class="row" style="flex-wrap:nowrap">
           <input type="number" id="mc-lan-port" min="1024" max="65535" value="${escapeHtml(String(d.lan_https_port || 3443))}" style="max-width:140px" />
@@ -3500,21 +3809,11 @@ function renderMobileConnectModal() {
       </div>
       <div class="connect-cmd">
         <code>${escapeHtml(d.commands.scheme_a_mkcert)}</code>
-        <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(d.commands.scheme_a_mkcert)}, "已複製 mkcert 憑證指令")'>複製</button>
+        <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(d.commands.scheme_a_mkcert)}, "已複製 mkcert 指令")'>複製</button>
       </div>
       <div class="connect-cmd">
         <code>${escapeHtml(d.commands.scheme_a_run)}</code>
-        <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(d.commands.scheme_a_run)}, "已複製 HTTPS 啟動指令")'>複製</button>
-      </div>
-    `;
-
-  const pinSectionHtml = d.pin_env_managed
-    ? `<div class="meta-line">目前由環境變數 <strong>FAPTOOL_ACCESS_PIN</strong> 控管備用 PIN 碼。</div>`
-    : `
-      <div class="row" style="margin-top:8px">
-        <input type="password" id="mc-pin-input" placeholder="${d.pin_enabled ? "輸入新備用 PIN 碼（至少 4 碼）更新" : "選填：設定 4 碼以上備用 PIN 碼（出門在外免 QR 登入）"}" style="flex:1;min-width:160px" />
-        <button type="button" class="btn btn-sm" onclick="saveAccessPin()">${d.pin_enabled ? "更新 PIN" : "設定 PIN"}</button>
-        ${d.pin_enabled ? '<button type="button" class="btn btn-danger btn-sm" onclick="clearAccessPin()">清除 PIN</button>' : ""}
+        <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(d.commands.scheme_a_run)}, "已複製啟動指令")'>複製</button>
       </div>
     `;
 
@@ -3526,45 +3825,52 @@ function renderMobileConnectModal() {
         ${pairBlockHtml}
         <div class="connect-url-box">${escapeHtml(displayUrl)}</div>
         <div class="row" style="gap:6px">
-          <button type="button" class="btn btn-primary btn-sm" onclick="generatePairTicket(true)">${hasPair ? "重新產生單次配對 QR" : "產生單次配對 QR (推薦)"}</button>
-          <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(displayUrl)}, ${JSON.stringify(hasPair ? "已複製一次性配對連結" : "已複製遠端書庫網址")})'>${hasPair ? "複製配對連結" : "複製網址"}</button>
-          <button type="button" class="btn btn-sm" onclick="triggerPwaInstall()">加入主畫面</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick="generatePairTicket(true)">${hasPair ? "重產新 QR" : "產生配對 QR"}</button>
+          <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(displayUrl)}, ${JSON.stringify(hasPair ? "已複製配對連結" : "已複製連線網址")})'>${hasPair ? "複製配對連結" : "複製網址"}</button>
+          <button type="button" class="btn btn-sm" onclick="triggerPwaInstall()">加到手機桌面</button>
         </div>
       </div>
     </div>
 
     <div class="seg-group" style="width:100%;display:grid;grid-template-columns:1fr 1fr">
-      <button type="button" class="seg-btn ${useB ? "active" : ""}" onclick="switchConnectScheme('B')">方案 B：遠端 HTTPS 通道</button>
-      <button type="button" class="seg-btn ${!useB ? "active" : ""}" onclick="switchConnectScheme('A')">方案 A：區網 Wi-Fi HTTPS</button>
+      <button type="button" class="seg-btn ${useB ? "active" : ""}" onclick="switchConnectScheme('B')">出門用外網（4G/5G 也能玩）</button>
+      <button type="button" class="seg-btn ${!useB ? "active" : ""}" onclick="switchConnectScheme('A')">家裡用 Wi-Fi（最快免外網）</button>
     </div>
 
     ${schemePanelHtml}
 
     <div class="connect-section">
       <div class="connect-section-title">
-        <span>私密裝置白名單與存取安全</span>
+        <span>安全鎖（防止陌生人連入）</span>
         <span class="meta-line">
-          <span class="${d.gate_active ? "status-dot-ok" : "status-dot-warn"}">${d.gate_active ? "已鎖定（僅限已驗證裝置）" : "尚未鎖定"}</span>
+          <span class="${d.gate_active ? "status-dot-ok" : "status-dot-warn"}">${d.gate_active ? "已上鎖（安全）" : "未上鎖"}</span>
           <span class="meta-sep">·</span>
-          <span>已驗證 ${Number(d.trusted_device_count || 0)} 台</span>
+          <span>已綁定 ${Number(d.trusted_device_count || 0)} 台</span>
         </span>
       </div>
       <div class="row" style="gap:6px;margin-top:6px">
-        <button type="button" class="btn btn-sm ${d.strict_device_lock ? "btn-danger" : "btn-primary"}" onclick="toggleStrictDeviceLock(true)">${d.strict_device_lock ? "關閉白名單鎖定" : "一鍵啟用白名單鎖定（防他人連線）"}</button>
-        <button type="button" class="btn btn-sm" onclick="jumpToLibraryDevices()">在書庫管理已驗證裝置</button>
+        <button type="button" class="btn btn-sm ${d.strict_device_lock ? "btn-danger" : "btn-primary"}" onclick="toggleStrictDeviceLock(true)">${d.strict_device_lock ? "關閉安全鎖" : "開啟安全鎖"}</button>
+        <button type="button" class="btn btn-sm" onclick="jumpToLibraryDevices()">管理已綁定裝置</button>
       </div>
-      ${pinSectionHtml}
     </div>
+
+    <details class="adv-details">
+      <summary>進階選項（備用 PIN 碼 / 自訂網址與憑證指令）</summary>
+      <div class="adv-details-body">
+        ${pinSectionHtml}
+        <div style="margin-top:12px">${advInnerHtml}</div>
+      </div>
+    </details>
   `;
 
   const lockSessionBtn = d.gate_active
-    ? '<button type="button" class="btn btn-warn btn-sm" onclick="logoutSession()">登出並鎖定此裝置</button>'
+    ? '<button type="button" class="btn btn-warn btn-sm" onclick="logoutSession()">登出並鎖定</button>'
     : "";
 
   showModal(
-    "遠端 HTTPS 連線與一鍵裝置配對",
+    "手機／其他電腦連線配對",
     bodyHtml,
-    `${lockSessionBtn}<a class="btn btn-sm" href="${escapeHtml(d.target_play_path || "/lan/")}">開啟遠端書庫</a><button type="button" class="btn" onclick="closeModal()">關閉</button>`,
+    `${lockSessionBtn}<a class="btn btn-sm" href="${escapeHtml(d.target_play_path || "/lan/")}">開啟網頁遊戲庫</a><button type="button" class="btn" onclick="closeModal()">關閉</button>`,
     true
   );
   MOBILE_MODAL_OPEN = true;
@@ -3627,10 +3933,16 @@ async function openMobileConnectModal(gameId = "", autoGeneratePair = false) {
     stopPairCountdown();
     ACTIVE_PAIR_TICKET = null;
     CONNECT_GAME_ID = gameId || "";
+    // Auto-start remote server when user initiates pairing so scanning QR works immediately
+    if (autoGeneratePair && (!LAST_LAN_STATUS || !LAST_LAN_STATUS.running)) {
+      try {
+        renderLanStatus(await api("/api/lan/start", "POST", {}));
+      } catch (_) {}
+    }
     const qs = CONNECT_GAME_ID ? `?game_id=${encodeURIComponent(CONNECT_GAME_ID)}` : "";
     const data = await api(`/api/mobile/connect${qs}`);
     MOBILE_CONNECT_DATA = data;
-    CONNECT_SCHEME = (data.scheme_b_url || (data.tunnel && (data.tunnel.running || data.tunnel.binary_found))) ? "B" : "A";
+    CONNECT_SCHEME = (data.scheme_b_url || (data.tunnel && data.tunnel.running)) ? "B" : "A";
     renderMobileConnectModal();
     if (autoGeneratePair || data.gate_active) {
       await generatePairTicket(Boolean(autoGeneratePair || data.strict_device_lock));
@@ -3861,18 +4173,33 @@ function renderDevicesPanel() {
   const statusEl = document.getElementById("devices-status-line");
   const lockBtn = document.getElementById("btn-toggle-device-lock");
   const revokeOthersBtn = document.getElementById("btn-revoke-others");
+  const step2El = document.getElementById("remote-step-2");
+  const step2State = document.getElementById("step2-state");
+  const step3El = document.getElementById("remote-step-3");
+  const step3State = document.getElementById("step3-state");
   if (!listEl || !statusEl) return;
 
   const devs = DEVICES_STATE.devices || [];
   const locked = Boolean(DEVICES_STATE.strict_device_lock || DEVICES_STATE.pin_enabled);
 
+  if (step2El) step2El.classList.toggle("is-done", devs.length > 0);
+  if (step2State) {
+    step2State.textContent = devs.length > 0 ? `已綁定 ${devs.length} 台` : "尚未綁定";
+    step2State.className = devs.length > 0 ? "step-state status-dot-ok" : "step-state";
+  }
+  if (step3El) step3El.classList.toggle("is-done", locked);
+  if (step3State) {
+    step3State.textContent = locked ? "已上鎖（安全）" : "未上鎖";
+    step3State.className = locked ? "step-state status-dot-ok" : "step-state status-dot-warn";
+  }
+
   statusEl.innerHTML =
-    `保護狀態：<span class="${locked ? "status-dot-ok" : "status-dot-warn"}">${locked ? "已鎖定（僅清單內裝置可連線與同步存檔）" : "未啟用門禁（建議啟用白名單防他人連線）"}</span>` +
-    `<span class="meta-sep">·</span><span>目前共 <strong>${devs.length}</strong> 台已驗證機器</span>` +
-    (DEVICES_STATE.instance_id_short ? `<span class="meta-sep">·</span><span>獨立主機 ID：${escapeHtml(DEVICES_STATE.instance_id_short)}</span>` : "");
+    `目前共 <strong>${devs.length}</strong> 台已綁定` +
+    `<span class="meta-sep">·</span>` +
+    `<span class="${locked ? "status-dot-ok" : "status-dot-warn"}">${locked ? "安全鎖已開啟（陌生裝置無法連入）" : "目前未上鎖（同 Wi-Fi 可直接連入）"}</span>`;
 
   if (lockBtn) {
-    lockBtn.textContent = DEVICES_STATE.strict_device_lock ? "關閉白名單鎖定" : "啟用白名單鎖定";
+    lockBtn.textContent = DEVICES_STATE.strict_device_lock ? "關閉安全鎖" : "開啟安全鎖";
     lockBtn.className = DEVICES_STATE.strict_device_lock ? "btn btn-sm" : "btn btn-sm";
   }
   const othersCount = devs.filter(d => !d.is_current).length;
@@ -3881,13 +4208,13 @@ function renderDevicesPanel() {
   }
 
   if (devs.length === 0) {
-    listEl.innerHTML = `<div class="meta-line" style="padding:14px 4px">尚未登錄任何已驗證機器。點擊右上角「＋ 配對新裝置」產生一次性 QR Code 或 6 位數配對碼，手機與其他電腦驗證一次後就會固定列在此處，之後無需重複驗證。</div>`;
+    listEl.innerHTML = `<div class="meta-line" style="padding:8px 0">還沒有綁定任何手機或電腦。按上方「步驟 2 · 顯示 QR Code 配對」，用手機掃描一次就會出現在這裡。</div>`;
     return;
   }
 
   listEl.innerHTML = devs.map((d) => {
-    const curBadge = d.is_current ? '<span class="device-current-badge">目前裝置</span>' : "";
-    const metaText = `${d.os} · ${d.browser} · IP ${d.ip} · ${authMethodLabel(d.auth_method)} · 最近活動：${formatRelativeTime(d.last_seen_at)}`;
+    const curBadge = d.is_current ? '<span class="device-current-badge">本機</span>' : "";
+    const metaText = `${d.os} · ${d.browser} · ${authMethodLabel(d.auth_method)} · 最近使用：${formatRelativeTime(d.last_seen_at)}`;
     return `
       <div class="device-item">
         <div class="device-main">
@@ -3901,8 +4228,8 @@ function renderDevicesPanel() {
           </div>
         </div>
         <div class="device-actions">
-          <button type="button" class="btn btn-sm" onclick='openRenameDeviceModal(${JSON.stringify(d.id)}, ${JSON.stringify(d.name)})' data-tip="自訂這台機器的顯示名稱">改名</button>
-          <button type="button" class="btn btn-danger btn-sm" onclick='revokeTrustedDevice(${JSON.stringify(d.id)}, ${JSON.stringify(d.name)}, ${d.is_current ? "true" : "false"})' data-tip="立即撤銷此機器的存取權限，該機器下次連線與存檔將被攔截">移除</button>
+          <button type="button" class="btn btn-sm" onclick='openRenameDeviceModal(${JSON.stringify(d.id)}, ${JSON.stringify(d.name)})' data-tip="幫這台裝置取一個好認的名字">改名</button>
+          <button type="button" class="btn btn-danger btn-sm" onclick='revokeTrustedDevice(${JSON.stringify(d.id)}, ${JSON.stringify(d.name)}, ${d.is_current ? "true" : "false"})' data-tip="移除這台裝置的連線權限">移除</button>
         </div>
       </div>
     `;
@@ -3925,15 +4252,15 @@ async function toggleStrictDeviceLock(refreshConnectModal = false) {
     renderDevicesPanel();
     showToast(
       nextVal
-        ? "已啟用裝置白名單鎖定（目前裝置已自動信任，陌生連線將被攔截）"
-        : "已關閉裝置白名單鎖定",
+        ? "安全鎖已開啟（只允許清單內已綁定的裝置連入）"
+        : "安全鎖已關閉",
       nextVal ? "ok" : "info"
     );
     if (refreshConnectModal) {
       await openMobileConnectModal(CONNECT_GAME_ID, nextVal);
     }
   } catch (e) {
-    showNotice(e.message, "更新安全鎖定失敗");
+    showNotice(e.message, "更新安全鎖失敗");
   }
 }
 
@@ -4564,10 +4891,16 @@ async function pollStatus() {
     document.getElementById("prog-bar").style.width = pct + "%";
     document.getElementById("prog-text").textContent = `${st.done} / ${st.total} (${pct}%)`;
     document.getElementById("run-state").textContent = st.running ? "翻譯中" : "待命";
-    document.getElementById("btn-start").disabled = st.running;
-    document.getElementById("btn-polish-all").disabled = st.running;
+    document.getElementById("btn-start").disabled = st.running || TASK_ACTION_IN_FLIGHT;
+    document.getElementById("btn-polish-all").disabled = st.running || TASK_ACTION_IN_FLIGHT;
     document.getElementById("btn-retranslate").disabled = st.running;
     document.getElementById("btn-stop").disabled = !st.running;
+    const patchBtn = document.getElementById("btn-patch");
+    if (patchBtn) patchBtn.disabled = st.running || PATCHING_IN_FLIGHT;
+    const restoreBtn = document.getElementById("btn-restore");
+    if (restoreBtn) restoreBtn.disabled = st.running || RESTORING_IN_FLIGHT;
+    const retryBtn = document.getElementById("btn-retry");
+    if (retryBtn) retryBtn.disabled = st.running || TASK_ACTION_IN_FLIGHT;
 
     const retryCount = Math.max(Number(st.failed_count || 0), LAST_SCAN_MISSING);
     updateRetryButton(st.running, retryCount);
@@ -4588,18 +4921,32 @@ function renderLanStatus(st) {
   const startBtn = document.getElementById("btn-lan-start");
   const stopBtn = document.getElementById("btn-lan-stop");
   const tunnelBtn = document.getElementById("btn-lib-tunnel");
+  const step1El = document.getElementById("remote-step-1");
+  const step1State = document.getElementById("step1-state");
+  const step1Url = document.getElementById("step1-url");
   if (!box) return;
-  if (startBtn) startBtn.disabled = !!st.running;
-  if (stopBtn) stopBtn.disabled = !st.running;
 
   const tunnel = st.tunnel || {};
+  const isRunning = !!st.running;
+  const isTunnelOn = !!tunnel.running;
+  const isTunnelStarting = !!(TUNNEL_STARTING_LOCAL || tunnel.starting);
+
+  if (startBtn) {
+    startBtn.style.display = isRunning ? "none" : "inline-flex";
+    startBtn.disabled = isRunning;
+  }
+  if (stopBtn) {
+    stopBtn.style.display = isRunning ? "inline-flex" : "none";
+    stopBtn.disabled = !isRunning;
+  }
+
   if (tunnelBtn) {
-    if (TUNNEL_STARTING_LOCAL || tunnel.starting) {
-      tunnelBtn.textContent = "取消建立通道";
+    if (isTunnelStarting) {
+      tunnelBtn.textContent = "取消開外網";
       tunnelBtn.className = "btn btn-danger btn-sm";
       tunnelBtn.disabled = false;
-    } else if (tunnel.running) {
-      tunnelBtn.textContent = "關閉外網通道";
+    } else if (isTunnelOn) {
+      tunnelBtn.textContent = "關閉外網";
       tunnelBtn.className = "btn btn-danger btn-sm";
       tunnelBtn.disabled = false;
     } else {
@@ -4609,14 +4956,44 @@ function renderLanStatus(st) {
     }
   }
 
+  if (step1El) step1El.classList.toggle("is-done", isRunning || isTunnelOn);
+  if (step1State) {
+    if (isTunnelStarting) {
+      step1State.textContent = "開啟外網中...";
+      step1State.className = "step-state status-dot-warn";
+    } else if (isTunnelOn) {
+      step1State.textContent = "外網已開啟";
+      step1State.className = "step-state status-dot-ok";
+    } else if (isRunning) {
+      step1State.textContent = "家裡 Wi-Fi 已開啟";
+      step1State.className = "step-state status-dot-ok";
+    } else {
+      step1State.textContent = "尚未開啟";
+      step1State.className = "step-state";
+    }
+  }
+
   const portalHref = st.portal_path || "/lan/";
-  if (st.running) {
-    const tunnelPart = tunnel.running && tunnel.url
-      ? `<span class="meta-sep">·</span><span style="color:#34d399;font-weight:600">外網 HTTPS 通道運行中</span>`
-      : "";
-    box.innerHTML = `狀態：<strong style="color:#34d399">背景無畫面伺服運行中</strong>${tunnelPart}<span class="meta-sep">·</span><span>跨裝置存檔自動同步</span><span class="meta-sep">·</span><a href="${escapeHtml(portalHref)}" style="color:#38bdf8;font-weight:600;text-decoration:none">${escapeHtml(st.url || (window.location.origin + portalHref))}</a>`;
+  const activeUrl = isTunnelOn && tunnel.url
+    ? tunnel.url + portalHref
+    : (st.url || (window.location.origin + portalHref));
+
+  if (step1Url) {
+    if (isRunning || isTunnelOn) {
+      step1Url.style.display = "block";
+      step1Url.innerHTML = `<a href="${escapeHtml(portalHref)}" target="_blank" rel="noopener">${escapeHtml(activeUrl)}</a>`;
+    } else {
+      step1Url.style.display = "none";
+      step1Url.textContent = "";
+    }
+  }
+
+  if (isTunnelOn) {
+    box.innerHTML = `目前狀態：<span class="status-dot-ok">外網連線中（4G/5G 與家裡皆可玩）</span><span class="meta-sep">·</span><span>點「步驟 2 · 顯示 QR Code 配對」即可用手機掃碼開玩</span>`;
+  } else if (isRunning) {
+    box.innerHTML = `目前狀態：<span class="status-dot-ok">家裡 Wi-Fi 連線已開啟</span><span class="meta-sep">·</span><span>點「步驟 2 · 顯示 QR Code 配對」即可用手機掃碼開玩</span>`;
   } else {
-    box.innerHTML = `狀態：未啟動<span class="meta-sep">·</span>點擊「開啟伺服」或「遠端連線」即可從手機或其他電腦遊玩`;
+    box.innerHTML = `目前狀態：尚未開啟<span class="meta-sep">·</span>請先完成下方「步驟 1」或直接按「步驟 2」自動開啟並掃碼`;
   }
 }
 
@@ -4626,14 +5003,14 @@ async function refreshLanStatus() {
 async function startLanServer() {
   try {
     renderLanStatus(await api("/api/lan/start", "POST", {}));
-    showToast("背景無畫面伺服已開啟", "ok");
+    showToast("家裡 Wi-Fi 遠端連線已開啟，請進行步驟 2 掃碼配對", "ok");
   } catch (e) { showNotice(e.message, "開啟失敗"); }
 }
 async function stopLanServer() {
   try {
     renderLanStatus(await api("/api/lan/stop", "POST", {}));
-    showToast("背景無畫面伺服已停止");
-  } catch (e) { showNotice(e.message, "停止失敗"); }
+    showToast("遠端連線已關閉");
+  } catch (e) { showNotice(e.message, "關閉失敗"); }
 }
 
 async function refreshLibrary() {
@@ -4932,7 +5309,7 @@ function renderUpdateModal() {
       <div class="meta-line" style="line-height:1.65;display:block">
         1. <strong>軌道 1（快速核心更新，約 2 MB）</strong>：平日只改翻譯／介面／後端時，下載 <code>faptool-core-v*.zip</code> 並原子替換 <code>app/</code>，約 3 秒自動重啟，異常自動回滾 <code>app.bak</code>。<br/>
         2. <strong>軌道 2（完整隨身版更新）</strong>：升級 <code>FapTool.exe</code>、<code>node.exe</code> 或 <code>cloudflared.exe</code> 時自動切換，完整保留 <code>./data/</code> 與 <code>portable.flag</code>。<br/>
-        3. <strong>推送新版本</strong>：在您的私人 GitHub 倉庫推送變更或標籤（如 <code>git tag v2.9.2 &amp;&amp; git push origin v2.9.2</code>），雲端即自動產出雙軌檔案與 <code>update-manifest.json</code>。
+        3. <strong>推送新版本</strong>：在您的私人 GitHub 倉庫推送變更或標籤（如 <code>git tag v2.9.4 &amp;&amp; git push origin v2.9.4</code>），雲端即自動產出雙軌檔案與 <code>update-manifest.json</code>。
       </div>
     </div>
   `;

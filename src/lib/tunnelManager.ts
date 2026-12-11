@@ -241,6 +241,7 @@ export class TunnelManager {
 
       this.child = proc;
 
+      let recentOutput = '';
       const onOutput = (buf: Buffer) => {
         const text = buf.toString('utf8');
         for (const rawLine of text.split(/\r?\n/)) {
@@ -251,7 +252,8 @@ export class TunnelManager {
           }
         }
         if (!this.activeUrl) {
-          const parsedUrl = extractQuickTunnelUrl(text);
+          recentOutput = (recentOutput + text).slice(-4096);
+          const parsedUrl = extractQuickTunnelUrl(recentOutput);
           if (parsedUrl) {
             finishOk(parsedUrl);
           }

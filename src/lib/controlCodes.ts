@@ -4,15 +4,18 @@
 
 const CONTROL_CODE_PATTERNS = [
   String.raw`\\[VvNnPpCcIi]\[\d+\]`, // \V[1], \N[1], \P[1], \C[2], \I[10]
-  String.raw`\\[Pp][XxYy]\[\d+\]`,   // \PX[10], \PY[10]
-  String.raw`\\[Ff][Ss]\[\d+\]`,     // \FS[24]
-  String.raw`\\(?:AF|af)\[\d+\]`,    // \AF[1]
-  String.raw`\\[!.$|><^{}\\]`,       // \!, \., \$, \|, \>, \<, \^, \{, \}, \\
-  String.raw`\\[Gg]`,                // \G
-  String.raw`\\[nrt]`,               // \n, \r, \t
-  String.raw`<br\s*/?>`,             // <br>
-  String.raw`%\d+`,                  // %1, %2
-  String.raw`%[sd]`,                 // %s, %d
+  String.raw`\\[Cc]\[#[0-9A-Fa-f]{3,8}\]`, // \C[#ff88cc] (MessageCore / VisuStella hex color)
+  String.raw`\\[Pp][XxYy]\[-?\d+\]`, // \PX[-10], \PY[10]
+  String.raw`\\[Ff][Ss]\[\d+\]`, // \FS[24]
+  String.raw`\\(?:AF|af)\[\d+\]`, // \AF[1]
+  String.raw`\\[A-Za-z_]{1,12}\[[A-Za-z0-9_#.,+-]+\]`, // \SE[voice_01], \W[30], \OC[1], \OW[4], etc.
+  String.raw`\\(?:fb|fi|fr|FB|FI|FR)(?![A-Za-z])`, // MessageCore bold/italic/reset toggles
+  String.raw`\\[!.$|><^{}\\]`, // \!, \., \$, \|, \>, \<, \^, \{, \}, \\
+  String.raw`\\[Gg]`, // \G
+  String.raw`\\[nrt]`, // \n, \r, \t
+  String.raw`<br\s*/?>`, // <br>
+  String.raw`%\d+`, // %1, %2
+  String.raw`%[sd]`, // %s, %d
 ];
 
 const COMBINED_SOURCE = CONTROL_CODE_PATTERNS.map((p) => `(${p})`).join('|');

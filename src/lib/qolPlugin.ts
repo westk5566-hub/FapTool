@@ -333,6 +333,10 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
     function hookGraphicsPrintError() {
         if (hookedGraphicsErr) return;
         if (typeof Graphics !== "undefined" && Graphics && typeof Graphics.printError === "function") {
+            if (Graphics.__faptoolEarlyErrHooked) {
+                hookedGraphicsErr = true;
+                return;
+            }
             hookedGraphicsErr = true;
             var _origPrintError = Graphics.printError;
             Graphics.printError = function(name, message, error) {
@@ -682,8 +686,24 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
 
     function warpRecollection() {
         installEngineHooks();
-        if (typeof $gamePlayer === "undefined" || !$gamePlayer || typeof $gameMap === "undefined" || !$gameMap) {
-            showToast("請先進入遊戲畫面後再使用回想傳送");
+        if (
+            typeof $gamePlayer === "undefined" || !$gamePlayer ||
+            typeof $gameMap === "undefined" || !$gameMap ||
+            (typeof $gameMap.mapId === "function" && $gameMap.mapId() <= 0)
+        ) {
+            showToast("請先進入遊戲地圖畫面後再使用回想傳送");
+            return;
+        }
+        if (typeof $gameParty !== "undefined" && $gameParty && typeof $gameParty.inBattle === "function" && $gameParty.inBattle()) {
+            showToast("戰鬥中不可使用回想傳送");
+            return;
+        }
+        if (
+            typeof SceneManager !== "undefined" && SceneManager && SceneManager._scene &&
+            typeof Scene_Map !== "undefined" && Scene_Map &&
+            !(SceneManager._scene instanceof Scene_Map)
+        ) {
+            showToast("請先回到地圖畫面後再使用回想傳送");
             return;
         }
         if (RECOLLECTION_MAPS.length === 0) {
@@ -722,12 +742,15 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
             showToast("請先進入遊戲後再解鎖回想");
             return;
         }
-        // Toggle back / Undo if already unlocked!
+        // Toggle back / Undo ONLY the switches we flipped (never clobbering unrelated later progress!)
         if (switchSnapshot !== null) {
-            $gameSwitches._data = switchSnapshot.slice();
-            if ($gameMap && $gameMap.requestRefresh) $gameMap.requestRefresh();
+            for (var u = 0; u < switchSnapshot.length; u++) {
+                var pair = switchSnapshot[u];
+                $gameSwitches.setValue(pair[0], Boolean(pair[1]));
+            }
+            if (typeof $gameMap !== "undefined" && $gameMap && $gameMap.requestRefresh) $gameMap.requestRefresh();
             switchSnapshot = null;
-            showToast("已還原解鎖前的開關狀態");
+            showToast("已還原解鎖前的回想開關狀態");
             return;
         }
 
@@ -755,15 +778,18 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
             return;
         }
 
-        switchSnapshot = Array.isArray($gameSwitches._data) ? $gameSwitches._data.slice() : [];
+        var diffList = [];
         for (var i = 0; i < targets.length; i++) {
             var swId = targets[i];
             if (!DANGER_SET[swId]) {
+                var prevVal = typeof $gameSwitches.value === "function" ? Boolean($gameSwitches.value(swId)) : Boolean($gameSwitches._data && $gameSwitches._data[swId]);
+                diffList.push([swId, prevVal]);
                 $gameSwitches.setValue(swId, true);
             }
         }
-        if ($gameMap && $gameMap.requestRefresh) $gameMap.requestRefresh();
-        showToast("已安全解鎖 " + targets.length + " 個回想/CG 開關（排除自動事件防卡死，再按 F8 可還原）");
+        switchSnapshot = diffList;
+        if (typeof $gameMap !== "undefined" && $gameMap && $gameMap.requestRefresh) $gameMap.requestRefresh();
+        showToast("已安全解鎖 " + diffList.length + " 個回想/CG 開關（排除自動事件防卡死，再按 F8 可還原）");
     }
 
     function toggleGodMode() {
@@ -774,16 +800,27 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
     }
 
     function instantWinBattle() {
-        if (typeof $gameParty === "undefined" || !$gameParty || !$gameParty.inBattle() || typeof $gameTroop === "undefined") {
+        if (typeof $gameParty === "undefined" || !$gameParty || !$gameParty.inBattle() || typeof $gameTroop === "undefined" || !$gameTroop) {
             showToast("請在戰鬥畫面中使用戰鬥秒勝");
             return;
         }
-        $gameTroop.members().forEach(function(enemy) {
-            enemy.setHp(0);
-            enemy.addState(enemy.deathStateId());
-        });
-        if (typeof BattleManager !== "undefined" && BattleManager.checkBattleEnd) BattleManager.checkBattleEnd();
-        showToast("戰鬥直接獲勝！");
+        try {
+            var members = typeof $gameTroop.aliveMembers === "function" ? $gameTroop.aliveMembers() : $gameTroop.members();
+            members.forEach(function(enemy) {
+                if (!enemy || (typeof enemy.isDead === "function" && enemy.isDead())) return;
+                if (typeof enemy.isHidden === "function" && enemy.isHidden()) return;
+                enemy.setHp(0);
+                if (typeof enemy.die === "function") enemy.die();
+                else if (typeof enemy.addState === "function") enemy.addState(enemy.deathStateId());
+                if (typeof enemy.performCollapse === "function") enemy.performCollapse();
+            });
+            if (typeof BattleManager !== "undefined" && BattleManager && BattleManager._phase !== "battleEnd" && typeof BattleManager.checkBattleEnd === "function") {
+                BattleManager.checkBattleEnd();
+            }
+            showToast("戰鬥直接獲勝！");
+        } catch (err) {
+            showToast("此戰鬥系統不支援直接秒勝，已略過以防崩潰");
+        }
     }
 
     function giveGoldAndHeal() {
@@ -791,14 +828,36 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
             showToast("請先進入遊戲後再使用滿血加錢");
             return;
         }
-        $gameParty.gainGold(999999);
-        $gameParty.members().forEach(function(actor) { actor.recoverAll(); });
-        showToast("金幣 +999,999 ＆ 全隊滿血滿魔！");
+        try {
+            $gameParty.gainGold(999999);
+            var actors = typeof $gameParty.allMembers === "function" ? $gameParty.allMembers() : $gameParty.members();
+            actors.forEach(function(actor) { if (actor && typeof actor.recoverAll === "function") actor.recoverAll(); });
+            showToast("金幣 +999,999 ＆ 全隊滿血滿魔！");
+        } catch (err) {
+            showToast("滿血加錢套用受限，已安全略過");
+        }
     }
 
     function triggerMenu() {
         try {
-            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, which: 27, bubbles: true }));
+            if (typeof Input !== "undefined" && Input && Input._currentState) {
+                Input._currentState["escape"] = true;
+            }
+            var downEv = new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true, cancelable: true });
+            Object.defineProperty(downEv, "keyCode", { get: function() { return 27; } });
+            Object.defineProperty(downEv, "which", { get: function() { return 27; } });
+            document.dispatchEvent(downEv);
+            setTimeout(function() {
+                try {
+                    if (typeof Input !== "undefined" && Input && Input._currentState) {
+                        Input._currentState["escape"] = false;
+                    }
+                    var upEv = new KeyboardEvent("keyup", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true, cancelable: true });
+                    Object.defineProperty(upEv, "keyCode", { get: function() { return 27; } });
+                    Object.defineProperty(upEv, "which", { get: function() { return 27; } });
+                    document.dispatchEvent(upEv);
+                } catch (_) {}
+            }, 70);
         } catch (e) {}
     }
 

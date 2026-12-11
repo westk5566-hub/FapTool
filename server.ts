@@ -52,6 +52,7 @@ import {
   renderSaveSyncBridgeJs,
   writeSaveSlot,
 } from './src/lib/saveSync';
+import { healPluginsJsIfNeeded } from './src/lib/pluginsConfig';
 import {
   buildRoleModelCatalogs,
   discoverGeminiModels,
@@ -2043,8 +2044,8 @@ app.post('/api/translate/polish_existing', (req: Request, res: Response) => {
     switchActiveGameIfNeeded(gameDir);
     saveConfig(CONFIG_PATH, body);
     const tCfg = buildTranslatorConfig(body);
-    if (tCfg.apiKeys.length === 0) {
-      res.status(400).json({ error: '請先輸入有效的 Gemini API Key' });
+    if (tCfg.apiKeys.length === 0 && (!tCfg.fallbackApiKeys || tCfg.fallbackApiKeys.length === 0)) {
+      res.status(400).json({ error: '請先輸入有效的 Gemini API Key 或 DeepSeek 備援 API Key' });
       return;
     }
     const entries = extractEntries(gameDir);
@@ -2113,6 +2114,10 @@ app.post('/api/translate/retranslate_all', (req: Request, res: Response) => {
 
 app.post('/api/patch', async (req: Request, res: Response) => {
   try {
+    if (STATE.running) {
+      res.status(409).json({ error: '翻譯或潤色正在執行中，請等待完成或先點擊「暫停」後再寫回遊戲' });
+      return;
+    }
     const body = (req.body || {}) as Partial<AppConfig>;
     const gameDir = resolveGameDir(String(body.game_dir || ''));
     switchActiveGameIfNeeded(gameDir);
@@ -2138,32 +2143,46 @@ app.post('/api/patch', async (req: Request, res: Response) => {
     });
 
     let fontInfo: Record<string, unknown> = {};
+    let fontWarning = '';
     if (autoFont) {
       try {
         const fontPath = await ensureNotoSansTc(ASSETS_DIR, customFont);
         fontInfo = applyTcFont(gameDir, fontPath);
         appendLog(`已替換繁體字型：${JSON.stringify(fontInfo.replaced_files)}`);
       } catch (fontErr) {
-        appendLog(`字型替換略過：${String(fontErr)}`);
+        fontWarning = `字型替換略過：${fontErr instanceof Error ? fontErr.message : String(fontErr)}`;
+        appendLog(fontWarning);
       }
     }
 
     let qolInfo: Record<string, unknown> = {};
+    let qolWarning = '';
     if (body.install_qol_plugin !== false) {
-      qolInfo = installQolPlugin(gameDir);
-      appendLog(
-        `已加入外掛：回想地圖=${String(qolInfo.recollection_map_id)}，` +
-          `安全回想開關=${String(qolInfo.safe_switch_count)} 個（已排除 ${String(qolInfo.excluded_danger_switches)} 個自動/並列事件開關）`,
-      );
+      try {
+        qolInfo = installQolPlugin(gameDir);
+        appendLog(
+          `已加入外掛：回想地圖=${String(qolInfo.recollection_map_id)}，` +
+            `安全回想開關=${String(qolInfo.safe_switch_count)} 個（已排除 ${String(qolInfo.excluded_danger_switches)} 個自動/並列事件開關）`,
+        );
+      } catch (qolErr) {
+        qolWarning = `外掛安裝略過（劇本譯文已成功寫回）：${qolErr instanceof Error ? qolErr.message : String(qolErr)}`;
+        appendLog(qolWarning);
+      }
     }
 
     let menuHookInfo: Record<string, unknown> = {};
+    let menuHookWarning = '';
     if (scanJs) {
-      const priorityMenuStrings = extractPluginMenuStrings(gameDir);
-      menuHookInfo = installMenuHookPlugin(gameDir, mapping, priorityMenuStrings);
-      appendLog(
-        `已加入選單插件 (${MENU_HOOK_PLUGIN_FILE})：執行期攔截 ${String(menuHookInfo.entry_count)} 筆硬編碼選單譯文（未改動原插件程式碼）`,
-      );
+      try {
+        const priorityMenuStrings = extractPluginMenuStrings(gameDir);
+        menuHookInfo = installMenuHookPlugin(gameDir, mapping, priorityMenuStrings);
+        appendLog(
+          `已加入選單插件 (${MENU_HOOK_PLUGIN_FILE})：執行期攔截 ${String(menuHookInfo.entry_count)} 筆硬編碼選單譯文（未改動原插件程式碼）`,
+        );
+      } catch (menuErr) {
+        menuHookWarning = `選單翻譯插件略過（劇本譯文已成功寫回）：${menuErr instanceof Error ? menuErr.message : String(menuErr)}`;
+        appendLog(menuHookWarning);
+      }
     }
 
     const summary = summarizeGameProgress(gameDir, lang, scanJs);
@@ -2181,6 +2200,9 @@ app.post('/api/patch', async (req: Request, res: Response) => {
       font: fontInfo,
       qol: qolInfo,
       menu_hook: menuHookInfo,
+      ...(fontWarning ? { font_warning: fontWarning } : {}),
+      ...(qolWarning ? { qol_warning: qolWarning } : {}),
+      ...(menuHookWarning ? { menu_hook_warning: menuHookWarning } : {}),
       polluted_blocked: pollutedBlocked,
       untranslated_remaining: summary.untranslatedCount,
     });
@@ -2191,6 +2213,10 @@ app.post('/api/patch', async (req: Request, res: Response) => {
 
 app.post('/api/restore', (req: Request, res: Response) => {
   try {
+    if (STATE.running) {
+      res.status(409).json({ error: '翻譯或潤色正在執行中，請先暫停後再還原遊戲備份' });
+      return;
+    }
     const body = (req.body || {}) as Partial<AppConfig>;
     const gameDir = resolveGameDir(String(body.game_dir || ''));
     switchActiveGameIfNeeded(gameDir);
@@ -2219,6 +2245,14 @@ app.post('/api/launch_game', (req: Request, res: Response) => {
     res.status(404).json({ error: `找不到遊戲目錄：${gameDir || '(空白)'}` });
     return;
   }
+  try {
+    findWebRoot(gameDir);
+  } catch {
+    res.status(400).json({
+      error: '此資料夾找不到 RPG Maker 的 index.html（www/index.html 或 index.html），請確認已選擇遊戲主目錄',
+    });
+    return;
+  }
   const entry = LIBRARY.registerGame(gameDir);
   STATE.lanEnabled = true;
   res.json({
@@ -2238,6 +2272,10 @@ app.post('/api/editor/save', (req: Request, res: Response) => {
       res.status(400).json({ error: '缺少遊戲目錄或原文內容' });
       return;
     }
+    if (!dst.trim()) {
+      res.status(400).json({ error: '譯文不可為空白，請輸入有效譯文內容' });
+      return;
+    }
     const cache = new TranslationCache(getCachePath(gameDir));
     cache.set(src, lang, dst, 'manual_edit');
     res.json({ ok: true });
@@ -2254,8 +2292,8 @@ app.post('/api/editor/ai_polish', async (req: Request, res: Response) => {
         ? req.body.active_style_id.trim()
         : cfg.active_style_id;
     const tCfg = buildTranslatorConfig({ ...cfg, active_style_id: activeStyleId });
-    if (tCfg.apiKeys.length === 0) {
-      res.status(400).json({ error: '請先輸入有效的 Gemini API Key' });
+    if (tCfg.apiKeys.length === 0 && (!tCfg.fallbackApiKeys || tCfg.fallbackApiKeys.length === 0)) {
+      res.status(400).json({ error: '請先輸入有效的 Gemini API Key 或 DeepSeek 備援 API Key' });
       return;
     }
     const src = String(req.body?.src || '');
@@ -2279,8 +2317,8 @@ app.post('/api/glossary/auto_generate', async (req: Request, res: Response) => {
     switchActiveGameIfNeeded(gameDir);
     saveConfig(CONFIG_PATH, body);
     const tCfg = buildTranslatorConfig(body);
-    if (tCfg.apiKeys.length === 0) {
-      res.status(400).json({ error: '請先輸入有效的 Gemini API Key' });
+    if (tCfg.apiKeys.length === 0 && (!tCfg.fallbackApiKeys || tCfg.fallbackApiKeys.length === 0)) {
+      res.status(400).json({ error: '請先輸入有效的 Gemini API Key 或 DeepSeek 備援 API Key' });
       return;
     }
     const terms = extractDatabaseTerms(gameDir, 300);
@@ -2299,67 +2337,108 @@ app.post('/api/glossary/auto_generate', async (req: Request, res: Response) => {
 });
 
 app.post('/api/library/add', (req: Request, res: Response) => {
-  const gameDir = resolveGameDir(String(req.body?.game_dir || ''));
-  if (!gameDir || !fs.existsSync(gameDir) || !fs.statSync(gameDir).isDirectory()) {
-    res.status(400).json({ error: '無效的遊戲目錄' });
-    return;
+  try {
+    const gameDir = resolveGameDir(String(req.body?.game_dir || ''));
+    if (!gameDir || !fs.existsSync(gameDir) || !fs.statSync(gameDir).isDirectory()) {
+      res.status(400).json({ error: '無效的遊戲目錄' });
+      return;
+    }
+    let hasRpgmStructure = false;
+    try {
+      findDataDir(gameDir);
+      hasRpgmStructure = true;
+    } catch {
+      try {
+        findWebRoot(gameDir);
+        hasRpgmStructure = true;
+      } catch {
+        hasRpgmStructure = false;
+      }
+    }
+    if (!hasRpgmStructure) {
+      res.status(400).json({
+        error: '此資料夾找不到 RPG Maker 遊戲結構（缺少 data/ 或 index.html），請選擇含 Game.exe / index.html 的遊戲根目錄',
+      });
+      return;
+    }
+    let cachedCnt = 0;
+    const cachePath = getCachePath(gameDir);
+    if (fs.existsSync(cachePath)) {
+      const cfg = loadConfig(CONFIG_PATH);
+      const lang = String(cfg.target_lang || '繁體中文').trim();
+      const cache = new TranslationCache(cachePath);
+      cachedCnt = cache.countValid(lang);
+    }
+    const entry = LIBRARY.registerGame(gameDir, {
+      cachedCount: cachedCnt,
+      hasBackup: hasBackupDir(gameDir),
+    });
+    res.json({ game: entry, games: LIBRARY.listGames() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
-  let cachedCnt = 0;
-  const cachePath = getCachePath(gameDir);
-  if (fs.existsSync(cachePath)) {
-    const cfg = loadConfig(CONFIG_PATH);
-    const lang = String(cfg.target_lang || '繁體中文').trim();
-    const cache = new TranslationCache(cachePath);
-    cachedCnt = cache.countValid(lang);
-  }
-  const entry = LIBRARY.registerGame(gameDir, {
-    cachedCount: cachedCnt,
-    hasBackup: hasBackupDir(gameDir),
-  });
-  res.json({ game: entry, games: LIBRARY.listGames() });
 });
 
 app.post('/api/library/fetch_cover', async (req: Request, res: Response) => {
-  const gid = String(req.body?.id || '').trim();
-  if (!gid) {
-    res.status(400).json({ error: '缺少遊戲 ID' });
-    return;
+  try {
+    const gid = String(req.body?.id || '').trim();
+    if (!gid) {
+      res.status(400).json({ error: '缺少遊戲 ID' });
+      return;
+    }
+    const result = await LIBRARY.ensureDlsiteCover(gid, true);
+    if (!result) {
+      res.status(404).json({
+        error: '無法從 DLsite 取得封面，請確認路徑含有效 RJ 編號或改用本地圖片上傳',
+      });
+      return;
+    }
+    res.json({ ok: true, games: LIBRARY.listGames() });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
   }
-  const result = await LIBRARY.ensureDlsiteCover(gid, true);
-  if (!result) {
-    res.status(404).json({
-      error: '無法從 DLsite 取得封面，請確認路徑含有效 RJ 編號或改用本地圖片上傳',
-    });
-    return;
-  }
-  res.json({ ok: true, games: LIBRARY.listGames() });
 });
 
 app.post('/api/library/upload_cover', (req: Request, res: Response) => {
-  const gid = String(req.body?.id || '').trim();
-  if (!gid || !LIBRARY.getGame(gid)) {
-    res.status(404).json({ error: '找不到該遊戲' });
-    return;
+  try {
+    const gid = String(req.body?.id || '').trim();
+    if (!gid || !LIBRARY.getGame(gid)) {
+      res.status(404).json({ error: '找不到該遊戲' });
+      return;
+    }
+    const dataB64 = String(req.body?.data_base64 || '').trim();
+    const filename = String(req.body?.filename || 'cover.jpg').trim();
+    if (!dataB64) {
+      res.status(400).json({ error: '未提供圖片資料' });
+      return;
+    }
+    let ext = path.extname(filename).toLowerCase() || '.jpg';
+    let b64Part = dataB64;
+    if (dataB64.startsWith('data:') && dataB64.includes(',')) {
+      const [header, rest] = dataB64.split(',', 2);
+      b64Part = rest;
+      if (header.includes('png')) ext = '.png';
+      else if (header.includes('webp')) ext = '.webp';
+      else if (header.includes('gif')) ext = '.gif';
+      else ext = '.jpg';
+    }
+    if (!['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext)) {
+      ext = '.jpg';
+    }
+    const rawBytes = Buffer.from(b64Part, 'base64');
+    if (rawBytes.length === 0) {
+      res.status(400).json({ error: '圖片資料解碼失敗或為空檔' });
+      return;
+    }
+    if (rawBytes.length > 10 * 1024 * 1024) {
+      res.status(400).json({ error: '封面圖片不可超過 10 MB' });
+      return;
+    }
+    LIBRARY.saveCoverBytes(gid, rawBytes, ext, 'local');
+    res.json({ ok: true, games: LIBRARY.listGames() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
-  const dataB64 = String(req.body?.data_base64 || '').trim();
-  const filename = String(req.body?.filename || 'cover.jpg').trim();
-  if (!dataB64) {
-    res.status(400).json({ error: '未提供圖片資料' });
-    return;
-  }
-  let ext = path.extname(filename).toLowerCase() || '.jpg';
-  let b64Part = dataB64;
-  if (dataB64.startsWith('data:') && dataB64.includes(',')) {
-    const [header, rest] = dataB64.split(',', 2);
-    b64Part = rest;
-    if (header.includes('png')) ext = '.png';
-    else if (header.includes('webp')) ext = '.webp';
-    else if (header.includes('gif')) ext = '.gif';
-    else ext = '.jpg';
-  }
-  const rawBytes = Buffer.from(b64Part, 'base64');
-  LIBRARY.saveCoverBytes(gid, rawBytes, ext, 'local');
-  res.json({ ok: true, games: LIBRARY.listGames() });
 });
 
 app.post('/api/library/remove', (req: Request, res: Response) => {
@@ -2486,18 +2565,29 @@ app.use('/game/:gid', requireMobileAuth('json'), requireLanEnabled('json'), (req
     return;
   }
 
+  if (relRaw.toLowerCase() === 'js/plugins.js') {
+    try {
+      healPluginsJsIfNeeded(path.dirname(target));
+    } catch {
+      // Non-fatal: continue serving plugins.js
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(target);
+    return;
+  }
+
   if (path.basename(target).toLowerCase() === 'index.html' && path.dirname(target) === normalizedRoot) {
     let htmlText = fs.readFileSync(target, 'utf8');
     const syncTag = '<script src="__r18_save_sync.js"></script>';
     const qolTag = '<script src="__r18_qol_auto.js" defer></script>';
     if (!htmlText.includes('__r18_save_sync.js')) {
       htmlText = /<head[^>]*>/i.test(htmlText)
-        ? htmlText.replace(/<head([^>]*)>/i, `<head$1>\n${syncTag}`)
+        ? htmlText.replace(/<head([^>]*)>/i, (_m, attrs) => `<head${attrs}>\n${syncTag}`)
         : `${syncTag}\n${htmlText}`;
     }
     if (!htmlText.includes('__r18_qol_auto.js')) {
       htmlText = /<\/body>/i.test(htmlText)
-        ? htmlText.replace(/<\/body>/i, `${qolTag}\n</body>`)
+        ? htmlText.replace(/<\/body>/i, () => `${qolTag}\n</body>`)
         : `${htmlText}\n${qolTag}`;
     }
     res.setHeader('Content-Type', 'text/html; charset=utf-8');

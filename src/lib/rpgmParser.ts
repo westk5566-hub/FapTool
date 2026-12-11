@@ -241,7 +241,20 @@ export function shouldTranslate(text: unknown): text is string {
   if (typeof text !== 'string') return false;
   const stripped = text.trim();
   if (!stripped) return false;
-  return HAS_TRANSLATABLE_CHAR.test(stripped);
+  if (!HAS_TRANSLATABLE_CHAR.test(stripped)) return false;
+  // Never translate raw JSON objects/arrays stored in database or event fields by RPG Maker plugins
+  if (
+    (stripped.startsWith('{') && stripped.endsWith('}')) ||
+    (stripped.startsWith('[') && stripped.endsWith(']'))
+  ) {
+    try {
+      const parsed = JSON.parse(stripped);
+      if (parsed && typeof parsed === 'object') return false;
+    } catch {
+      // Not valid JSON (e.g. "[對話] 你好" or "{選項}") — safe to translate
+    }
+  }
+  return true;
 }
 
 type Visitor = (text: string, category: EntryCategory) => string | null;
@@ -603,7 +616,7 @@ export function patchGame(
 
     const replace: Visitor = (text, category) => {
       let translated = translations[text];
-      if (translated !== undefined && translated !== text) {
+      if (typeof translated === 'string' && translated.trim().length > 0 && translated !== text) {
         if ((category === 'dialogue' || category === 'r18') && wrapWidth > 0) {
           translated = wrapRpgmText(translated, wrapWidth);
         }
@@ -616,7 +629,12 @@ export function patchGame(
     visitJsonData(path.basename(jsonPath), data, replace);
     if (fileReplaced > 0) {
       const outPath = path.join(dataDir, path.basename(jsonPath));
-      fs.writeFileSync(outPath, JSON.stringify(data), 'utf8');
+      const serialized = JSON.stringify(data);
+      // Verify round-trip JSON validity before writing atomically to prevent corrupt data/*.json
+      JSON.parse(serialized);
+      const tmpPath = `${outPath}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(tmpPath, serialized, 'utf8');
+      fs.renameSync(tmpPath, outPath);
       filesModified++;
       stringsReplaced += fileReplaced;
     }

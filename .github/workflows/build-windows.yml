@@ -28,7 +28,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: faptool-release-${{ github.ref }}
+  group: faptool-release-windows
   cancel-in-progress: false
 
 jobs:
@@ -51,6 +51,8 @@ jobs:
       - name: Verify Version Alignment & Read Metadata
         id: ver
         shell: pwsh
+        env:
+          RELEASE_NOTES_INPUT: ${{ github.event.inputs.release_notes }}
         run: |
           $ErrorActionPreference = "Stop"
           $pkg = Get-Content -Path "package.json" -Raw | ConvertFrom-Json
@@ -78,9 +80,22 @@ jobs:
             throw "Git tag ($env:GITHUB_REF_NAME) does not match package.json version ($expectedTag)"
           }
 
+          $resolvedNotes = if ($env:RELEASE_NOTES_INPUT) { $env:RELEASE_NOTES_INPUT.Trim() } else { "" }
+          if ([string]::IsNullOrWhiteSpace($resolvedNotes) -and (Test-Path "README.md")) {
+            $readmeLines = Get-Content -Path "README.md" -Encoding UTF8
+            $verPattern = [regex]::Escape("v$version")
+            $matchedLine = $readmeLines | Where-Object { $_ -match "^\s*-\s+.*$verPattern" } | Select-Object -First 1
+            if ($matchedLine) {
+              $resolvedNotes = ($matchedLine -replace '^\s*-\s+', '').Trim()
+            }
+          }
+
           echo "version=$version" >> $env:GITHUB_OUTPUT
           echo "runtime_version=$runtimeVersion" >> $env:GITHUB_OUTPUT
           echo "tag=$expectedTag" >> $env:GITHUB_OUTPUT
+          "release_notes<<EOF_NOTES" >> $env:GITHUB_OUTPUT
+          $resolvedNotes >> $env:GITHUB_OUTPUT
+          "EOF_NOTES" >> $env:GITHUB_OUTPUT
           Write-Host "Verified release version: $expectedTag (runtime r$runtimeVersion)" -ForegroundColor Green
 
       - name: Type-check & Unit Tests
@@ -91,10 +106,10 @@ jobs:
       - name: Package Portable Dual-Track ZIPs & Update Manifest
         shell: pwsh
         env:
-          RELEASE_NOTES_INPUT: ${{ github.event.inputs.release_notes }}
+          RELEASE_NOTES_RESOLVED: ${{ steps.ver.outputs.release_notes }}
         run: |
           $ErrorActionPreference = "Stop"
-          $notes = if ($env:RELEASE_NOTES_INPUT) { $env:RELEASE_NOTES_INPUT.Trim() } else { "" }
+          $notes = if ($env:RELEASE_NOTES_RESOLVED) { $env:RELEASE_NOTES_RESOLVED.Trim() } else { "" }
           ./scripts/package-windows.ps1 -ReleaseNotes $notes
 
       - name: Verify Release Artifacts & Compose Release Notes
@@ -103,7 +118,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
           RUNTIME_VERSION: ${{ steps.ver.outputs.runtime_version }}
           RELEASE_TAG: ${{ steps.ver.outputs.tag }}
-          RELEASE_NOTES_INPUT: ${{ github.event.inputs.release_notes }}
+          RELEASE_NOTES_RESOLVED: ${{ steps.ver.outputs.release_notes }}
         run: |
           $ErrorActionPreference = "Stop"
           $ver = $env:RELEASE_VERSION
@@ -122,7 +137,9 @@ jobs:
           }
 
           $shaText = (Get-Content -Path $sums -Raw).Trim()
-          $customNotes = if ($env:RELEASE_NOTES_INPUT) { $env:RELEASE_NOTES_INPUT.Trim() } else { "" }
+          $customNotes = if ($env:RELEASE_NOTES_RESOLVED) { $env:RELEASE_NOTES_RESOLVED.Trim() } else { "" }
+          $coreMB = [math]::Round((Get-Item $coreZip).Length / 1MB, 2)
+          $fullMB = [math]::Round((Get-Item $fullZip).Length / 1MB, 2)
 
           $lines = New-Object System.Collections.Generic.List[string]
           $lines.Add("## FapTool $tag (Windows x64 免安裝隨身版)")
@@ -133,8 +150,8 @@ jobs:
             $lines.Add("")
           }
           $lines.Add("### 下載與使用方式")
-          $lines.Add("1. **首次使用／完整隨身版**：下載 ``FapTool-v$ver-win-x64-portable.zip``，解壓縮至任意資料夾後直接雙擊 ``FapTool.exe`` 啟動（內建 Node.js 與 ``cloudflared.exe``，免安裝）。")
-          $lines.Add("2. **既有隨身版快速更新**：開啟 FapTool 工作台右上角「更新」按鈕即可自動偵測並透過雙軌更新（Track 1 核心包 ``faptool-core-v$ver.zip`` 約 2 MB，完整保留 ``./data/`` 個人設定與 API Key）。")
+          $lines.Add("1. **首次使用／完整隨身版**：下載 ``FapTool-v$ver-win-x64-portable.zip``（$fullMB MB），解壓縮至任意資料夾後直接雙擊 ``FapTool.exe`` 啟動（內建 Node.js 與 ``cloudflared.exe``，免安裝）。")
+          $lines.Add("2. **既有隨身版快速更新**：開啟 FapTool 工作台右上角「更新」按鈕即可自動偵測並透過雙軌更新（Track 1 核心包 ``faptool-core-v$ver.zip`` 僅 $coreMB MB，完整保留 ``./data/`` 個人設定與 API Key）。")
           $lines.Add("")
           $lines.Add("### 發行資訊")
           $lines.Add("- 版本：``$tag``（Runtime ``r$rt``）")
@@ -145,11 +162,15 @@ jobs:
           $lines.Add($shaText)
           $lines.Add('```')
 
+          $notesMd = $lines -join "`n"
           [System.IO.File]::WriteAllText(
             (Join-Path (Get-Location) "release/RELEASE_NOTES.md"),
-            ($lines -join "`n"),
+            $notesMd,
             (New-Object System.Text.UTF8Encoding($false))
           )
+          if ($env:GITHUB_STEP_SUMMARY) {
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $notesMd -Encoding UTF8
+          }
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4

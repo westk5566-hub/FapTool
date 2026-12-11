@@ -1558,11 +1558,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.9.2 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.9.4 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.9.2');
-  assert.equal(APP_VERSION, '2.9.2');
+  assert.equal(pkg.version, '2.9.4');
+  assert.equal(APP_VERSION, '2.9.4');
   assert.equal(RUNTIME_VERSION, '2');
 
   const html = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
@@ -2325,5 +2325,438 @@ var $plugins = [
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('v2.9.3 regression guards: inline HTML <script> syntax validation, plugins.js auto-heal on serve, JSON-string translation skip, early JSON.parse stack capture, and 3-step remote UI', async () => {
+  const { healPluginsJsIfNeeded, parsePluginsJs } = await import('./pluginsConfig');
+  const { renderPlayShellHtml, renderPortalHtml } = await import('./lanPortal');
+  const { renderPinUnlockHtml } = await import('./mobileAccess');
+  const { shouldTranslate } = await import('./rpgmParser');
+  const { GameLibrary } = await import('./library');
+
+  // 1. Validate EVERY inline <script> block in /play/:gid, /lan/, /unlock, and web_ui/index.html compiles cleanly (prevents v2.9.2 unescaped \n bug!)
+  const tmpPortalDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-portal-'));
+  const uiHtml = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
+  let portalHtml = '';
+  try {
+    const tmpLib = new GameLibrary(
+      path.join(tmpPortalDir, 'library.json'),
+      path.join(tmpPortalDir, 'covers'),
+    );
+    portalHtml = renderPortalHtml(tmpLib, 'http://127.0.0.1:3000', { pinProtected: false });
+  } finally {
+    fs.rmSync(tmpPortalDir, { recursive: true, force: true });
+  }
+  const htmlPages: Array<[string, string]> = [
+    ['playShell', renderPlayShellHtml('g_demo', '測試遊戲', { engine: 'MZ', initialSaveCount: 2 })],
+    ['portal', portalHtml],
+    ['unlock', renderPinUnlockHtml('/lan/', { isDirectLocalHost: true })],
+    ['webUi', uiHtml],
+  ];
+  const scriptRe = /<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi;
+  for (const [label, html] of htmlPages) {
+    let count = 0;
+    let m: RegExpExecArray | null;
+    while ((m = scriptRe.exec(html)) !== null) {
+      const body = m[1].trim();
+      if (!body) continue;
+      count++;
+      assert.doesNotThrow(
+        () => new Function(body),
+        `Inline <script> #${count} in ${label} must compile with zero SyntaxErrors`,
+      );
+    }
+    assert.ok(count >= 1, `${label} should contain at least one inline <script>`);
+  }
+
+  // 2. shouldTranslate skips valid JSON objects/arrays while still translating normal bracketed dialogue
+  assert.equal(shouldTranslate('{"hp":100,"name":"テスト"}'), false);
+  assert.equal(shouldTranslate('["アイテムA","アイテムB"]'), false);
+  assert.equal(shouldTranslate('[系統] 獲得了道具'), true);
+  assert.equal(shouldTranslate('{測試選項} 繼續前進'), true);
+
+  // 3. healPluginsJsIfNeeded auto-heals a previously wiped plugins.js from plugins.js.bak
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-heal-'));
+  try {
+    const jsDir = path.join(tmpRoot, 'js');
+    fs.mkdirSync(jsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(jsDir, 'plugins.js.bak'),
+      'var $plugins = [{"name":"OriginalPlugin","status":true,"description":"Orig","parameters":{"Mode":"1"}}];\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(jsDir, 'plugins.js'),
+      'var $plugins = [{"name":"R18Translator_QoL","status":true,"description":"QoL","parameters":{}}];\n',
+      'utf8',
+    );
+    assert.equal(healPluginsJsIfNeeded(jsDir), true);
+    const repaired = parsePluginsJs(fs.readFileSync(path.join(jsDir, 'plugins.js'), 'utf8'));
+    assert.ok(repaired && repaired.some((p) => p.name === 'OriginalPlugin'));
+    assert.ok(repaired && repaired.some((p) => p.name === 'R18Translator_QoL'));
+    // Second call is a no-op since plugins.js is already healthy
+    assert.equal(healPluginsJsIfNeeded(jsDir), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  // 4. Early JSON.parse tracker in __r18_save_sync.js does NOT trigger on caught try/catch,
+  //    but enriches Graphics.printError / SceneManager.catchException with argType + stack!
+  const syncCode = renderSaveSyncBridgeJs('g_diag', 'MZ');
+  const sentMsgs: Array<Record<string, unknown>> = [];
+  const timers: Array<ReturnType<typeof setInterval>> = [];
+  const mockGfx: Record<string, unknown> = {
+    printError: () => {},
+  };
+  const mockSmgr: Record<string, unknown> = {
+    catchException: () => {},
+    catchNormalError: () => {},
+  };
+  const diagSandbox: Record<string, unknown> = {
+    JSON: { parse: JSON.parse, stringify: JSON.stringify },
+    window: {
+      location: { origin: 'http://127.0.0.1:3000' },
+      addEventListener() {},
+      Graphics: mockGfx,
+      SceneManager: mockSmgr,
+      StorageManager: {
+        saveToForage: async () => true,
+        loadFromForage: async () => null,
+        forageExists: () => false,
+        removeForage: async () => true,
+      },
+      parent: { postMessage: (m: Record<string, unknown>) => sentMsgs.push(m) },
+    },
+    document: { addEventListener() {}, getElementById: () => null, visibilityState: 'visible' },
+    XMLHttpRequest: class {
+      status = 200;
+      responseText = JSON.stringify({ engine: 'MZ', ext: '.rmmzsave', slots: {} });
+      open() {}
+      setRequestHeader() {}
+      send() {}
+    },
+    fetch: async () => ({ ok: true, json: async () => ({ ok: true }) }),
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn: () => void, ms: number) => {
+      const id = setInterval(fn, ms);
+      timers.push(id);
+      return id;
+    },
+    clearInterval,
+  };
+  try {
+    vm.runInNewContext(syncCode, diagSandbox);
+    const sandboxJson = diagSandbox.JSON as { parse: (v: unknown) => unknown };
+    // Caught plugin JSON.parse(undefined) must NOT fire a false error banner
+    try {
+      sandboxJson.parse(undefined);
+    } catch {
+      // expected
+    }
+    assert.equal(sentMsgs.filter((m) => m.type === 'faptool-game-error').length, 0);
+
+    // Fatal Graphics.printError MUST fire faptool-game-error enriched with JSON.parse argType + stack
+    (mockGfx.printError as (n: string, m: string) => void)('SyntaxError', '"undefined" is not valid JSON');
+    const errMsgs = sentMsgs.filter((m) => m.type === 'faptool-game-error');
+    assert.equal(errMsgs.length, 1);
+    assert.equal(errMsgs[0].name, 'SyntaxError');
+    assert.ok(String(errMsgs[0].stack || '').includes('JSON.parse 傳入值型別: undefined'));
+  } finally {
+    for (const id of timers) clearInterval(id);
+  }
+
+  // 5. Simplified 3-step Remote Play UI present in web_ui/index.html
+  assert.ok(uiHtml.includes('id="remote-step-1"'));
+  assert.ok(uiHtml.includes('id="remote-step-2"'));
+  assert.ok(uiHtml.includes('id="remote-step-3"'));
+  assert.ok(uiHtml.includes('class="adv-details"'));
+});
+
+test('v2.9.4 full stability audit: control codes, font safety, QoL ESC/F7/F8 guards, lanPortal single-dispatch & blur release, DeepSeek-only AI endpoints, and UI safety guards', async () => {
+  const { applyTcFont } = await import('./fontManager');
+  const { generateGlossaryWithAi } = await import('./translator');
+  const { renderPlayShellHtml } = await import('./lanPortal');
+
+  // 1. Advanced RPG Maker plugin control codes preserved verbatim
+  const complexLine = '\\SE[voice_01]\\C[#ff88cc]\\PX[-10]\\W[30]\\fb「ここ、気持ちいい……」\\fr\\C[0]';
+  const { masked: protectedLine, tags } = protectControlCodes(complexLine);
+  assert.equal(protectedLine.includes('\\SE['), false);
+  assert.equal(protectedLine.includes('\\C[#ff88cc]'), false);
+  assert.equal(protectedLine.includes('\\PX[-10]'), false);
+  assert.equal(protectedLine.includes('\\W[30]'), false);
+  assert.equal(protectedLine.includes('\\fb'), false);
+  assert.equal(protectedLine.includes('\\fr'), false);
+  const restoredLine = restoreControlCodes(
+    protectedLine.replace('「ここ、気持ちいい……」', '「這裡，好舒服……」'),
+    tags,
+  );
+  assert.equal(
+    restoredLine,
+    '\\SE[voice_01]\\C[#ff88cc]\\PX[-10]\\W[30]\\fb「這裡，好舒服……」\\fr\\C[0]',
+  );
+
+  // 2. fontManager skips icon/symbol/damage-number fonts while replacing main text fonts
+  const fontTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-font-safe-'));
+  try {
+    const fontsDir = path.join(fontTmp, 'fonts');
+    const fontDataDir = path.join(fontTmp, 'data');
+    fs.mkdirSync(fontsDir, { recursive: true });
+    fs.mkdirSync(fontDataDir, { recursive: true });
+    fs.writeFileSync(path.join(fontDataDir, 'System.json'), '{}', 'utf8');
+    fs.writeFileSync(path.join(fontsDir, 'mplus-1m-regular.ttf'), Buffer.from([0x00, 0x01, 0x00, 0x00, 0x11]));
+    fs.writeFileSync(path.join(fontsDir, 'FontAwesome.ttf'), Buffer.from([0x00, 0x01, 0x00, 0x00, 0x22]));
+    fs.writeFileSync(path.join(fontsDir, 'damage_numbers.ttf'), Buffer.from([0x00, 0x01, 0x00, 0x00, 0x33]));
+    const fakeTcFont = path.join(fontTmp, 'NotoSansTC.ttf');
+    fs.writeFileSync(fakeTcFont, Buffer.from([0x00, 0x01, 0x00, 0x00, 0x99, 0x99]));
+
+    const res = applyTcFont(fontTmp, fakeTcFont);
+    assert.deepEqual(res.replaced_files, ['mplus-1m-regular.ttf']);
+    assert.equal(fs.readFileSync(path.join(fontsDir, 'FontAwesome.ttf'))[4], 0x22);
+    assert.equal(fs.readFileSync(path.join(fontsDir, 'damage_numbers.ttf'))[4], 0x33);
+    assert.equal(fs.readFileSync(path.join(fontsDir, 'mplus-1m-regular.ttf'))[4], 0x99);
+  } finally {
+    fs.rmSync(fontTmp, { recursive: true, force: true });
+  }
+
+  // 3. QoL plugin runtime tests: F7 Title/Battle guard, F8 differential Undo, and ESC triggerMenu keyCode=27 + keyup
+  const qolTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-qol-safe-'));
+  const qolTimers: Array<ReturnType<typeof setTimeout>> = [];
+  try {
+    const dataDir = path.join(qolTmp, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'System.json'),
+      JSON.stringify({ switches: ['', 'CG1', 'CG2', 'StoryAuto', 'CG4'] }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dataDir, 'MapInfos.json'),
+      JSON.stringify([null, { id: 1, name: 'Town' }, null, null, null, { id: 5, name: '回想部屋' }]),
+      'utf8',
+    );
+    // Mark switch #3 as an autorun/parallel danger switch so SAFE_SWITCH_IDS excludes #3
+    fs.writeFileSync(
+      path.join(dataDir, 'CommonEvents.json'),
+      JSON.stringify([null, { id: 1, name: 'AutoEv', trigger: 1, switchId: 3, list: [] }]),
+      'utf8',
+    );
+    const { code: qolCode, analysis: qolAnalysis } = renderQolPluginJs(qolTmp, 5);
+    assert.ok(qolAnalysis.safeRecollectionSwitches.includes(2));
+    assert.ok(qolAnalysis.safeRecollectionSwitches.includes(4));
+    assert.equal(qolAnalysis.safeRecollectionSwitches.includes(3), false);
+
+    const dispatchedEvents: Array<{ type: string; key: string; keyCode: number }> = [];
+    const switchesData: Record<number, boolean> = { 1: true, 2: false, 3: false, 4: false };
+    let transferCalls = 0;
+    let currentMapId = 0;
+    let inBattle = false;
+
+    class FakeSceneMap {}
+    class FakeSceneTitle {}
+    const fakeWindow: Record<string, unknown> = {
+      addEventListener: () => {},
+      dispatchEvent: (ev: { type: string; key: string; keyCode: number }) => {
+        dispatchedEvents.push({ type: ev.type, key: ev.key, keyCode: ev.keyCode });
+      },
+    };
+    const fakeInput = { _currentState: {} as Record<string, boolean> };
+    const qolSandbox: Record<string, unknown> = {
+      window: fakeWindow,
+      self: fakeWindow,
+      document: {
+        body: null,
+        addEventListener: () => {},
+        dispatchEvent: (ev: { type: string; key: string; keyCode: number }) => {
+          dispatchedEvents.push({ type: ev.type, key: ev.key, keyCode: ev.keyCode });
+        },
+        createElement: () => ({ style: {}, setAttribute: () => {}, appendChild: () => {} }),
+        getElementById: () => null,
+      },
+      KeyboardEvent: class {
+        type: string;
+        key: string;
+        code: string;
+        keyCode = 0;
+        which = 0;
+        constructor(type: string, opts: { key?: string; code?: string }) {
+          this.type = type;
+          this.key = opts.key || '';
+          this.code = opts.code || '';
+        }
+      },
+      Scene_Map: FakeSceneMap,
+      Scene_Title: FakeSceneTitle,
+      SceneManager: {
+        _scene: new FakeSceneTitle(),
+      },
+      Input: fakeInput,
+      $gameMap: {
+        mapId: () => currentMapId,
+      },
+      $gameParty: {
+        inBattle: () => inBattle,
+      },
+      $gamePlayer: {
+        x: 3,
+        y: 4,
+        direction: () => 2,
+        reserveTransfer: () => {
+          transferCalls += 1;
+        },
+      },
+      $gameSwitches: {
+        _data: switchesData,
+        value: (id: number) => Boolean(switchesData[id]),
+        setValue: (id: number, v: boolean) => {
+          switchesData[id] = Boolean(v);
+        },
+      },
+      $dataSystem: { switches: ['', 'CG1', 'CG2', 'StoryAuto', 'CG4'] },
+      $dataMapInfos: { 5: { name: '回想部屋' } },
+      setTimeout: (fn: () => void, ms: number) => {
+        const id = setTimeout(fn, ms);
+        qolTimers.push(id);
+        return id;
+      },
+      clearTimeout,
+      setInterval: () => 0,
+      clearInterval: () => {},
+      console,
+    };
+
+    vm.runInNewContext(qolCode, qolSandbox);
+    const api = (fakeWindow as Record<string, unknown>).__R18_QOL_API__ as {
+      warpRecollection: () => void;
+      unlockAllSwitches: () => void;
+      triggerMenu: () => void;
+    };
+    assert.ok(api, '__R18_QOL_API__ should be registered');
+
+    // F7 on Title Screen (mapId=0, Scene_Title) must NOT transfer
+    api.warpRecollection();
+    assert.equal(transferCalls, 0);
+
+    // F7 during Battle must NOT transfer
+    (qolSandbox.SceneManager as { _scene: unknown })._scene = new FakeSceneMap();
+    currentMapId = 1;
+    inBattle = true;
+    api.warpRecollection();
+    assert.equal(transferCalls, 0);
+
+    // F7 on Map outside battle MUST transfer
+    inBattle = false;
+    api.warpRecollection();
+    assert.equal(transferCalls, 1);
+
+    // F8 unlock + later unrelated switch #3 change + F8 Undo preserves switch #3!
+    api.unlockAllSwitches();
+    assert.equal(switchesData[2], true);
+    assert.equal(switchesData[4], true);
+    switchesData[3] = true; // player triggers story switch #3 after F8
+    api.unlockAllSwitches(); // Undo F8
+    assert.equal(switchesData[2], false, 'F8 Undo must restore F8-modified switch #2');
+    assert.equal(switchesData[4], false, 'F8 Undo must restore F8-modified switch #4');
+    assert.equal(switchesData[3], true, 'F8 Undo must NOT clobber unrelated switch #3');
+    assert.equal(switchesData[1], true, 'F8 Undo must preserve pre-existing switch #1');
+
+    // triggerMenu dispatches keydown with keyCode=27 AND releases via keyup after 70ms
+    dispatchedEvents.length = 0;
+    api.triggerMenu();
+    assert.equal(dispatchedEvents.length, 1);
+    assert.equal(dispatchedEvents[0].type, 'keydown');
+    assert.equal(dispatchedEvents[0].keyCode, 27);
+    assert.equal(fakeInput._currentState.escape, true);
+    await new Promise((r) => setTimeout(r, 110));
+    assert.equal(dispatchedEvents.length, 2);
+    assert.equal(dispatchedEvents[1].type, 'keyup');
+    assert.equal(dispatchedEvents[1].keyCode, 27);
+    assert.equal(fakeInput._currentState.escape, false);
+  } finally {
+    for (const id of qolTimers) clearTimeout(id);
+    fs.rmSync(qolTmp, { recursive: true, force: true });
+  }
+
+  // 4. lanPortal play shell: single bubbling dispatch (no duplicate cw.dispatchEvent), blur/lostpointercapture release, opacity persistence
+  const playHtml = renderPlayShellHtml('test-game', 'Test Game', {
+    engine: 'MZ',
+    initialSaveCount: 1,
+  });
+  const playScripts = [...playHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+  assert.ok(playScripts.length >= 1);
+  for (const sc of playScripts) {
+    new Function(sc);
+  }
+  assert.equal(playHtml.includes('cw.dispatchEvent(evt)'), false, 'Must not double-dispatch bubbling KeyboardEvent');
+  assert.ok(playHtml.includes('lostpointercapture'));
+  assert.ok(playHtml.includes('releaseAllVpadHolds'));
+  assert.ok(playHtml.includes('faptool_vpad_opacity'));
+
+  // 5. translator: extractJsonItems null-guard & prose recovery, plus DeepSeek-only polishSingleWithAi & generateGlossaryWithAi
+  const proseWrapped = '好的，以下是翻譯結果：\n{"items":[{"id":0,"text":"有效的中文譯文"}]}\n請查收。';
+  const extracted = extractJsonItems(proseWrapped, [0]);
+  assert.equal(extracted.get(0), '有效的中文譯文');
+  assert.throws(
+    () => extractJsonItems('{"items":[{"id":0,"text":"有效"},{"id":1,"text":null}]}', [0, 1]),
+    /遺漏項目 id: \[1\]/,
+    'null text must be rejected as missing instead of becoming literal string "null"',
+  );
+
+  const dsServer = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const parsed = JSON.parse(body || '{}') as { messages?: Array<{ role: string; content: string }> };
+      const userMsg = parsed.messages?.find((m) => m.role === 'user')?.content || '';
+      const reply = userMsg.includes('原文') ? 'DeepSeek 潤色後的繁體中文譯文' : '勇者=勇者\n魔王=魔王';
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: reply } }] }));
+    });
+  });
+  await new Promise<void>((resolve) => dsServer.listen(0, '127.0.0.1', () => resolve()));
+  const dsAddr = dsServer.address();
+  assert.ok(dsAddr && typeof dsAddr === 'object');
+  const dsBase = `http://127.0.0.1:${dsAddr.port}/v1`;
+  try {
+    const dsOnlyCfg: TranslatorConfig = {
+      apiBase: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      apiKeys: [],
+      model: 'gemini-2.5-flash',
+      reasoningEffort: 'none',
+      targetLang: '繁體中文',
+      batchSize: 10,
+      concurrency: 1,
+      maxRetries: 1,
+      timeoutSec: 15,
+      temperature: 0.3,
+      glossary: {},
+      uiPromptTemplate: UI_SYSTEM_PROMPT,
+      r18PromptTemplate: R18_SYSTEM_PROMPT,
+      twoPass: false,
+      polishModel: 'deepseek-chat',
+      polishReasoningEffort: 'none',
+      fallbackApiBase: dsBase,
+      fallbackApiKeys: ['sk-deepseek-test-key-1234567890'],
+      fallbackModel: 'deepseek-chat',
+    };
+    const polished = await polishSingleWithAi('勇者よ、立ち上がれ！', '勇者啊，站起來吧！', dsOnlyCfg);
+    assert.equal(polished, 'DeepSeek 潤色後的繁體中文譯文');
+    const gloss = await generateGlossaryWithAi(['勇者', '魔王'], dsOnlyCfg);
+    assert.ok(gloss.includes('勇者=勇者'));
+  } finally {
+    dsServer.close();
+  }
+
+  // 6. web_ui/index.html safety guards & valid JS syntax
+  const uiHtml = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
+  assert.ok(uiHtml.includes('id="btn-patch"'));
+  assert.ok(uiHtml.includes('id="btn-restore"'));
+  assert.ok(uiHtml.includes('確認還原遊戲備份'));
+  const uiScripts = [...uiHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+  for (const sc of uiScripts) {
+    new Function(sc);
+  }
+});
+
+
 
 
