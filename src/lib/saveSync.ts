@@ -305,11 +305,36 @@ export function renderSaveSyncBridgeJs(
     return outStack;
   }
 
+  function extractRealCallerFromStack(stackStr) {
+    if (!stackStr) return null;
+    var lines = String(stackStr).split(/\\r?\\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i];
+      if (!ln || ln.indexOf("__r18_save_sync.js") !== -1) continue;
+      var m = /(https?:\\/\\/[^\\s)]+|\\/[^\\s)]+\\.js):(\\d+):(\\d+)/.exec(ln);
+      if (m) {
+        return { source: m[1], line: Number(m[2]) || 0, col: Number(m[3]) || 0 };
+      }
+    }
+    return null;
+  }
+
   function forwardBootError(name, message, stack, source, line, col) {
     try {
       var n = String(name || "Error");
       var m = String(message || "");
       var s = enrichWithJsonParseTrace(n, m, stack);
+      var outSource = String(source || "");
+      var outLine = Number(line || 0);
+      var outCol = Number(col || 0);
+      if (!outSource || outSource.indexOf("__r18_save_sync.js") !== -1) {
+        var realCaller = extractRealCallerFromStack(s);
+        if (realCaller) {
+          outSource = realCaller.source;
+          outLine = realCaller.line;
+          outCol = realCaller.col;
+        }
+      }
       var sig = n + "|" + m + "|" + s.slice(0, 120);
       if (sig === reportedErrorSig) return;
       reportedErrorSig = sig;
@@ -319,12 +344,60 @@ export function renderSaveSyncBridgeJs(
           name: n,
           message: m,
           stack: s.slice(0, 2400),
-          source: String(source || ""),
-          line: Number(line || 0),
-          col: Number(col || 0)
+          source: outSource,
+          line: outLine,
+          col: outCol
         }, window.location.origin);
       }
     } catch (_) {}
+  }
+
+  function installPluginParamGuard() {
+    try {
+      var PM = window.PluginManager;
+      if (!PM || typeof PM.parameters !== "function") return false;
+      if (PM.__faptoolParamGuarded) return true;
+      PM.__faptoolParamGuarded = true;
+
+      var _origParams = PM.parameters;
+      PM.parameters = function (name) {
+        var res = _origParams.call(this, name);
+        if (res && typeof res === "object" && Object.keys(res).length > 0) {
+          return res;
+        }
+        // Fallback when a plugin resolves its own name via scripts[scripts.length - 1]
+        // or PluginManager._scripts[last] (which shifts to R18Translator_QoL / FapTool_MenuTranslate
+        // when appended at the end of plugins.js) or uses a slightly different hardcoded name.
+        try {
+          var cs = typeof document !== "undefined" ? document.currentScript : null;
+          var src = cs && cs.src ? String(cs.src) : "";
+          if (src && /\\/js\\/plugins\\//i.test(src)) {
+            var cleanPath = src.split("?")[0].split("#")[0];
+            var match = /\\/js\\/plugins\\/(.+)\\.js$/i.exec(cleanPath);
+            if (match && match[1]) {
+              var decodedRel = match[1];
+              try { decodedRel = decodeURIComponent(decodedRel); } catch (_) {}
+              var baseName = decodedRel.split("/").pop() || decodedRel;
+              var reqLower = String(name || "").toLowerCase();
+              var candidates = [baseName, decodedRel];
+              for (var i = 0; i < candidates.length; i++) {
+                var cand = candidates[i];
+                if (cand && cand.toLowerCase() !== reqLower) {
+                  var alt = _origParams.call(this, cand);
+                  if (alt && typeof alt === "object" && Object.keys(alt).length > 0) {
+                    return alt;
+                  }
+                }
+              }
+            }
+          }
+        } catch (_) {}
+        return res || {};
+      };
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   function installEarlyErrorHooks() {
@@ -767,16 +840,33 @@ export function renderSaveSyncBridgeJs(
   // Hydrate immediately before RPG Maker scripts execute
   pullBundleSync();
 
-  // Attach hooks as soon as StorageManager / SceneManager / Graphics are defined
+  // Attach hooks as soon as PluginManager / StorageManager / SceneManager / Graphics are defined.
+  // Capture-phase "load" fires synchronously right after rmmz_managers.js / rpg_managers.js runs,
+  // BEFORE js/main.js script.onload calls PluginManager.setup($plugins).
   var storageReady = installStorageHooks();
   var errHooksReady = installEarlyErrorHooks();
-  if (!storageReady || !errHooksReady) {
+  var paramGuardReady = installPluginParamGuard();
+
+  function tryAttachAllBootHooks() {
+    if (!paramGuardReady) paramGuardReady = installPluginParamGuard();
+    if (!storageReady) storageReady = installStorageHooks();
+    if (!errHooksReady) errHooksReady = installEarlyErrorHooks();
+    return storageReady && errHooksReady && paramGuardReady;
+  }
+
+  if (!tryAttachAllBootHooks()) {
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      var onCaptureLoad = function () {
+        if (tryAttachAllBootHooks()) {
+          try { document.removeEventListener("load", onCaptureLoad, true); } catch (_) {}
+        }
+      };
+      document.addEventListener("load", onCaptureLoad, true);
+    }
     var attempts = 0;
     var timer = setInterval(function () {
       attempts++;
-      if (!storageReady) storageReady = installStorageHooks();
-      if (!errHooksReady) errHooksReady = installEarlyErrorHooks();
-      if ((storageReady && errHooksReady) || attempts > 300) {
+      if (tryAttachAllBootHooks() || attempts > 300) {
         clearInterval(timer);
       }
     }, 20);

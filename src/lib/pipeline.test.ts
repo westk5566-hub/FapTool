@@ -1558,11 +1558,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.9.4 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.9.5 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.9.4');
-  assert.equal(APP_VERSION, '2.9.4');
+  assert.equal(pkg.version, '2.9.5');
+  assert.equal(APP_VERSION, '2.9.5');
   assert.equal(RUNTIME_VERSION, '2');
 
   const html = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
@@ -2756,6 +2756,202 @@ test('v2.9.4 full stability audit: control codes, font safety, QoL ESC/F7/F8 gua
     new Function(sc);
   }
 });
+
+test('v2.9.5 third-party plugin JSON.parse(undefined) prevention: PluginManager.parameters currentScript fallback, @default hydration, emptied-param healing, .js.bak recovery, and real-caller error attribution', async () => {
+  const {
+    extractPluginHeaderDefaults,
+    healMutatedPluginFileIfNeeded,
+    healPluginsJsIfNeeded,
+    parsePluginsJs,
+    renderHydratedPluginsJs,
+  } = await import('./pluginsConfig');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-plugin-param-fix-'));
+  try {
+    const jsDir = path.join(tmpDir, 'js');
+    const pluginsDir = path.join(jsDir, 'plugins');
+    fs.mkdirSync(pluginsDir, { recursive: true });
+
+    const samplePluginSrc = `/*:
+ * @target MZ
+ * @plugindesc Title Button Animation Filter 1
+ * @author villaA
+ *
+ * @param buttonSettings
+ * @type struct<ButtonSetting>[]
+ * @default ["{\\"name\\":\\"NewGame\\",\\"x\\":\\"100\\"}"]
+ *
+ * @param filterPreset
+ * @type struct<Filter>
+ * @default {"blur":"2","alpha":"1"}
+ *
+ * @param configuredKey
+ * @type string
+ * @default defaultVal
+ */
+/*~struct~ButtonSetting:
+ * @param name
+ * @default SHOULD_BE_IGNORED_STRUCT_PARAM
+ */
+(function(){})();
+`;
+    const pluginFile = path.join(pluginsDir, 'villaA_AnimationTitleButtonFilter1.js');
+    fs.writeFileSync(pluginFile, samplePluginSrc, 'utf8');
+
+    // 1. extractPluginHeaderDefaults reads /*: @param/@default and ignores /*~struct~ blocks
+    const defaults = extractPluginHeaderDefaults(samplePluginSrc);
+    assert.equal(defaults.buttonSettings, '["{\\"name\\":\\"NewGame\\",\\"x\\":\\"100\\"}"]');
+    assert.equal(defaults.filterPreset, '{"blur":"2","alpha":"1"}');
+    assert.equal(defaults.configuredKey, 'defaultVal');
+    assert.equal('name' in defaults, false, 'Must ignore @param inside /*~struct~*/ blocks');
+
+    // 2. renderHydratedPluginsJs fills ONLY missing keys without overwriting configured keys
+    fs.writeFileSync(
+      path.join(jsDir, 'plugins.js'),
+      `var $plugins = [{"name":"villaA_AnimationTitleButtonFilter1","status":true,"description":"","parameters":{"configuredKey":"customUserVal"}}];\n`,
+      'utf8',
+    );
+    const hydratedJs = renderHydratedPluginsJs(jsDir);
+    assert.ok(hydratedJs, 'Should hydrate missing @default keys');
+    const hydratedEntries = parsePluginsJs(hydratedJs!);
+    assert.ok(hydratedEntries && hydratedEntries.length === 1);
+    assert.equal(hydratedEntries[0].parameters.configuredKey, 'customUserVal');
+    assert.equal(
+      hydratedEntries[0].parameters.buttonSettings,
+      '["{\\"name\\":\\"NewGame\\",\\"x\\":\\"100\\"}"]',
+    );
+    assert.equal(hydratedEntries[0].parameters.filterPreset, '{"blur":"2","alpha":"1"}');
+
+    // 3. healPluginsJsIfNeeded restores emptied parameters: {} from plugins.js.bak
+    fs.writeFileSync(
+      path.join(jsDir, 'plugins.js.bak'),
+      `var $plugins = [{"name":"villaA_AnimationTitleButtonFilter1","status":true,"description":"","parameters":{"buttonSettings":"[\\"ok\\"]"}}];\n`,
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(jsDir, 'plugins.js'),
+      `var $plugins = [{"name":"villaA_AnimationTitleButtonFilter1","status":true,"description":"","parameters":{}},{"name":"R18Translator_QoL","status":true,"description":"","parameters":{}}];\n`,
+      'utf8',
+    );
+    assert.equal(healPluginsJsIfNeeded(jsDir), true);
+    const healedEntries = parsePluginsJs(fs.readFileSync(path.join(jsDir, 'plugins.js'), 'utf8'));
+    assert.ok(healedEntries);
+    assert.equal(healedEntries[0].parameters.buttonSettings, '["ok"]');
+    assert.equal(healedEntries[1].name, 'R18Translator_QoL');
+
+    // 4. healMutatedPluginFileIfNeeded restores legacy mutated plugin JS from .js.bak
+    fs.writeFileSync(`${pluginFile}.bak`, samplePluginSrc, 'utf8');
+    fs.writeFileSync(pluginFile, '// mutated by older tool\n', 'utf8');
+    assert.equal(healMutatedPluginFileIfNeeded(pluginFile), true);
+    assert.equal(fs.readFileSync(pluginFile, 'utf8'), samplePluginSrc);
+    assert.equal(healMutatedPluginFileIfNeeded(pluginFile), false);
+
+    // 5. Runtime saveSync bridge: capture-phase load attaches PluginManager.parameters currentScript fallback
+    //    AND forwardBootError attributes errors to real plugin file (not __r18_save_sync.js)
+    const syncCode = renderSaveSyncBridgeJs('test-5c09', 'MZ', 'inst-1');
+    const posted: Array<Record<string, unknown>> = [];
+    const docLoadListeners: Array<() => void> = [];
+    const winErrorListeners: Array<(ev: Record<string, unknown>) => void> = [];
+    const timers: Array<ReturnType<typeof setInterval>> = [];
+
+    const mockDoc: Record<string, unknown> = {
+      currentScript: {
+        src: 'http://127.0.0.1:3000/game/test-5c09/js/plugins/villaA_AnimationTitleButtonFilter1.js',
+      },
+      addEventListener: (ev: string, fn: () => void) => {
+        if (ev === 'load') docLoadListeners.push(fn);
+      },
+      removeEventListener: () => {},
+      getElementById: () => null,
+    };
+    const mockWin: Record<string, unknown> = {
+      location: { origin: 'http://127.0.0.1:3000' },
+      parent: {
+        postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+      },
+      addEventListener: (ev: string, fn: (e: Record<string, unknown>) => void) => {
+        if (ev === 'error') winErrorListeners.push(fn);
+      },
+    };
+    const sandbox: Record<string, unknown> = {
+      window: mockWin,
+      document: mockDoc,
+      JSON: { parse: JSON.parse, stringify: JSON.stringify },
+      XMLHttpRequest: class {
+        status = 200;
+        responseText = JSON.stringify({ engine: 'MZ', ext: '.rmmzsave', slots: {} });
+        open() {}
+        setRequestHeader() {}
+        send() {}
+      },
+      fetch: async () => ({ ok: true, json: async () => ({ ok: true }) }),
+      setTimeout,
+      clearTimeout,
+      setInterval: (fn: () => void, ms: number) => {
+        const id = setInterval(fn, ms);
+        timers.push(id);
+        return id;
+      },
+      clearInterval,
+    };
+    try {
+      vm.runInNewContext(syncCode, sandbox);
+      assert.ok(docLoadListeners.length >= 1, 'Should register capture-phase load listener');
+
+      // Simulate rmmz_managers.js defining PluginManager, then firing capture-phase load BEFORE PluginManager.setup!
+      const pmStore: Record<string, Record<string, string>> = {
+        villaa_animationtitlebuttonfilter1: { buttonSettings: '[{"id":1}]' },
+        r18translator_qol: {},
+      };
+      mockWin.PluginManager = {
+        parameters: function (name: string) {
+          return pmStore[String(name || '').toLowerCase()] || {};
+        },
+      };
+      for (const fn of docLoadListeners) fn();
+
+      const PM = mockWin.PluginManager as { parameters: (name: string) => Record<string, string> };
+      // Case A: plugin mistakenly calls PluginManager.parameters('R18Translator_QoL') due to scripts[last] shift
+      const rescuedA = PM.parameters('R18Translator_QoL');
+      assert.equal(rescuedA.buttonSettings, '[{"id":1}]');
+      assert.deepEqual(JSON.parse(rescuedA.buttonSettings), [{ id: 1 }]);
+
+      // Case B: plugin calls PluginManager.parameters('villaA_AnimationTitleButtonFilter') (missing '1')
+      const rescuedB = PM.parameters('villaA_AnimationTitleButtonFilter');
+      assert.equal(rescuedB.buttonSettings, '[{"id":1}]');
+
+      // Case C: Error forwarded from window error event attributes real plugin source instead of __r18_save_sync.js
+      const fakeErr = new SyntaxError('"undefined" is not valid JSON');
+      fakeErr.stack =
+        'SyntaxError: "undefined" is not valid JSON\n' +
+        '    at JSON.parse (<anonymous>)\n' +
+        '    at JSON.trackedJsonParse (http://127.0.0.1:3000/game/test-5c09/__r18_save_sync.js:72:30)\n' +
+        '    at http://127.0.0.1:3000/game/test-5c09/js/plugins/villaA_AnimationTitleButtonFilter1.js:64:135';
+      for (const fn of winErrorListeners) {
+        fn({
+          error: fakeErr,
+          message: fakeErr.message,
+          filename: 'http://127.0.0.1:3000/game/test-5c09/__r18_save_sync.js',
+          lineno: 81,
+          colno: 11,
+        });
+      }
+      const errMsg = posted.find((m) => m.type === 'faptool-game-error');
+      assert.ok(errMsg);
+      assert.equal(
+        errMsg.source,
+        'http://127.0.0.1:3000/game/test-5c09/js/plugins/villaA_AnimationTitleButtonFilter1.js',
+      );
+      assert.equal(errMsg.line, 64);
+      assert.equal(errMsg.col, 135);
+    } finally {
+      for (const id of timers) clearInterval(id);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 

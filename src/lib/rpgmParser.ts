@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { wrapRpgmText } from './controlCodes';
+import { healMutatedPluginFileIfNeeded } from './pluginsConfig';
 import {
   extractSafePluginJsStrings,
   extractSafePluginsConfigStrings,
@@ -642,6 +643,15 @@ export function patchGame(
 
   // NOTE: Original js/plugins/*.js files are intentionally NEVER mutated here.
   // Hardcoded menu translation is handled non-destructively at runtime by FapTool_MenuTranslate.js.
+  // Also auto-heal any legacy mutated js/plugins/*.js that still has a .js.bak backup.
+  const pdir = pluginsDir(gameRoot);
+  if (fs.existsSync(pdir) && fs.statSync(pdir).isDirectory()) {
+    for (const fname of fs.readdirSync(pdir)) {
+      if (fname.endsWith('.js')) {
+        healMutatedPluginFileIfNeeded(path.join(pdir, fname));
+      }
+    }
+  }
 
   return {
     files_modified: filesModified,

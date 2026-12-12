@@ -6,11 +6,12 @@
 
 ## 從 GitHub 直接下載使用（Windows 免安裝版）
 
-1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.9.4-win-x64-portable.zip`**。
+1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.9.5-win-x64-portable.zip`**。
 2. 解壓縮至任意資料夾（例如 `D:\Tools\FapTool\`），直接雙擊 **`FapTool.exe`** 啟動。
 3. 系統匣常駐圖示與獨立工作台視窗會自動開啟，所有個人設定與金鑰皆存放於同目錄 `./data/` 內，不寫入系統登錄檔。
 
 ## 核心亮點
+- **第三方插件啟動 `JSON.parse(undefined)` 崩潰徹底修復（v2.9.5）**：修正如 `villaA_AnimationTitleButtonFilter1.js` 等插件於載入期存取參數時因「末位插件名稱偏移（加入 FapTool 外掛導致 `scripts[last]` / `PluginManager._scripts[last]` 移位）」、「`plugins.js` 缺少 `@default` 參數鍵」或「舊版遺留 `.js.bak` 改寫參數鍵」而觸發 `SyntaxError: "undefined" is not valid JSON` 的問題；於瀏覽器端自動以 `document.currentScript` 校正 `PluginManager.parameters`、載入 `plugins.js` 時非破壞補齊缺少的 `@default` 參數並修復損毀參數與舊版 `.js.bak`，同時優化錯誤診斷來源定位。
 - **全系統穩定性、遊戲防崩潰與介面操作總體檢（v2.9.4）**：修復手機端虛擬手把／鍵盤事件重複派發、外掛「選單 (ESC)」按鈕無效與虛擬手把切出視窗後卡鍵問題；強化 F7 傳送（標題／戰鬥中保護）、F8 復原（僅復原 F8 開啟的開關，不覆寫玩家進度）與 F10/F11 戰鬥相容性；字型替換自動略過圖示／數字字型並驗證字型檔頭與原子寫入；保護 `\SE[...]`、`\C[#rrggbb]`、`\PX[-10]`、`\fb`/`\fr` 等進階控制碼；所有快取與設定改採原子寫入防損毀；僅填寫 DeepSeek Key 亦可使用批量潤色、單句 AI 潤色與自動術語表；新增「還原備份」二次確認與翻譯進行中禁止寫回／還原防護。
 - **手機懸浮選單修復、遠端設定三步驟化與 JSON 防護強化（v2.9.3）**：修復 v2.9.2 遊戲頁腳本語法錯誤導致手機端 `Q`／`1x`／`手把` 等懸浮鈕失效問題；將「手機／其他電腦遠端遊玩」簡化為直覺三步驟引導；載入遊戲時自動從 `plugins.js.bak` 修復曾遭舊版損毀的 `js/plugins.js`、翻譯提取自動跳過 JSON 字串並原子驗證寫回檔，且內建早期 `SceneManager`/`JSON.parse` 堆疊攔截診斷條。
 - **開局 `SyntaxError: "undefined" is not valid JSON` 全面修復（v2.9.2）**：修復 MZ 雲端存檔同步在無存檔時回傳 Reject 導致第三方插件誤傳 `undefined` 進 `JSON.parse()`、MV/MZ 空白與損壞存檔防呆、`js/plugins.js` 改用安全 JS 語法解析（含 `plugins.js.bak` 自動復原，徹底避免含註解的遊戲被清空插件參數）、修正範本 `$` 符號逸出，並於遊戲頁內建錯誤堆疊診斷條（僅在遊戲報錯時顯示精確來源與行號）。
