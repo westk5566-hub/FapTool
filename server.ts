@@ -137,6 +137,8 @@ import {
   configureXUnityBridge,
   getUnityLiveStats,
   installXUnityStack,
+  readBepInExLogSummary,
+  recordUnityLiveError,
   translateUnityLiveText,
   verifyUnityBridgeToken,
 } from './src/lib/unityBridge';
@@ -363,6 +365,16 @@ function buildUnityStatusPayload(gameDir: string, cfg: AppConfig) {
   for (const f of info.staticFiles) {
     formatCounts[f.format] = (formatCounts[f.format] || 0) + 1;
   }
+  const targetLang = cfg.target_lang || '繁體中文';
+  let cachedCount = 0;
+  try {
+    const cachePath = getCachePath(info.rootDir);
+    if (fs.existsSync(cachePath)) {
+      cachedCount = Object.keys(new TranslationCache(cachePath).getAllMap(targetLang)).length;
+    }
+  } catch {
+    cachedCount = 0;
+  }
   return {
     game_id: gameId,
     root_dir: info.rootDir,
@@ -381,11 +393,13 @@ function buildUnityStatusPayload(gameDir: string, cfg: AppConfig) {
     static_file_count: info.staticFiles.length,
     static_formats: formatCounts,
     has_backup: info.hasBackup,
+    cached_count: cachedCount,
     endpoint_url:
       info.engine === 'Unity-WebGL'
         ? ''
         : buildUnityCustomTranslateUrl(ACTIVE_PORT, gameId, cfg.instance_id),
     live_stats: getUnityLiveStats(gameId),
+    bepinex_log: info.engine === 'Unity-WebGL' ? null : readBepInExLogSummary(info.rootDir),
   };
 }
 
@@ -536,7 +550,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   }
   if (
     p.startsWith('/api/') &&
-    !(p === '/api/unity/translate' && isDirectLocalHostRequest(req)) &&
+    !((p === '/api/unity/translate' || p.startsWith('/api/unity/translate/')) && isDirectLocalHostRequest(req)) &&
     !verifySameOriginMutation(req)
   ) {
     res.status(403).json({ error: '來源驗證失敗，已拒絕跨站操作' });
@@ -676,9 +690,22 @@ const handleUnityCustomTranslate = async (req: Request, res: Response): Promise<
     return;
   }
   const cfg = loadConfig(CONFIG_PATH);
-  const gameId = String(req.query.game_id || (req.body as { game_id?: string } | undefined)?.game_id || '').trim();
-  const token = String(req.query.token || (req.body as { token?: string } | undefined)?.token || '').trim();
-  if (!verifyUnityBridgeToken(cfg.instance_id, gameId, token)) {
+  const gameId = String(
+    req.params?.gameId ||
+      req.query.game_id ||
+      (req.body as { game_id?: string } | undefined)?.game_id ||
+      '',
+  ).trim();
+  const rawToken = String(
+    req.params?.token ||
+      req.query.token ||
+      (req.body as { token?: string } | undefined)?.token ||
+      '',
+  ).trim();
+  if (!verifyUnityBridgeToken(cfg.instance_id, gameId, rawToken)) {
+    const errMsg = 'Unity 橋接驗證權杖不符，請在工作台按「同步橋接與字典」更新設定';
+    recordUnityLiveError(gameId || 'unknown', errMsg);
+    appendLog(`[Unity 橋接拒收] ${errMsg}`);
     res.status(401).type('text/plain; charset=utf-8').send('Unauthorized bridge token');
     return;
   }
@@ -700,11 +727,18 @@ const handleUnityCustomTranslate = async (req: Request, res: Response): Promise<
     }
   }
   if (!targetGameDir || !fs.existsSync(targetGameDir)) {
+    const errMsg = `找不到對應遊戲目錄 (${gameId})，請重新掃描該 Unity 遊戲`;
+    recordUnityLiveError(gameId, errMsg);
+    appendLog(`[Unity 橋接錯誤] ${errMsg}`);
     res.status(404).type('text/plain; charset=utf-8').send(rawText);
     return;
   }
 
   try {
+    const prevStats = getUnityLiveStats(gameId);
+    if (prevStats.totalRequests === 0) {
+      appendLog(`[Unity 即時橋接] 已收到遊戲連線 (${path.basename(targetGameDir)})，開始即時翻譯...`);
+    }
     const profile = loadGameProfile(targetGameDir);
     const tCfg = buildTranslatorConfig({
       ...cfg,
@@ -712,6 +746,9 @@ const handleUnityCustomTranslate = async (req: Request, res: Response): Promise<
       ...(profile.target_lang ? { target_lang: profile.target_lang } : {}),
     });
     if (tCfg.apiKeys.length === 0 && (!tCfg.fallbackApiKeys || tCfg.fallbackApiKeys.length === 0)) {
+      const errMsg = '尚未填寫 Gemini 或 DeepSeek API Key，無法即時翻譯 Unity 遊戲文字';
+      recordUnityLiveError(gameId, errMsg);
+      appendLog(`[Unity 即時翻譯暫停] ${errMsg}`);
       res.status(200).type('text/plain; charset=utf-8').send(rawText);
       return;
     }
@@ -725,11 +762,17 @@ const handleUnityCustomTranslate = async (req: Request, res: Response): Promise<
     res.setHeader('Cache-Control', 'no-store');
     res.status(200).type('text/plain; charset=utf-8').send(translated);
   } catch (err) {
-    appendLog(`[Unity 即時翻譯略過] ${err instanceof Error ? err.message : String(err)}`);
+    const msg = err instanceof Error ? err.message : String(err);
+    recordUnityLiveError(gameId, msg);
+    appendLog(`[Unity 即時翻譯略過] ${msg}`);
     res.status(200).type('text/plain; charset=utf-8').send(rawText);
   }
 };
 
+// Path-based route (primary: XUnity appends "?from=...&to=...&text=..." cleanly without breaking token)
+app.get('/api/unity/translate/:gameId/:token', handleUnityCustomTranslate);
+app.post('/api/unity/translate/:gameId/:token', handleUnityCustomTranslate);
+// Legacy query-param route (also tolerates "?from=ja" appended onto token)
 app.get('/api/unity/translate', handleUnityCustomTranslate);
 app.post('/api/unity/translate', handleUnityCustomTranslate);
 
@@ -2744,20 +2787,81 @@ app.post('/api/unity/install_xunity', async (req: Request, res: Response) => {
       return;
     }
     const targetLang = String(req.body?.target_lang || cfg.target_lang || '繁體中文').trim();
+    const force = Boolean(req.body?.force);
     const entry = LIBRARY.registerGame(info.rootDir);
-    appendLog(`正在從官方 GitHub 下載並安裝 BepInEx + XUnity.AutoTranslator (${info.engine} / ${info.arch})...`);
+    appendLog(
+      `正在從官方來源${force ? '重新下載並覆寫安裝' : '下載並安裝'} BepInEx + XUnity.AutoTranslator (${info.engine} / ${info.arch})...`,
+    );
     const result = await installXUnityStack({
       gameDir: info.rootDir,
       gameId: entry.id,
       instanceId: cfg.instance_id,
       port: ACTIVE_PORT,
       targetLang,
+      force,
     });
     appendLog(`Unity 翻譯元件安裝與橋接完成：${result.notes.join('；')}`);
     res.json({
       ok: true,
       result,
       unity: buildUnityStatusPayload(info.rootDir, cfg),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.post('/api/unity/test_bridge', async (req: Request, res: Response) => {
+  try {
+    const cfg = loadConfig(CONFIG_PATH);
+    const rawDir = resolveGameDir(String(req.body?.game_dir || cfg.game_dir || ''));
+    const info = inspectUnityGame(rawDir);
+    if (!info) {
+      res.status(400).json({ error: '找不到 Unity 遊戲目錄，請先掃描 Unity 遊戲' });
+      return;
+    }
+    if (info.engine === 'Unity-WebGL') {
+      res.status(400).json({ error: 'Unity WebGL 網頁版不需要 XUnity 即時橋接測試' });
+      return;
+    }
+    const targetLang = String(req.body?.target_lang || cfg.target_lang || '繁體中文').trim();
+    const entry = LIBRARY.registerGame(info.rootDir);
+    // Ensure AutoTranslatorConfig.ini has the latest path-based URL before testing
+    const bridge = configureXUnityBridge({
+      gameDir: info.rootDir,
+      gameId: entry.id,
+      instanceId: cfg.instance_id,
+      port: ACTIVE_PORT,
+      targetLang,
+    });
+    const sample = 'はじめから';
+    const simulatedXUnityUrl = `${bridge.endpoint_url}?from=ja&to=${encodeURIComponent(bridge.lang_code)}&text=${encodeURIComponent(sample)}`;
+    const t0 = Date.now();
+    const probeResp = await fetch(simulatedXUnityUrl, {
+      method: 'GET',
+      signal: AbortSignal.timeout(40_000),
+    });
+    const translated = await probeResp.text();
+    const latencyMs = Date.now() - t0;
+    const unity = buildUnityStatusPayload(info.rootDir, cfg);
+    if (!probeResp.ok) {
+      res.status(400).json({
+        error: `橋接測試回傳 HTTP ${probeResp.status}：${translated}`,
+        unity,
+      });
+      return;
+    }
+    const translatedOk = Boolean(translated.trim() && translated.trim() !== sample);
+    res.json({
+      ok: translatedOk,
+      sample_source: sample,
+      sample_translated: translated,
+      latency_ms: latencyMs,
+      endpoint_url: bridge.endpoint_url,
+      warning: translatedOk
+        ? ''
+        : unity?.live_stats?.lastError || '橋接連線正常但未產生中文譯文，請確認上方 Gemini / DeepSeek API Key 與模型設定是否有效。',
+      unity,
     });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
@@ -2785,6 +2889,21 @@ app.post('/api/unity/launch_exe', (req: Request, res: Response) => {
       res.status(403).json({ error: '執行檔路徑安全驗證失敗' });
       return;
     }
+    // Always refresh AutoTranslatorConfig.ini right before launch so port & path-based URL are guaranteed up-to-date
+    if (info.hasBepInEx || info.hasXUnity) {
+      try {
+        const entry = LIBRARY.registerGame(info.rootDir);
+        configureXUnityBridge({
+          gameDir: info.rootDir,
+          gameId: entry.id,
+          instanceId: cfg.instance_id,
+          port: ACTIVE_PORT,
+          targetLang: cfg.target_lang || '繁體中文',
+        });
+      } catch {
+        // non-fatal; still allow launching the game
+      }
+    }
     const child = spawn(resolvedExe, [], {
       cwd: resolvedRoot,
       detached: true,
@@ -2792,8 +2911,12 @@ app.post('/api/unity/launch_exe', (req: Request, res: Response) => {
       shell: false,
     });
     child.unref();
-    appendLog(`已於本機啟動 Unity 遊戲：${path.basename(resolvedExe)}`);
-    res.json({ ok: true, launched: path.basename(resolvedExe) });
+    appendLog(`已於本機啟動 Unity 遊戲：${path.basename(resolvedExe)}（已自動同步最新橋接設定）`);
+    res.json({
+      ok: true,
+      launched: path.basename(resolvedExe),
+      unity: buildUnityStatusPayload(info.rootDir, cfg),
+    });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }

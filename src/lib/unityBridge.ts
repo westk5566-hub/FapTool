@@ -32,6 +32,9 @@ export interface UnityLiveStats {
   totalRequests: number;
   cacheHits: number;
   aiTranslated: number;
+  errorCount: number;
+  lastError: string;
+  lastSourcePreview: string;
   lastTextPreview: string;
   lastUpdatedAt: number;
 }
@@ -45,18 +48,38 @@ export function getUnityLiveStats(gameId: string): UnityLiveStats {
       totalRequests: 0,
       cacheHits: 0,
       aiTranslated: 0,
+      errorCount: 0,
+      lastError: '',
+      lastSourcePreview: '',
       lastTextPreview: '',
       lastUpdatedAt: 0,
     }
   );
 }
 
-function recordUnityLiveStat(gameId: string, kind: 'cache' | 'ai', preview: string): void {
+function recordUnityLiveStat(
+  gameId: string,
+  kind: 'cache' | 'ai',
+  sourcePreview: string,
+  translatedPreview: string,
+): void {
   const cur = getUnityLiveStats(gameId);
   cur.totalRequests++;
   if (kind === 'cache') cur.cacheHits++;
   else cur.aiTranslated++;
-  cur.lastTextPreview = preview.replace(/\s+/g, ' ').slice(0, 60);
+  cur.lastError = '';
+  cur.lastSourcePreview = sourcePreview.replace(/\s+/g, ' ').slice(0, 48);
+  cur.lastTextPreview = translatedPreview.replace(/\s+/g, ' ').slice(0, 60);
+  cur.lastUpdatedAt = Date.now();
+  LIVE_STATS_BY_GAME.set(gameId, cur);
+}
+
+export function recordUnityLiveError(gameId: string, message: string): void {
+  if (!gameId) return;
+  const cur = getUnityLiveStats(gameId);
+  cur.totalRequests++;
+  cur.errorCount++;
+  cur.lastError = String(message || '翻譯錯誤').replace(/\s+/g, ' ').slice(0, 140);
   cur.lastUpdatedAt = Date.now();
   LIVE_STATS_BY_GAME.set(gameId, cur);
 }
@@ -71,20 +94,82 @@ export function computeUnityBridgeToken(instanceId: string, gameId: string): str
 
 export function verifyUnityBridgeToken(instanceId: string, gameId: string, provided: string): boolean {
   if (!provided || !gameId || !instanceId) return false;
+  // Also tolerate legacy INIs where XUnity appended "?from=ja" directly onto the token query param
+  const cleanProvided = provided.trim().replace(/\?.*$/, '');
   const expected = computeUnityBridgeToken(instanceId, gameId);
-  const a = Buffer.from(provided.trim(), 'utf8');
+  const a = Buffer.from(cleanProvided, 'utf8');
   const b = Buffer.from(expected, 'utf8');
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
 }
 
+/**
+ * IMPORTANT: XUnity.AutoTranslator's CustomTranslateEndpoint formats requests with:
+ *   string.Format("{0}?from={1}&to={2}&text={3}", Url, from, to, text)
+ * Therefore `Url` MUST NOT contain any `?` query string; gameId & token belong in the path.
+ */
 export function buildUnityCustomTranslateUrl(
   port: number,
   gameId: string,
   instanceId: string,
 ): string {
   const token = computeUnityBridgeToken(instanceId, gameId);
-  return `http://127.0.0.1:${port}/api/unity/translate?game_id=${encodeURIComponent(gameId)}&token=${encodeURIComponent(token)}`;
+  return `http://127.0.0.1:${port}/api/unity/translate/${encodeURIComponent(gameId)}/${encodeURIComponent(token)}`;
+}
+
+export interface BepInExLogSummary {
+  log_exists: boolean;
+  bepinex_version: string;
+  xunity_loaded: boolean;
+  endpoint_ready: boolean;
+  recent_errors: string[];
+  updated_at: number;
+}
+
+export function readBepInExLogSummary(gameRoot: string): BepInExLogSummary {
+  const empty: BepInExLogSummary = {
+    log_exists: false,
+    bepinex_version: '',
+    xunity_loaded: false,
+    endpoint_ready: false,
+    recent_errors: [],
+    updated_at: 0,
+  };
+  if (!gameRoot) return empty;
+  const logPath = path.join(gameRoot, 'BepInEx', 'LogOutput.log');
+  if (!fs.existsSync(logPath)) return empty;
+  try {
+    const st = fs.statSync(logPath);
+    const fd = fs.openSync(logPath, 'r');
+    const maxRead = 64 * 1024;
+    const readLen = Math.min(st.size, maxRead);
+    const buf = Buffer.alloc(readLen);
+    fs.readSync(fd, buf, 0, readLen, Math.max(0, st.size - readLen));
+    fs.closeSync(fd);
+    const text = buf.toString('utf8');
+    const verMatch = /BepInEx\s+([0-9]+\.[0-9]+\.[0-9]+[^\s\r\n]*)/i.exec(text);
+    const lines = text.split(/\r?\n/);
+    const xunityLoaded = lines.some(
+      (l) => /XUnity\.AutoTranslator/i.test(l) && /(?:Loading|Loaded|Initializing|AutoTranslator)/i.test(l),
+    );
+    const endpointReady = lines.some(
+      (l) => /CustomTranslate|Custom \(127\.0\.0\.1\)|CustomTranslateEndpoint/i.test(l),
+    );
+    const recentErrors = lines
+      .filter((l) => /\[Error\s*:/i.test(l) || /\[Fatal\s*:/i.test(l))
+      .slice(-4)
+      .map((l) => l.trim().slice(0, 180));
+    return {
+      log_exists: true,
+      bepinex_version: verMatch ? verMatch[1].trim() : '',
+      xunity_loaded: xunityLoaded,
+      endpoint_ready: endpointReady,
+      recent_errors: recentErrors,
+      updated_at: Math.floor(st.mtimeMs),
+    };
+  } catch {
+    return empty;
+  }
 }
 
 /**
@@ -217,16 +302,21 @@ export function configureXUnityBridge(opts: {
       EnableTextMeshPro: 'True',
       EnableTextMesh: 'True',
       EnableIMGUI: 'True',
+      EnableUIElements: 'True',
+      EnableFairyGUI: 'True',
     },
     Behaviour: {
       MaxCharactersPerTranslation: '500',
       IgnoreWhitespaceInDialogue: 'True',
+      EnableBatching: 'False',
+      ReloadTranslationsOnFileChange: 'True',
       OverrideFont: overrideFont,
+      FallbackFontTextMeshPro: overrideFont,
       ResizeUILineSpacingScale: '0.95',
     },
     Custom: {
       Url: endpointUrl,
-      EnableShortDelay: 'False',
+      EnableShortDelay: 'True',
       DisableSpamChecks: 'True',
     },
   });
@@ -464,6 +554,7 @@ export async function installXUnityStack(opts: {
   instanceId: string;
   port: number;
   targetLang: string;
+  force?: boolean;
 }): Promise<InstallXUnityResult> {
   const info = inspectUnityGame(opts.gameDir);
   if (!info) {
@@ -474,10 +565,11 @@ export async function installXUnityStack(opts: {
   }
 
   const archTag: 'x64' | 'x86' = info.arch === 'x86' ? 'x86' : 'x64';
+  const forceReinstall = Boolean(opts.force);
   const notes: string[] = [];
   let filesExtracted = 0;
 
-  if (!info.hasBepInEx) {
+  if (!info.hasBepInEx || forceReinstall) {
     if (info.engine === 'Unity-IL2CPP') {
       const il2cppDownload = await resolveIl2CppBepInExDownload(archTag);
       const zipBuf = await safeOfficialDownload(il2cppDownload.url);
@@ -497,7 +589,7 @@ export async function installXUnityStack(opts: {
     notes.push('已偵測到既有 BepInEx，保留原本版本');
   }
 
-  if (!info.hasXUnity) {
+  if (!info.hasXUnity || forceReinstall) {
     const xReleases = await fetchGithubReleases('bbepis/XUnity.AutoTranslator', false);
     const xAsset = selectXUnityAsset(xReleases, info.engine === 'Unity-IL2CPP');
     if (!xAsset) {
@@ -566,7 +658,7 @@ export async function translateUnityLiveText(opts: {
 
   const cached = cache.get(rawText, targetLang);
   if (cached !== null) {
-    recordUnityLiveStat(opts.gameId, 'cache', cached);
+    recordUnityLiveStat(opts.gameId, 'cache', rawText, cached);
     return { translated: cached, fromCache: true };
   }
 
@@ -599,11 +691,18 @@ export async function translateUnityLiveText(opts: {
     );
     const out = resMap[rawText];
     if (out && out.trim() && out !== rawText) {
-      recordUnityLiveStat(opts.gameId, 'ai', out);
+      recordUnityLiveStat(opts.gameId, 'ai', rawText, out);
       appendSingleXUnityDictEntry(resolvedRoot, targetLang, rawText, out);
-      opts.onLog?.(`[Unity 即時譯] ${out.replace(/\n/g, ' ').slice(0, 65)}`);
+      opts.onLog?.(
+        `[Unity 即時譯] ${rawText.replace(/\n/g, ' ').slice(0, 26)} → ${out.replace(/\n/g, ' ').slice(0, 48)}`,
+      );
       return out;
     }
+    const failReason =
+      cache.getRecord(rawText, targetLang)?.failReason ||
+      '模型未回傳有效譯文（請檢查 API Key、端點或模型名稱）';
+    recordUnityLiveError(opts.gameId, failReason);
+    opts.onLog?.(`[Unity 即時譯失敗] ${failReason}`);
     return rawText;
   })();
 

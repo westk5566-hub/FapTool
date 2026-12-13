@@ -3247,7 +3247,7 @@ function openUsageGuideModal(chapterIdx = 0) {
   const ch = USAGE_GUIDE_CHAPTERS[safeIdx];
   const ver = (typeof UPDATE_STATE !== "undefined" && UPDATE_STATE && UPDATE_STATE.current_version)
     ? `v${UPDATE_STATE.current_version}`
-    : "v2.9.8";
+    : "v2.9.9";
 
   const navHtml = USAGE_GUIDE_CHAPTERS.map((c, idx) => `
     <button type="button" class="guide-tab ${idx === safeIdx ? "active" : ""}" data-guide-idx="${idx}" onclick="openUsageGuideModal(${idx})">${escapeHtml(c.tab)}</button>
@@ -3402,12 +3402,44 @@ function resetEditorSelection() {
 
 let CURRENT_UNITY_INFO = null;
 let UNITY_ACTION_BUSY = false;
+let UNITY_POLL_TIMER = null;
 
-function renderUnityBridgePanel(unity) {
+function stopUnityLivePolling() {
+  if (UNITY_POLL_TIMER) {
+    clearInterval(UNITY_POLL_TIMER);
+    UNITY_POLL_TIMER = null;
+  }
+}
+
+function startUnityLivePolling() {
+  stopUnityLivePolling();
+  UNITY_POLL_TIMER = setInterval(async () => {
+    if (UNITY_ACTION_BUSY || !CURRENT_UNITY_INFO || CURRENT_UNITY_INFO.is_webgl) return;
+    if (document.hidden) return;
+    const dir = getCurrentGameDir();
+    if (!dir) return;
+    try {
+      const r = await fetch(`/api/unity/status?game_dir=${encodeURIComponent(dir)}`, {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (d && d.is_unity && d.unity) {
+        renderUnityBridgePanel(d.unity, true);
+      }
+    } catch {
+      // ignore transient poll error
+    }
+  }, 3000);
+}
+
+function renderUnityBridgePanel(unity, fromPoll = false) {
   const panel = document.getElementById("unity-bridge-panel");
   if (!panel) return;
   CURRENT_UNITY_INFO = unity || null;
   if (!unity) {
+    stopUnityLivePolling();
     panel.style.display = "none";
     panel.innerHTML = "";
     return;
@@ -3419,6 +3451,7 @@ function renderUnityBridgePanel(unity) {
   const staticCount = Number(unity.static_file_count || 0);
 
   if (unity.is_webgl) {
+    stopUnityLivePolling();
     panel.innerHTML = `
       <div class="unity-head">
         <div class="unity-title">Unity WebGL 網頁版模式${escapeHtml(verText)}</div>
@@ -3434,6 +3467,8 @@ function renderUnityBridgePanel(unity) {
     return;
   }
 
+  if (!fromPoll) startUnityLivePolling();
+
   const stackReady = Boolean(unity.has_bepinex && unity.has_xunity);
   const bridgeReady = Boolean(unity.xunity_bridge_configured);
   const statusText = stackReady && bridgeReady
@@ -3443,48 +3478,103 @@ function renderUnityBridgePanel(unity) {
       : `<span style="color:#93c5fd;font-weight:600">尚未安裝 BepInEx / XUnity（可一鍵安裝）</span>`;
 
   const liveStats = unity.live_stats || {};
-  const liveLine = liveStats.totalRequests > 0
-    ? `<span class="meta-sep">·</span><span>即時翻譯累計 ${liveStats.aiTranslated || 0} 句（快取命中 ${liveStats.cacheHits || 0} 次）</span>`
+  const cachedCount = Number(unity.cached_count || 0);
+  const totalReq = Number(liveStats.totalRequests || 0);
+  const aiCount = Number(liveStats.aiTranslated || 0);
+  const hitCount = Number(liveStats.cacheHits || 0);
+  const errCount = Number(liveStats.errorCount || 0);
+
+  let liveDiagHtml = "";
+  const parts = [];
+  parts.push(`快取庫 <strong>${cachedCount}</strong> 句`);
+  parts.push(`即時請求 <strong>${totalReq}</strong>`);
+  parts.push(`AI 新譯 <strong style="color:#34d399">${aiCount}</strong>`);
+  parts.push(`快取命中 <strong>${hitCount}</strong>`);
+  if (errCount > 0) {
+    parts.push(`錯誤 <strong style="color:#f87171">${errCount}</strong>`);
+  }
+  const previewText = liveStats.lastTextPreview
+    ? `<div class="meta-line" style="margin-top:4px;color:#93c5fd">最近譯文：${escapeHtml(liveStats.lastSourcePreview || "")} → ${escapeHtml(liveStats.lastTextPreview)}</div>`
+    : "";
+  const errText = liveStats.lastError
+    ? `<div class="meta-line" style="margin-top:4px;color:#f87171">最近錯誤：${escapeHtml(liveStats.lastError)}</div>`
     : "";
 
-  const installBtnLabel = stackReady ? "重裝/修復 XUnity" : "一鍵安裝並設定 XUnity";
+  const bepLog = unity.bepinex_log || null;
+  let bepDiagHtml = "";
+  if (bepLog && bepLog.log_exists) {
+    const verLabel = bepLog.bepinex_version ? `BepInEx ${bepLog.bepinex_version}` : "BepInEx";
+    const isOldPre2 = /6\.0\.0-pre\.[12]/i.test(bepLog.bepinex_version || "");
+    const xLoadedBadge = bepLog.xunity_loaded
+      ? `<span style="color:#34d399">XUnity 已載入</span>`
+      : `<span style="color:#fbbf24">尚未在日誌看到 XUnity 載入</span>`;
+    const errList = Array.isArray(bepLog.recent_errors) && bepLog.recent_errors.length > 0
+      ? `<div class="meta-line" style="margin-top:3px;color:#fca5a5;word-break:break-all">BepInEx 日誌錯誤：${escapeHtml(bepLog.recent_errors[bepLog.recent_errors.length - 1])}</div>`
+      : "";
+    const upgradeHint = isOldPre2 && unity.engine === "Unity-IL2CPP"
+      ? `<div class="meta-line" style="margin-top:3px;color:#fbbf24">偵測到舊版 ${escapeHtml(bepLog.bepinex_version)}，與新版 XUnity IL2CPP 可能不相容，建議點「重裝/升級 XUnity」升級為最新 BE 版。</div>`
+      : "";
+    bepDiagHtml = `
+      <div class="meta-line" style="margin-top:4px">
+        遊戲日誌：<strong>${escapeHtml(verLabel)}</strong> · ${xLoadedBadge}
+      </div>
+      ${upgradeHint}
+      ${errList}
+    `;
+  } else if (stackReady) {
+    bepDiagHtml = `<div class="meta-line" style="margin-top:4px">提示：首次啟動遊戲後，BepInEx IL2CPP 會初始化 10–30 秒並產生 <code>BepInEx/LogOutput.log</code>，看到畫面日文時即會自動即時翻譯。</div>`;
+  }
+
+  liveDiagHtml = `
+    <div style="background:rgba(15,23,42,.55);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px">
+      <div class="meta-line">${parts.join('<span class="meta-sep">·</span>')}</div>
+      ${previewText}
+      ${errText}
+      ${bepDiagHtml}
+    </div>
+  `;
+
+  const installBtnLabel = stackReady ? "重裝/升級 XUnity" : "一鍵安裝並設定 XUnity";
   const launchBtn = unity.exe_name
-    ? `<button type="button" class="btn btn-ok btn-sm" onclick='launchUnityExe(${JSON.stringify(unity.game_id)})' data-tip="於本機電腦直接啟動 ${escapeHtml(unity.exe_name)}（需先完成 XUnity 橋接設定）">啟動遊戲 (${escapeHtml(unity.exe_name)})</button>`
+    ? `<button type="button" class="btn btn-ok btn-sm" onclick='launchUnityExe(${JSON.stringify(unity.game_id)})' data-tip="自動同步最新橋接設定並啟動 ${escapeHtml(unity.exe_name)}">啟動遊戲 (${escapeHtml(unity.exe_name)})</button>`
     : "";
 
   panel.innerHTML = `
     <div class="unity-head">
       <div class="unity-title">Unity 翻譯與即時橋接（${escapeHtml(unity.engine)}${escapeHtml(archText)}${escapeHtml(verText)}）</div>
-      <div class="meta-line">${statusText}${liveLine}</div>
+      <div class="meta-line">${statusText}</div>
     </div>
     <ol class="unity-steps">
       <li><strong>外掛靜態檔 (${staticCount} 個)：</strong>若遊戲有外部 JSON / CSV / XML / XUnity 字典，可直接按下方「開始翻譯 → 寫回遊戲」。</li>
-      <li><strong>資產內嵌文本（最常見）：</strong>點「${escapeHtml(stackReady ? "同步橋接與字典" : "一鍵安裝並設定 XUnity")}」，會自動把 XUnity 指向本機 FapTool，並套用目前翻譯風格、術語表與繁體字型防口口。</li>
-      <li><strong>保持 FapTool 開啟並啟動遊戲：</strong>遊戲內日文會透過 Gemini / DeepSeek 即時翻譯並永久存進本遊戲快取，隨時可到「校對編輯」修改或潤色。</li>
+      <li><strong>資產內嵌文本（最常見）：</strong>點「${escapeHtml(stackReady ? "同步橋接與字典" : "一鍵安裝並設定 XUnity")}」，會自動把 XUnity 指向本機 FapTool，並套用目前翻譯風格、術語表與繁體字型（UGUI + TextMeshPro）。</li>
+      <li><strong>保持 FapTool 開啟並啟動遊戲：</strong>不需要按「開始翻譯」，直接點下方「啟動遊戲」遊玩，畫面出現的日文會透過 Gemini / DeepSeek 即時翻譯並永久寫入快取。</li>
     </ol>
+    ${liveDiagHtml}
     <div class="row">
-      <button type="button" class="btn ${stackReady ? "btn-sm" : "btn-primary btn-sm"}" id="btn-unity-install" onclick="installXUnityBridge()">${escapeHtml(installBtnLabel)}</button>
+      <button type="button" class="btn ${stackReady ? "btn-sm" : "btn-primary btn-sm"}" id="btn-unity-install" onclick="installXUnityBridge(${stackReady ? "true" : "false"})">${escapeHtml(installBtnLabel)}</button>
       <button type="button" class="btn ${stackReady && !bridgeReady ? "btn-primary btn-sm" : "btn-sm"}" id="btn-unity-config" onclick="configureXUnity()">同步橋接與字典</button>
+      <button type="button" class="btn btn-sm" id="btn-unity-test" onclick="testUnityBridge()">測試即時翻譯</button>
       ${launchBtn}
       <button type="button" class="btn btn-sm" onclick='copyUnityEndpoint()'>複製橋接網址</button>
     </div>
   `;
 }
 
-async function installXUnityBridge() {
+async function installXUnityBridge(forceReinstall = false) {
   if (UNITY_ACTION_BUSY) return;
   UNITY_ACTION_BUSY = true;
   const btn = document.getElementById("btn-unity-install");
   const prev = btn ? btn.textContent : "";
-  if (btn) { btn.disabled = true; btn.textContent = "下載安裝中..."; }
+  if (btn) { btn.disabled = true; btn.textContent = forceReinstall ? "重裝升級中..." : "下載安裝中..."; }
   try {
     const res = await api("/api/unity/install_xunity", "POST", {
       game_dir: getCurrentGameDir(),
       target_lang: document.getElementById("target_lang")?.value || "繁體中文",
+      force: Boolean(forceReinstall),
     });
     if (res.unity) renderUnityBridgePanel(res.unity);
     const notes = (res.result && res.result.notes ? res.result.notes.join("\n") : "");
-    showNotice(`BepInEx + XUnity.AutoTranslator 已安裝並完成橋接設定！\n${notes}\n\n現在直接啟動 Unity 遊戲即可開始即時翻譯（請保持 FapTool 開啟）。`, "Unity 橋接就緒");
+    showNotice(`BepInEx + XUnity.AutoTranslator 已安裝並完成橋接設定！\n${notes}\n\n現在直接點「啟動遊戲」即可開始即時翻譯（請保持 FapTool 開啟，首次啟動 IL2CPP 會初始化 10–30 秒）。`, "Unity 橋接就緒");
   } catch (e) {
     showNotice(e.message, "安裝 XUnity 失敗");
   } finally {
@@ -3505,7 +3595,7 @@ async function configureXUnity() {
     });
     if (res.unity) renderUnityBridgePanel(res.unity);
     const cnt = res.bridge ? res.bridge.exported_count : 0;
-    showToast(`已寫入 AutoTranslatorConfig.ini 並同步 ${cnt} 筆快取字典`, "ok");
+    showToast(`已寫入最新 AutoTranslatorConfig.ini 並同步 ${cnt} 筆快取字典`, "ok");
   } catch (e) {
     showNotice(e.message, "設定 XUnity 橋接失敗");
   } finally {
@@ -3514,13 +3604,47 @@ async function configureXUnity() {
   }
 }
 
+async function testUnityBridge() {
+  if (UNITY_ACTION_BUSY) return;
+  UNITY_ACTION_BUSY = true;
+  const btn = document.getElementById("btn-unity-test");
+  const prev = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "測試中..."; }
+  try {
+    await saveConfig();
+    const res = await api("/api/unity/test_bridge", "POST", {
+      game_dir: getCurrentGameDir(),
+      target_lang: document.getElementById("target_lang")?.value || "繁體中文",
+    });
+    if (res.unity) renderUnityBridgePanel(res.unity);
+    if (res.ok) {
+      showNotice(
+        `即時翻譯橋接運作正常！（耗時 ${res.latency_ms} ms）\n\n測試原文：${res.sample_source}\n測試譯文：${res.sample_translated}\n\n現在點「啟動遊戲」即可在遊戲內自動即時翻譯。`,
+        "Unity 橋接測試成功",
+      );
+    } else {
+      showNotice(
+        `橋接連線已送達 FapTool，但未能翻譯測試句子：\n${res.warning || "請確認 API Key 與模型設定"}\n\n回傳內容：${res.sample_translated || "(空)"}`,
+        "Unity 橋接異常",
+      );
+    }
+  } catch (e) {
+    showNotice(e.message, "Unity 橋接測試失敗");
+  } finally {
+    UNITY_ACTION_BUSY = false;
+    if (btn) { btn.disabled = false; btn.textContent = prev || "測試即時翻譯"; }
+  }
+}
+
 async function launchUnityExe(gameId) {
   try {
+    await saveConfig();
     const res = await api("/api/unity/launch_exe", "POST", {
       game_id: gameId || (CURRENT_UNITY_INFO ? CURRENT_UNITY_INFO.game_id : ""),
       game_dir: getCurrentGameDir(),
     });
-    showToast(`已啟動 ${res.launched || "Unity 遊戲"}`, "ok");
+    if (res.unity) renderUnityBridgePanel(res.unity);
+    showToast(`已同步最新橋接設定並啟動 ${res.launched || "Unity 遊戲"}`, "ok");
   } catch (e) {
     showNotice(e.message, "無法啟動 Unity 遊戲");
   }
@@ -5691,7 +5815,7 @@ function renderUpdateModal() {
       <div class="meta-line" style="line-height:1.65;display:block">
         1. <strong>軌道 1（快速核心更新，約 2 MB）</strong>：平日只改翻譯／介面／後端時，下載 <code>faptool-core-v*.zip</code> 並原子替換 <code>app/</code>，約 3 秒自動重啟，異常自動回滾 <code>app.bak</code>。<br/>
         2. <strong>軌道 2（完整隨身版更新）</strong>：升級 <code>FapTool.exe</code>、<code>node.exe</code> 或 <code>cloudflared.exe</code> 時自動切換，完整保留 <code>./data/</code> 與 <code>portable.flag</code>。<br/>
-        3. <strong>推送新版本</strong>：在您的私人 GitHub 倉庫推送變更或標籤（如 <code>git tag v2.9.8 &amp;&amp; git push origin v2.9.8</code>），雲端即自動產出雙軌檔案與 <code>update-manifest.json</code>。
+        3. <strong>推送新版本</strong>：在您的私人 GitHub 倉庫推送變更或標籤（如 <code>git tag v2.9.9 &amp;&amp; git push origin v2.9.9</code>），雲端即自動產出雙軌檔案與 <code>update-manifest.json</code>。
       </div>
     </div>
   `;

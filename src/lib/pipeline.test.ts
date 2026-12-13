@@ -1576,11 +1576,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.9.8 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.9.9 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.9.8');
-  assert.equal(APP_VERSION, '2.9.8');
+  assert.equal(pkg.version, '2.9.9');
+  assert.equal(APP_VERSION, '2.9.9');
   assert.equal(RUNTIME_VERSION, '2');
 
   const html = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
@@ -3184,6 +3184,7 @@ test('Unity game support: Mono/IL2CPP/WebGL detection, Rich Text protection, mul
     computeUnityBridgeToken,
     configureXUnityBridge,
     parseBepInExBeArtifactUrl,
+    readBepInExLogSummary,
     selectBepInExIl2CppAsset,
     selectBepInExMonoAsset,
     selectXUnityAsset,
@@ -3368,6 +3369,8 @@ test('Unity game support: Mono/IL2CPP/WebGL detection, Rich Text protection, mul
     const gameId = 'u123456789';
     const tok = computeUnityBridgeToken(instanceId, gameId);
     assert.equal(verifyUnityBridgeToken(instanceId, gameId, tok), true);
+    // Legacy tolerance when XUnity appends ?from=ja onto query-param token
+    assert.equal(verifyUnityBridgeToken(instanceId, gameId, `${tok}?from=ja`), true);
     assert.equal(verifyUnityBridgeToken(instanceId, gameId, 'wrong_token'), false);
 
     const mergedIni = upsertIniValues('; existing comment\n[Custom]\nFoo=Bar\n', {
@@ -3391,11 +3394,28 @@ test('Unity game support: Mono/IL2CPP/WebGL detection, Rich Text protection, mul
     });
     assert.ok(fs.existsSync(bridgeCfg.config_path));
     assert.equal(bridgeCfg.exported_count, 1);
+    assert.equal(bridgeCfg.endpoint_url.includes('?'), false); // MUST have zero '?' so XUnity's "{0}?from=..." works
     const iniBody = fs.readFileSync(bridgeCfg.config_path, 'utf8');
     assert.ok(iniBody.includes('Endpoint=CustomTranslate'));
     assert.ok(iniBody.includes('OverrideFont=Microsoft JhengHei'));
-    assert.ok(iniBody.includes(`/api/unity/translate?game_id=${gameId}&token=${tok}`));
+    assert.ok(iniBody.includes('FallbackFontTextMeshPro=Microsoft JhengHei'));
+    assert.ok(iniBody.includes('EnableShortDelay=True'));
+    assert.ok(iniBody.includes('EnableUIElements=True'));
+    assert.ok(iniBody.includes('EnableBatching=False'));
+    assert.ok(iniBody.includes(`/api/unity/translate/${gameId}/${tok}`));
     assert.equal(inspectUnityGame(monoDir)?.xunityBridgeConfigured, true);
+
+    // Verify BepInEx LogOutput.log parser
+    fs.writeFileSync(
+      path.join(monoDir, 'BepInEx', 'LogOutput.log'),
+      '[Message:   BepInEx] BepInEx 6.0.0-be.793 - NatsunoAto\n[Info   :   BepInEx] Loading [XUnity Auto Translator 5.6.4]\n[Info   :XUnity.AutoTranslator] Initialized CustomTranslate\n',
+      'utf8',
+    );
+    const logSum = readBepInExLogSummary(monoDir);
+    assert.equal(logSum.log_exists, true);
+    assert.equal(logSum.bepinex_version, '6.0.0-be.793');
+    assert.equal(logSum.xunity_loaded, true);
+    assert.equal(logSum.endpoint_ready, true);
 
     // Live translate cache hit (zero network calls)
     const liveHit = await translateUnityLiveText({
