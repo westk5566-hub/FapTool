@@ -1576,11 +1576,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.9.7 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.9.8 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.9.7');
-  assert.equal(APP_VERSION, '2.9.7');
+  assert.equal(pkg.version, '2.9.8');
+  assert.equal(APP_VERSION, '2.9.8');
   assert.equal(RUNTIME_VERSION, '2');
 
   const html = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
@@ -3183,6 +3183,10 @@ test('Unity game support: Mono/IL2CPP/WebGL detection, Rich Text protection, mul
   const {
     computeUnityBridgeToken,
     configureXUnityBridge,
+    parseBepInExBeArtifactUrl,
+    selectBepInExIl2CppAsset,
+    selectBepInExMonoAsset,
+    selectXUnityAsset,
     translateUnityLiveText,
     upsertIniValues,
     verifyUnityBridgeToken,
@@ -3417,6 +3421,56 @@ test('Unity game support: Mono/IL2CPP/WebGL detection, Rich Text protection, mul
     });
     assert.equal(liveHit.fromCache, true);
     assert.equal(liveHit.translated, '已快取譯文');
+
+    // 7. BepInEx 6 IL2CPP (builds.bepinex.dev BE + multi-release GitHub v6.0.0-pre.2) & XUnity selectors
+    const beHtml = `
+      <a href="/artifacts/bepinex_be/733/BepInEx-Unity.IL2CPP-linux-x64-6.0.0-be.733+abc.zip">linux</a>
+      <a href="/artifacts/bepinex_be/733/BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.733+abc.zip">win64</a>
+      <a href="https://evil.example.com/BepInEx-Unity.IL2CPP-win-x86-6.0.0-be.733.zip">evil</a>
+    `;
+    const beWin64 = parseBepInExBeArtifactUrl(beHtml, 'x64');
+    assert.ok(beWin64);
+    assert.equal(beWin64.name, 'BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.733+abc.zip');
+    assert.equal(
+      beWin64.url,
+      'https://builds.bepinex.dev/artifacts/bepinex_be/733/BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.733+abc.zip',
+    );
+    assert.equal(parseBepInExBeArtifactUrl(beHtml, 'x86'), null); // rejects non-official host
+
+    const ghBepReleases = [
+      {
+        tag_name: 'v5.4.23.6',
+        prerelease: false,
+        assets: [
+          { name: 'BepInEx_linux_x64_5.4.23.6.zip', browser_download_url: 'https://github.com/a/1.zip' },
+          { name: 'BepInEx_win_x64_5.4.23.6.zip', browser_download_url: 'https://github.com/a/2.zip' },
+        ],
+      },
+      {
+        tag_name: 'v6.0.0-pre.2',
+        prerelease: true,
+        assets: [
+          { name: 'BepInEx-Unity.IL2CPP-linux-x64-6.0.0-pre.2.zip', browser_download_url: 'https://github.com/a/3.zip' },
+          { name: 'BepInEx-Unity.IL2CPP-win-x64-6.0.0-pre.2.zip', browser_download_url: 'https://github.com/a/4.zip' },
+          { name: 'BepInEx-Unity.IL2CPP-win-x86-6.0.0-pre.2.zip', browser_download_url: 'https://github.com/a/5.zip' },
+        ],
+      },
+    ];
+    assert.equal(selectBepInExIl2CppAsset(ghBepReleases, 'x64')?.name, 'BepInEx-Unity.IL2CPP-win-x64-6.0.0-pre.2.zip');
+    assert.equal(selectBepInExIl2CppAsset(ghBepReleases, 'x86')?.name, 'BepInEx-Unity.IL2CPP-win-x86-6.0.0-pre.2.zip');
+    assert.equal(selectBepInExMonoAsset(ghBepReleases, 'x64')?.name, 'BepInEx_win_x64_5.4.23.6.zip');
+
+    const ghXUnityReleases = [
+      {
+        tag_name: 'v5.6.4',
+        assets: [
+          { name: 'XUnity.AutoTranslator-BepInEx-5.6.4.zip', browser_download_url: 'https://github.com/b/1.zip' },
+          { name: 'XUnity.AutoTranslator-BepInEx-IL2CPP-5.6.4.zip', browser_download_url: 'https://github.com/b/2.zip' },
+        ],
+      },
+    ];
+    assert.equal(selectXUnityAsset(ghXUnityReleases, true)?.name, 'XUnity.AutoTranslator-BepInEx-IL2CPP-5.6.4.zip');
+    assert.equal(selectXUnityAsset(ghXUnityReleases, false)?.name, 'XUnity.AutoTranslator-BepInEx-5.6.4.zip');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

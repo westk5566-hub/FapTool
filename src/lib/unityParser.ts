@@ -313,6 +313,7 @@ function detectXUnityStatus(rootDir: string): {
 
   const xunityPluginCandidates = [
     path.join(rootDir, 'BepInEx', 'plugins', 'XUnity.AutoTranslator', 'XUnity.AutoTranslator.Plugin.Core.dll'),
+    path.join(rootDir, 'BepInEx', 'plugins', 'XUnity.AutoTranslator', 'XUnity.AutoTranslator.Plugin.BepInEx-IL2CPP.dll'),
     path.join(rootDir, 'BepInEx', 'plugins', 'XUnity.AutoTranslator.Plugin.Core.dll'),
     path.join(rootDir, 'AutoTranslator', 'XUnity.AutoTranslator.Plugin.Core.dll'),
   ];

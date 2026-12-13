@@ -25,6 +25,7 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
   'codeload.github.com',
+  'builds.bepinex.dev',
 ]);
 
 export interface UnityLiveStats {
@@ -277,12 +278,16 @@ async function extractZipSafely(zipBuffer: Buffer, destRoot: string): Promise<nu
   return extracted;
 }
 
-async function safeGithubDownload(url: string, accept = 'application/octet-stream'): Promise<Buffer> {
+async function safeOfficialDownload(
+  url: string,
+  accept = 'application/octet-stream',
+  timeoutMs = 120_000,
+): Promise<Buffer> {
   let currentUrl = url;
   for (let hop = 0; hop < 6; hop++) {
     const parsed = new URL(currentUrl);
     if (parsed.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname.toLowerCase())) {
-      throw new Error(`已拒絕非官方 GitHub 下載來源：${parsed.hostname}`);
+      throw new Error(`已拒絕非官方下載來源：${parsed.hostname}`);
     }
     const resp = await fetch(currentUrl, {
       redirect: 'manual',
@@ -290,7 +295,7 @@ async function safeGithubDownload(url: string, accept = 'application/octet-strea
         'User-Agent': 'FapTool-UnityBridge/1.0',
         Accept: accept,
       },
-      signal: AbortSignal.timeout(60_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (resp.status >= 300 && resp.status < 400) {
       const loc = resp.headers.get('location');
@@ -306,28 +311,139 @@ async function safeGithubDownload(url: string, accept = 'application/octet-strea
   throw new Error('下載重導向次數過多');
 }
 
-interface GithubReleaseAsset {
+export interface GithubReleaseAsset {
   name: string;
   browser_download_url: string;
 }
 
-async function fetchLatestGithubReleaseAssets(repo: string, includePrerelease = false): Promise<GithubReleaseAsset[]> {
-  const apiUrl = includePrerelease
-    ? `https://api.github.com/repos/${repo}/releases?per_page=10`
-    : `https://api.github.com/repos/${repo}/releases/latest`;
-  const buf = await safeGithubDownload(apiUrl, 'application/vnd.github+json');
-  const parsed = JSON.parse(buf.toString('utf8')) as
-    | { assets?: GithubReleaseAsset[] }
-    | Array<{ assets?: GithubReleaseAsset[] }>;
-  if (Array.isArray(parsed)) {
-    for (const rel of parsed) {
-      if (Array.isArray(rel.assets) && rel.assets.length > 0) {
-        return rel.assets;
-      }
-    }
-    return [];
+export interface GithubReleaseRecord {
+  tag_name?: string;
+  prerelease?: boolean;
+  assets?: GithubReleaseAsset[];
+}
+
+export function parseBepInExBeArtifactUrl(
+  html: string,
+  archTag: 'x64' | 'x86',
+  baseUrl = 'https://builds.bepinex.dev/projects/bepinex_be',
+): { name: string; url: string } | null {
+  const re = new RegExp(
+    `href=["']([^"'<>]*BepInEx[-_]Unity[._-]?IL2CPP[-_]win[-_]${archTag}[^"'<>]*\\.zip)["']`,
+    'ig',
+  );
+  const match = re.exec(html);
+  if (!match || !match[1]) return null;
+  const resolved = new URL(match[1], baseUrl).toString();
+  const parsed = new URL(resolved);
+  if (parsed.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return null;
   }
-  return Array.isArray(parsed.assets) ? parsed.assets : [];
+  const name = decodeURIComponent(path.posix.basename(parsed.pathname) || `BepInEx-Unity.IL2CPP-win-${archTag}.zip`);
+  return { name, url: resolved };
+}
+
+export function selectBepInExIl2CppAsset(
+  releases: GithubReleaseRecord[],
+  archTag: 'x64' | 'x86',
+): GithubReleaseAsset | null {
+  // Modern BepInEx 6 pre-release naming: BepInEx-Unity.IL2CPP-win-x64-6.0.0-pre.2.zip
+  const modernRe = new RegExp(
+    `^BepInEx[-_]Unity[._-]IL2CPP[-_]win[-_]${archTag}[-_].*\\.zip$`,
+    'i',
+  );
+  // Legacy BepInEx 6 pre.1 naming: BepInEx_UnityIL2CPP_x64_6.0.0-pre.1.zip
+  const legacyRe = new RegExp(
+    `^BepInEx[-_]Unity[._-]?IL2CPP[-_](?:win[-_])?${archTag}[-_].*\\.zip$`,
+    'i',
+  );
+
+  for (const rel of releases) {
+    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const hit = assets.find(
+      (a) => modernRe.test(a.name) && !/(?:linux|macos|osx)/i.test(a.name),
+    );
+    if (hit) return hit;
+  }
+  for (const rel of releases) {
+    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const hit = assets.find(
+      (a) => legacyRe.test(a.name) && !/(?:linux|macos|osx)/i.test(a.name),
+    );
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export function selectBepInExMonoAsset(
+  releases: GithubReleaseRecord[],
+  archTag: 'x64' | 'x86',
+): GithubReleaseAsset | null {
+  const winRe = new RegExp(`^BepInEx[-_]win[-_]${archTag}[-_].*\\.zip$`, 'i');
+  const genericRe = new RegExp(`^BepInEx[-_]${archTag}[-_].*\\.zip$`, 'i');
+  for (const rel of releases) {
+    if (rel.prerelease) continue;
+    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const hit =
+      assets.find((a) => winRe.test(a.name) && !/(?:linux|macos|osx|il2cpp|net\.)/i.test(a.name)) ||
+      assets.find((a) => genericRe.test(a.name) && !/(?:linux|macos|osx|il2cpp|net\.)/i.test(a.name));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export function selectXUnityAsset(
+  releases: GithubReleaseRecord[],
+  isIl2Cpp: boolean,
+): GithubReleaseAsset | null {
+  for (const rel of releases) {
+    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const hit = isIl2Cpp
+      ? assets.find((a) => /^XUnity\.AutoTranslator-BepInEx-IL2CPP-.*\.zip$/i.test(a.name))
+      : assets.find(
+          (a) =>
+            /^XUnity\.AutoTranslator-BepInEx-5\..*\.zip$/i.test(a.name) ||
+            (/^XUnity\.AutoTranslator-BepInEx-\d/i.test(a.name) && !/IL2CPP/i.test(a.name)),
+        );
+    if (hit) return hit;
+  }
+  return null;
+}
+
+async function fetchGithubReleases(repo: string, includePrerelease = false): Promise<GithubReleaseRecord[]> {
+  const apiUrl = includePrerelease
+    ? `https://api.github.com/repos/${repo}/releases?per_page=30`
+    : `https://api.github.com/repos/${repo}/releases/latest`;
+  const buf = await safeOfficialDownload(apiUrl, 'application/vnd.github+json');
+  const parsed = JSON.parse(buf.toString('utf8')) as GithubReleaseRecord | GithubReleaseRecord[];
+  return Array.isArray(parsed) ? parsed : [parsed];
+}
+
+async function resolveIl2CppBepInExDownload(archTag: 'x64' | 'x86'): Promise<{ name: string; url: string }> {
+  // 1. Try official BepInEx 6 Bleeding Edge server first (best compatibility for modern Unity IL2CPP)
+  try {
+    const bePage = await safeOfficialDownload(
+      'https://builds.bepinex.dev/projects/bepinex_be',
+      'text/html,application/xhtml+xml',
+      12_000,
+    );
+    const beArtifact = parseBepInExBeArtifactUrl(bePage.toString('utf8'), archTag);
+    if (beArtifact) {
+      return beArtifact;
+    }
+  } catch {
+    // builds.bepinex.dev can occasionally return 502/timeout — seamlessly fall back to GitHub Releases
+  }
+
+  // 2. Fall back to official GitHub BepInEx/BepInEx pre-releases (e.g. v6.0.0-pre.2)
+  const releases = await fetchGithubReleases('BepInEx/BepInEx', true);
+  const ghAsset = selectBepInExIl2CppAsset(releases, archTag);
+  if (ghAsset) {
+    return { name: ghAsset.name, url: ghAsset.browser_download_url };
+  }
+
+  throw new Error(
+    `此遊戲為 Unity IL2CPP (${archTag})，目前無法從 builds.bepinex.dev 或 GitHub 取得 BepInEx 6 IL2CPP 安裝檔；請稍後重試，或手動下載解壓至遊戲根目錄後再按「同步 XUnity 橋接設定」。`,
+  );
 }
 
 export interface InstallXUnityResult {
@@ -357,33 +473,23 @@ export async function installXUnityStack(opts: {
     throw new Error('Unity WebGL 不需要安裝 BepInEx / XUnity。');
   }
 
-  const archTag = info.arch === 'x86' ? 'x86' : 'x64';
+  const archTag: 'x64' | 'x86' = info.arch === 'x86' ? 'x86' : 'x64';
   const notes: string[] = [];
   let filesExtracted = 0;
 
   if (!info.hasBepInEx) {
     if (info.engine === 'Unity-IL2CPP') {
-      const assets = await fetchLatestGithubReleaseAssets('BepInEx/BepInEx', true);
-      const il2cppAsset = assets.find((a) =>
-        new RegExp(`BepInEx[-_]Unity[-_]IL2CPP[-_]win[-_]${archTag}.*\\.zip$`, 'i').test(a.name),
-      );
-      if (!il2cppAsset) {
-        throw new Error(
-          `此遊戲為 Unity IL2CPP (${archTag})，GitHub 找不到對應的 BepInEx 6 IL2CPP 自動安裝檔；請手動從 builds.bepinex.dev 安裝 BepInEx 6 IL2CPP (${archTag}) 後，再按「同步 XUnity 橋接設定」。`,
-        );
-      }
-      const zipBuf = await safeGithubDownload(il2cppAsset.browser_download_url);
+      const il2cppDownload = await resolveIl2CppBepInExDownload(archTag);
+      const zipBuf = await safeOfficialDownload(il2cppDownload.url);
       filesExtracted += await extractZipSafely(zipBuf, info.rootDir);
-      notes.push(`已安裝 ${il2cppAsset.name}`);
+      notes.push(`已安裝 ${il2cppDownload.name}`);
     } else {
-      const assets = await fetchLatestGithubReleaseAssets('BepInEx/BepInEx', false);
-      const monoAsset = assets.find((a) =>
-        new RegExp(`BepInEx[-_](?:win[-_])?${archTag}.*\\.zip$`, 'i').test(a.name),
-      );
+      const releases = await fetchGithubReleases('BepInEx/BepInEx', false);
+      const monoAsset = selectBepInExMonoAsset(releases, archTag);
       if (!monoAsset) {
         throw new Error(`找不到 BepInEx 5 (${archTag}) 官方安裝檔`);
       }
-      const zipBuf = await safeGithubDownload(monoAsset.browser_download_url);
+      const zipBuf = await safeOfficialDownload(monoAsset.browser_download_url);
       filesExtracted += await extractZipSafely(zipBuf, info.rootDir);
       notes.push(`已安裝 ${monoAsset.name}`);
     }
@@ -392,19 +498,12 @@ export async function installXUnityStack(opts: {
   }
 
   if (!info.hasXUnity) {
-    const xAssets = await fetchLatestGithubReleaseAssets('bbepis/XUnity.AutoTranslator', false);
-    const xAsset =
-      info.engine === 'Unity-IL2CPP'
-        ? xAssets.find((a) => /XUnity\.AutoTranslator-BepInEx-IL2CPP-.*\.zip$/i.test(a.name))
-        : xAssets.find(
-            (a) =>
-              /XUnity\.AutoTranslator-BepInEx-5\..*\.zip$/i.test(a.name) ||
-              (/XUnity\.AutoTranslator-BepInEx-\d/i.test(a.name) && !/IL2CPP/i.test(a.name)),
-          );
+    const xReleases = await fetchGithubReleases('bbepis/XUnity.AutoTranslator', false);
+    const xAsset = selectXUnityAsset(xReleases, info.engine === 'Unity-IL2CPP');
     if (!xAsset) {
       throw new Error('找不到對應版本的 XUnity.AutoTranslator 官方安裝檔');
     }
-    const zipBuf = await safeGithubDownload(xAsset.browser_download_url);
+    const zipBuf = await safeOfficialDownload(xAsset.browser_download_url);
     filesExtracted += await extractZipSafely(zipBuf, info.rootDir);
     notes.push(`已安裝 ${xAsset.name}`);
   } else {

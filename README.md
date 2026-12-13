@@ -6,11 +6,12 @@
 
 ## 從 GitHub 直接下載使用（Windows 免安裝版）
 
-1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.9.7-win-x64-portable.zip`**。
+1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.9.8-win-x64-portable.zip`**。
 2. 解壓縮至任意資料夾（例如 `D:\Tools\FapTool\`），直接雙擊 **`FapTool.exe`** 啟動。
 3. 系統匣常駐圖示與獨立工作台視窗會自動開啟，所有個人設定與金鑰皆存放於同目錄 `./data/` 內，不寫入系統登錄檔。
 
 ## 核心亮點
+- **Unity IL2CPP 一鍵安裝修復（v2.9.8）**：修復 Unity IL2CPP（x64／x86）遊戲點擊一鍵安裝 BepInEx 6 時找不到安裝檔的問題；現已優先向官方 `builds.bepinex.dev` 取得最新 Bleeding Edge 建置，並於該站暫時無回應時自動備援跨多筆發行版本抓取 GitHub 官方 `BepInEx-Unity.IL2CPP-win-x64/x86` 預發行檔，再自動安裝 IL2CPP 版 XUnity.AutoTranslator 並寫入本機橋接設定。
 - **全面支援 Unity 遊戲（v2.9.7）**：完整保留既有 RPG Maker MV/MZ 與全部外掛功能，並新增 **Unity-Mono、Unity-IL2CPP 桌面版與 Unity-WebGL 網頁版**自動辨識（含 x64/x86 架構與 Unity 版本偵測）；支援非破壞式提取、翻譯、備份、寫回與還原外部文字檔（JSON、CSV/TSV、XML、PO、NaniNovel、XUnity 辭典），內建 Unity Rich Text（`<color>`、`<b>`、`<sprite>`）與 C# `{0}`/`{name}` 佔位符保護；桌面版 Unity 內建專屬控制列，可**一鍵安裝官方 BepInEx + XUnity.AutoTranslator**、自動寫入本機 HMAC 驗證即時 AI 翻譯橋接（直接套用 FapTool 快取、風格庫、術語表與 Gemini／DeepSeek 備援）並直接啟動 `.exe`，WebGL 版亦支援 `gzip`/`br`/`wasm` 正確標頭與遠端串流遊玩。
 - **區網與外網連線系統全面重寫（v2.9.6）**：重新撰寫區網網卡偵測、Windows 防火牆放行、外網通道與 QR 裝置配對流程（完整保留既有外掛、選單翻譯與存檔同步功能）：區網自動優先實體 Wi-Fi／有線網卡並排除 WSL／虛擬機／Hyper-V／Docker 虛擬網卡且支援手動切換與一鍵開放 Windows 防火牆；外網通道改採 IPv4 優先與 `HTTP/2 → QUIC → 自動` 多協定自動備援，建立後自動實測端對端連通性才顯示 QR（消除過早掃碼的 DNS／502 錯誤），缺元件時自動下載官方 `cloudflared` 並附 45 秒連線監控；修正 iOS／Android 掃碼預載提前耗盡單次 QR 與手機端 HTTPS Cookie 遺失問題，並新增一鍵「連線健檢」即時排錯。
 - **第三方插件啟動 `JSON.parse(undefined)` 崩潰徹底修復（v2.9.5）**：修正如 `villaA_AnimationTitleButtonFilter1.js` 等插件於載入期存取參數時因「末位插件名稱偏移（加入 FapTool 外掛導致 `scripts[last]` / `PluginManager._scripts[last]` 移位）」、「`plugins.js` 缺少 `@default` 參數鍵」或「舊版遺留 `.js.bak` 改寫參數鍵」而觸發 `SyntaxError: "undefined" is not valid JSON` 的問題；於瀏覽器端自動以 `document.currentScript` 校正 `PluginManager.parameters`、載入 `plugins.js` 時非破壞補齊缺少的 `@default` 參數並修復損毀參數與舊版 `.js.bak`，同時優化錯誤診斷來源定位。
