@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { listLanInterfaces } from './networkManager';
 import { detectRpgmEngine, findDataDir } from './rpgmParser';
+import { inspectUnityGame } from './unityParser';
 
 const RJ_CODE_RE = /([RBV]J\d{6,8})/i;
 const COVER_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
@@ -52,6 +53,10 @@ export function findWebRoot(gameDir: string): string {
   } catch {
     // fallback below
   }
+  const unity = inspectUnityGame(root);
+  if (unity && unity.engine === 'Unity-WebGL' && unity.webglIndexPath) {
+    return path.dirname(unity.webglIndexPath);
+  }
   if (fs.existsSync(path.join(root, 'www', 'index.html'))) {
     return path.join(root, 'www');
   }
@@ -64,6 +69,8 @@ export function findWebRoot(gameDir: string): string {
 export function detectEngine(gameDir: string): string {
   const detected = detectRpgmEngine(gameDir);
   if (detected !== 'Unknown') return detected;
+  const unity = inspectUnityGame(gameDir);
+  if (unity) return unity.engine;
   const root = path.resolve(gameDir);
   if (fs.existsSync(path.join(root, 'www', 'index.html'))) return 'MV';
   if (fs.existsSync(path.join(root, 'index.html'))) return 'MZ';
@@ -80,7 +87,11 @@ export function readGameTitle(gameDir: string): string {
       if (title) return title;
     }
   } catch {
-    // fallback to folder name
+    // fallback to Unity or folder name
+  }
+  const unity = inspectUnityGame(root);
+  if (unity && unity.title) {
+    return unity.title;
   }
   return path.basename(root);
 }

@@ -1576,11 +1576,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.9.6 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.9.7 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.9.6');
-  assert.equal(APP_VERSION, '2.9.6');
+  assert.equal(pkg.version, '2.9.7');
+  assert.equal(APP_VERSION, '2.9.7');
   assert.equal(RUNTIME_VERSION, '2');
 
   const html = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
@@ -3168,6 +3168,260 @@ test('v2.9.6 LAN & External connectivity rewrite: physical NIC ranking, non-pref
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('Unity game support: Mono/IL2CPP/WebGL detection, Rich Text protection, multi-format extract/patch/restore, and XUnity live bridge', async () => {
+  const {
+    discoverUnityGames,
+    extractUnityEntries,
+    extractUnityTerms,
+    FAPTOOL_XUNITY_DICT_FILE,
+    hasUnityBackup,
+    inspectUnityGame,
+    patchUnityGame,
+    restoreUnityGame,
+  } = await import('./unityParser');
+  const {
+    computeUnityBridgeToken,
+    configureXUnityBridge,
+    translateUnityLiveText,
+    upsertIniValues,
+    verifyUnityBridgeToken,
+  } = await import('./unityBridge');
+  const { detectEngine, findWebRoot, readGameTitle } = await import('./library');
+  const { getCachePath, TranslationCache } = await import('./cache');
+  const { protectControlCodes, restoreControlCodes } = await import('./controlCodes');
+  const { validateTranslation } = await import('./qualityGuard');
+
+  // 1. Unity Rich Text & C# format placeholder protection
+  const richSrc = '<color=#ff88cc><b>{playerName}</b></color>、{0}ポイント獲得した！';
+  const { masked, tags } = protectControlCodes(richSrc);
+  assert.ok(tags.includes('<color=#ff88cc>'));
+  assert.ok(tags.includes('<b>'));
+  assert.ok(tags.includes('{playerName}'));
+  assert.ok(tags.includes('</b>'));
+  assert.ok(tags.includes('</color>'));
+  assert.ok(tags.includes('{0}'));
+  const restoredRich = restoreControlCodes(masked.replace('ポイント獲得した！', '點數獲得了！'), tags);
+  assert.equal(restoredRich, '<color=#ff88cc><b>{playerName}</b></color>、{0}點數獲得了！');
+  assert.equal(validateTranslation(richSrc, restoredRich, '繁體中文').ok, true);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-unity-'));
+  try {
+    // 2. Build a realistic Unity-Mono x64 game fixture with StreamingAssets + BepInEx
+    const monoDir = path.join(tmpRoot, 'RJ987654_SakuraQuest');
+    const monoDataDir = path.join(monoDir, 'SakuraQuest_Data');
+    const streamDir = path.join(monoDataDir, 'StreamingAssets');
+    const xunityTextDir = path.join(monoDir, 'BepInEx', 'Translation', 'zh-TW', 'Text');
+    fs.mkdirSync(streamDir, { recursive: true });
+    fs.mkdirSync(path.join(monoDir, 'BepInEx', 'core'), { recursive: true });
+    fs.mkdirSync(path.join(monoDir, 'BepInEx', 'plugins', 'XUnity.AutoTranslator'), { recursive: true });
+    fs.mkdirSync(xunityTextDir, { recursive: true });
+
+    // Minimal valid PE x64 header for SakuraQuest.exe
+    const peBuf = Buffer.alloc(256, 0);
+    peBuf.write('MZ', 0, 'ascii');
+    peBuf.writeUInt32LE(0x80, 0x3c);
+    peBuf.write('PE\0\0', 0x80, 'ascii');
+    peBuf.writeUInt16LE(0x8664, 0x84); // x64
+    fs.writeFileSync(path.join(monoDir, 'SakuraQuest.exe'), peBuf);
+    fs.writeFileSync(
+      path.join(monoDataDir, 'globalgamemanagers'),
+      Buffer.concat([Buffer.from([0, 0, 0]), Buffer.from('2022.3.18f1', 'latin1'), Buffer.from([0, 0])]),
+    );
+    fs.writeFileSync(path.join(monoDir, 'BepInEx', 'core', 'BepInEx.dll'), 'mock');
+    fs.writeFileSync(
+      path.join(monoDir, 'BepInEx', 'plugins', 'XUnity.AutoTranslator', 'XUnity.AutoTranslator.Plugin.Core.dll'),
+      'mock',
+    );
+
+    // Static files: JSON, CSV, XML, NANI, PO, XUnity TXT
+    const jsonPath = path.join(streamDir, 'dialogue.json');
+    fs.writeFileSync(
+      jsonPath,
+      JSON.stringify(
+        {
+          id: 'ch01_001',
+          bgm: 'town_theme.ogg',
+          sprite: 'heroine_smile.png',
+          speaker: 'サクラ',
+          text: '<color=#ff6699>おはようございます、先輩！</color>',
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const csvPath = path.join(streamDir, 'story.csv');
+    fs.writeFileSync(
+      csvPath,
+      ['Command,Arg1,Voice,Text', 'Text,sakura,vo_01,"今日は、すごく気持ちいいね！"'].join('\r\n'),
+      'utf8',
+    );
+
+    const xmlPath = path.join(streamDir, 'ui.xml');
+    fs.writeFileSync(xmlPath, '<root><btn id="start">はじめから</btn></root>', 'utf8');
+
+    const naniPath = path.join(streamDir, 'chapter1.nani');
+    fs.writeFileSync(naniPath, '@bgm MainTheme\n# Start\n; comment\nSakura: ずっと待ってたんだよ。\n', 'utf8');
+
+    const poPath = path.join(streamDir, 'messages.po');
+    fs.writeFileSync(poPath, 'msgid "設定を開く"\nmsgstr ""\n', 'utf8');
+
+    const xtxtPath = path.join(xunityTextDir, '_AutoGeneratedTranslations.txt');
+    fs.writeFileSync(xtxtPath, '// auto\nセーブ完了\\n続けますか？=セーブ完了\\n続けますか？\n', 'utf8');
+
+    // 3. Build Unity-IL2CPP & Unity-WebGL fixtures
+    const il2cppDir = path.join(tmpRoot, 'Il2CppGame');
+    fs.mkdirSync(path.join(il2cppDir, 'Il2CppGame_Data', 'il2cpp_data'), { recursive: true });
+    fs.writeFileSync(path.join(il2cppDir, 'Il2CppGame_Data', 'globalgamemanagers'), '2021.3.21f1');
+    fs.writeFileSync(path.join(il2cppDir, 'GameAssembly.dll'), 'mock');
+
+    const webglDir = path.join(tmpRoot, 'WebGlDemo');
+    fs.mkdirSync(path.join(webglDir, 'Build'), { recursive: true });
+    fs.writeFileSync(path.join(webglDir, 'index.html'), '<html><head><title>Unity WebGL Player | StarGarden</title></head></html>');
+    fs.writeFileSync(path.join(webglDir, 'Build', 'StarGarden.wasm.gz'), 'mock');
+
+    // Verify detection & discovery
+    const monoInfo = inspectUnityGame(monoDir);
+    assert.ok(monoInfo);
+    assert.equal(monoInfo.engine, 'Unity-Mono');
+    assert.equal(monoInfo.arch, 'x64');
+    assert.equal(monoInfo.unityVersion, '2022.3.18f1');
+    assert.equal(monoInfo.hasBepInEx, true);
+    assert.equal(monoInfo.hasXUnity, true);
+    assert.equal(monoInfo.staticFiles.length, 6);
+
+    assert.equal(detectEngine(monoDir), 'Unity-Mono');
+    assert.equal(readGameTitle(monoDir), 'SakuraQuest');
+    assert.equal(detectEngine(il2cppDir), 'Unity-IL2CPP');
+    assert.equal(detectEngine(webglDir), 'Unity-WebGL');
+    assert.equal(readGameTitle(webglDir), 'StarGarden');
+    assert.equal(findWebRoot(webglDir), webglDir);
+
+    const discovered = discoverUnityGames([tmpRoot], 2);
+    assert.equal(discovered.length, 3);
+
+    // 4. Verify extraction protects technical keys/columns and extracts all 6 formats
+    const entries = extractUnityEntries(monoDir);
+    const texts = entries.map((e) => e.text);
+    assert.ok(texts.includes('サクラ'));
+    assert.ok(texts.includes('<color=#ff6699>おはようございます、先輩！</color>'));
+    assert.ok(texts.includes('今日は、すごく気持ちいいね！'));
+    assert.ok(texts.includes('はじめから'));
+    assert.ok(texts.includes('ずっと待ってたんだよ。'));
+    assert.ok(texts.includes('設定を開く'));
+    assert.ok(texts.includes('セーブ完了\n続けますか？'));
+    // Technical keys & asset names must NEVER be extracted
+    assert.equal(texts.includes('ch01_001'), false);
+    assert.equal(texts.includes('town_theme.ogg'), false);
+    assert.equal(texts.includes('heroine_smile.png'), false);
+    assert.equal(texts.includes('vo_01'), false);
+
+    const terms = extractUnityTerms(monoDir);
+    assert.ok(terms.includes('サクラ'));
+
+    // 5. Patch all static formats + XUnity dictionary + verify atomic backup & restore
+    const translations: Record<string, string> = {
+      'サクラ': '櫻',
+      '<color=#ff6699>おはようございます、先輩！</color>': '<color=#ff6699>早安，學長！</color>',
+      '今日は、すごく気持ちいいね！': '今天感覺超棒的呢！',
+      'はじめから': '從頭開始',
+      'ずっと待ってたんだよ。': '我一直在等你喔。',
+      '設定を開く': '開啟設定',
+      'セーブ完了\n続けますか？': '存檔完成\n要繼續嗎？',
+    };
+
+    const patchRes = patchUnityGame(monoDir, translations, { createBackup: true, targetLang: '繁體中文' });
+    assert.equal(patchRes.strings_replaced, 7);
+    assert.equal(patchRes.xunity_exported, 7);
+    assert.equal(hasUnityBackup(monoDir), true);
+
+    const patchedJson = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+    assert.equal(patchedJson.id, 'ch01_001');
+    assert.equal(patchedJson.bgm, 'town_theme.ogg');
+    assert.equal(patchedJson.speaker, '櫻');
+    assert.equal(patchedJson.text, '<color=#ff6699>早安，學長！</color>');
+    assert.ok(fs.readFileSync(csvPath, 'utf8').includes('今天感覺超棒的呢！'));
+    assert.ok(fs.readFileSync(xmlPath, 'utf8').includes('>從頭開始<'));
+    assert.ok(fs.readFileSync(naniPath, 'utf8').includes('Sakura: 我一直在等你喔。'));
+    assert.ok(fs.readFileSync(poPath, 'utf8').includes('msgstr "開啟設定"'));
+    assert.ok(fs.readFileSync(xtxtPath, 'utf8').includes('セーブ完了\\n続けますか？=存檔完成\\n要繼續嗎？'));
+    assert.ok(fs.existsSync(path.join(xunityTextDir, FAPTOOL_XUNITY_DICT_FILE)));
+
+    // Re-extracting after patching MUST read from backup so original source text stays stable
+    const reExtracted = extractUnityEntries(monoDir).map((e) => e.text);
+    assert.ok(reExtracted.includes('はじめから'));
+
+    // Restore must cleanly revert all static files and remove generated _FapToolTranslations.txt
+    const restored = restoreUnityGame(monoDir);
+    assert.equal(restored.ok, true);
+    assert.equal(JSON.parse(fs.readFileSync(jsonPath, 'utf8')).speaker, 'サクラ');
+    assert.equal(fs.existsSync(path.join(xunityTextDir, FAPTOOL_XUNITY_DICT_FILE)), false);
+
+    // 6. XUnity.AutoTranslator bridge configuration + HMAC token + live translation
+    const instanceId = 'ft_unity_test_instance_123456';
+    const gameId = 'u123456789';
+    const tok = computeUnityBridgeToken(instanceId, gameId);
+    assert.equal(verifyUnityBridgeToken(instanceId, gameId, tok), true);
+    assert.equal(verifyUnityBridgeToken(instanceId, gameId, 'wrong_token'), false);
+
+    const mergedIni = upsertIniValues('; existing comment\n[Custom]\nFoo=Bar\n', {
+      Service: { Endpoint: 'CustomTranslate' },
+      Custom: { Url: 'http://127.0.0.1:3000/api/unity/translate' },
+    });
+    assert.ok(mergedIni.includes('; existing comment'));
+    assert.ok(mergedIni.includes('Foo=Bar'));
+    assert.ok(mergedIni.includes('Endpoint=CustomTranslate'));
+
+    // Seed cache & configure bridge
+    const cache = new TranslationCache(getCachePath(monoDir));
+    cache.set('キャッシュ済み', '繁體中文', '已快取譯文', 'gemini-3.8-flash');
+
+    const bridgeCfg = configureXUnityBridge({
+      gameDir: monoDir,
+      gameId,
+      instanceId,
+      port: 3000,
+      targetLang: '繁體中文',
+    });
+    assert.ok(fs.existsSync(bridgeCfg.config_path));
+    assert.equal(bridgeCfg.exported_count, 1);
+    const iniBody = fs.readFileSync(bridgeCfg.config_path, 'utf8');
+    assert.ok(iniBody.includes('Endpoint=CustomTranslate'));
+    assert.ok(iniBody.includes('OverrideFont=Microsoft JhengHei'));
+    assert.ok(iniBody.includes(`/api/unity/translate?game_id=${gameId}&token=${tok}`));
+    assert.equal(inspectUnityGame(monoDir)?.xunityBridgeConfigured, true);
+
+    // Live translate cache hit (zero network calls)
+    const liveHit = await translateUnityLiveText({
+      gameDir: monoDir,
+      gameId,
+      text: 'キャッシュ済み',
+      translatorConfig: {
+        apiBase: 'http://127.0.0.1:1',
+        apiKeys: ['AIzaTestKey1234567890'],
+        model: 'gemini-3.8-flash',
+        reasoningEffort: 'none',
+        targetLang: '繁體中文',
+        batchSize: 1,
+        concurrency: 1,
+        maxRetries: 1,
+        timeoutSec: 5,
+        temperature: 0.2,
+        glossary: {},
+        twoPass: false,
+        polishModel: 'gemini-4-hydrogen',
+        polishReasoningEffort: 'low',
+      },
+    });
+    assert.equal(liveHit.fromCache, true);
+    assert.equal(liveHit.translated, '已快取譯文');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 
 
 

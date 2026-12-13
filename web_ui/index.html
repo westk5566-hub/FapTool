@@ -552,6 +552,38 @@
   .fallback-status.active {
     color: #34d399;
   }
+  .unity-panel {
+    margin-top: 12px;
+    padding: 12px 14px;
+    border-radius: var(--radius-sm);
+    background: rgba(16, 20, 29, 0.78);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .unity-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .unity-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #bae6fd;
+  }
+  .unity-steps {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 12.5px;
+    color: var(--muted);
+    line-height: 1.6;
+  }
+  .unity-steps strong {
+    color: var(--text);
+  }
   .tunnel-err-box {
     padding: 8px 10px;
     border-radius: 6px;
@@ -2034,14 +2066,15 @@
           <input
             type="text"
             id="game_dir"
-            placeholder="輸入 RPG Maker MV/MZ 遊戲路徑，或留空點擊「掃描」開啟搜尋視窗..."
-            data-tip="支援 RPG Maker MZ (data/System.json)、MV (www/data/System.json) 與嵌套解壓目錄；留空直接點擊「掃描」即可彈出目錄搜尋與範例選擇視窗"
+            placeholder="輸入 RPG Maker MV/MZ 或 Unity 遊戲路徑，或留空點擊「掃描」開啟搜尋視窗..."
+            data-tip="支援 RPG Maker MZ/MV 與 Unity (Mono / IL2CPP / WebGL) 遊戲目錄；留空直接點擊「掃描」即可彈出目錄搜尋與範例選擇視窗"
           />
           <button type="button" class="path-clear-btn" id="btn-clear-dir" aria-label="清除路徑" onclick="clearGameDir()" data-tip="清除目前路徑，接著點擊「掃描」即可彈出目錄搜尋視窗">×</button>
         </div>
-        <button type="button" class="btn" id="btn-scan-game" onclick="scanGame()" data-tip="掃描 RPG Maker MV/MZ 遊戲文本與快取；若路徑空白會自動彈出搜尋視窗（可挑選內建範例或瀏覽本機目錄）">掃描</button>
+        <button type="button" class="btn" id="btn-scan-game" onclick="scanGame()" data-tip="掃描 RPG Maker MV/MZ 或 Unity 遊戲文本與快取；若路徑空白會自動彈出搜尋視窗">掃描</button>
       </div>
-      <div class="meta-line" id="scan-summary" style="margin-top:10px">尚未掃描遊戲目錄（留空點擊「掃描」可搜尋目錄或載入範例）</div>
+      <div class="meta-line" id="scan-summary" style="margin-top:10px">尚未掃描遊戲目錄（支援 RPG Maker MV/MZ 與 Unity；留空點擊「掃描」可搜尋目錄或載入範例）</div>
+      <div id="unity-bridge-panel" class="unity-panel" style="display:none"></div>
     </div>
 
     <div class="workspace-grid">
@@ -3214,7 +3247,7 @@ function openUsageGuideModal(chapterIdx = 0) {
   const ch = USAGE_GUIDE_CHAPTERS[safeIdx];
   const ver = (typeof UPDATE_STATE !== "undefined" && UPDATE_STATE && UPDATE_STATE.current_version)
     ? `v${UPDATE_STATE.current_version}`
-    : "v2.9.6";
+    : "v2.9.7";
 
   const navHtml = USAGE_GUIDE_CHAPTERS.map((c, idx) => `
     <button type="button" class="guide-tab ${idx === safeIdx ? "active" : ""}" data-guide-idx="${idx}" onclick="openUsageGuideModal(${idx})">${escapeHtml(c.tab)}</button>
@@ -3296,7 +3329,7 @@ async function openDirBrowserModal(startDir = "", query = "") {
             <button type="button" class="btn btn-primary btn-sm" onclick='selectScannedDir(${JSON.stringify(g.path)})'>載入並掃描</button>
           </div>
         `).join("")
-      : '<div class="fs-item" style="color:var(--muted)">此路徑下尚未自動偵測到 RPG Maker MV/MZ 遊戲</div>';
+      : '<div class="fs-item" style="color:var(--muted)">此路徑下尚未自動偵測到 RPG Maker 或 Unity 遊戲</div>';
 
     const subdirsHtml = (data.subdirs || []).length > 0
       ? data.subdirs.map(d => `
@@ -3336,14 +3369,14 @@ async function openDirBrowserModal(startDir = "", query = "") {
       </div>
       ${drivesHtml}
       <div class="fs-path-bar">${escapeHtml(data.current_dir)}</div>
-      <div class="fs-section-label">已偵測的 RPG Maker MV / MZ 遊戲（含內建範例）</div>
+      <div class="fs-section-label">已偵測的 RPG Maker / Unity 遊戲（含內建範例）</div>
       <div class="fs-list">${detectedHtml}</div>
       <div class="fs-section-label">瀏覽子資料夾</div>
       <div class="fs-list">${subdirsHtml}</div>
     `;
 
     showModal(
-      "搜尋並選擇 RPG Maker MV/MZ 遊戲目錄",
+      "搜尋並選擇 RPG Maker / Unity 遊戲目錄",
       bodyHtml,
       `${pickCurrentBtn}<button type="button" class="btn" onclick="closeModal()">關閉</button>`
     );
@@ -3367,6 +3400,140 @@ function resetEditorSelection() {
   document.getElementById("edit-meta").textContent = "點擊左側任一列開始編輯";
 }
 
+let CURRENT_UNITY_INFO = null;
+let UNITY_ACTION_BUSY = false;
+
+function renderUnityBridgePanel(unity) {
+  const panel = document.getElementById("unity-bridge-panel");
+  if (!panel) return;
+  CURRENT_UNITY_INFO = unity || null;
+  if (!unity) {
+    panel.style.display = "none";
+    panel.innerHTML = "";
+    return;
+  }
+  panel.style.display = "flex";
+
+  const archText = unity.arch && unity.arch !== "unknown" ? ` · ${unity.arch}` : "";
+  const verText = unity.unity_version ? ` · Unity ${unity.unity_version}` : "";
+  const staticCount = Number(unity.static_file_count || 0);
+
+  if (unity.is_webgl) {
+    panel.innerHTML = `
+      <div class="unity-head">
+        <div class="unity-title">Unity WebGL 網頁版模式${escapeHtml(verText)}</div>
+        <div class="meta-line">靜態文本檔 <strong>${staticCount}</strong> 個</div>
+      </div>
+      <div class="meta-line" style="line-height:1.55">
+        已自動支援 Unity WebGL 壓縮資源（.wasm / .gz / .br）串流；若遊戲包含外部 JSON/CSV 文本可直接按「開始翻譯」並寫回，完成後可直接點下方於瀏覽器遊玩。
+      </div>
+      <div class="row">
+        <button type="button" class="btn btn-primary btn-sm" onclick='playInBrowser(${JSON.stringify(unity.game_id)})'>瀏覽器試玩 WebGL</button>
+      </div>
+    `;
+    return;
+  }
+
+  const stackReady = Boolean(unity.has_bepinex && unity.has_xunity);
+  const bridgeReady = Boolean(unity.xunity_bridge_configured);
+  const statusText = stackReady && bridgeReady
+    ? `<span style="color:#34d399;font-weight:600">已就緒（BepInEx + XUnity 已橋接至 FapTool）</span>`
+    : stackReady
+      ? `<span style="color:#fbbf24;font-weight:600">已安裝 XUnity，尚未同步橋接設定</span>`
+      : `<span style="color:#93c5fd;font-weight:600">尚未安裝 BepInEx / XUnity（可一鍵安裝）</span>`;
+
+  const liveStats = unity.live_stats || {};
+  const liveLine = liveStats.totalRequests > 0
+    ? `<span class="meta-sep">·</span><span>即時翻譯累計 ${liveStats.aiTranslated || 0} 句（快取命中 ${liveStats.cacheHits || 0} 次）</span>`
+    : "";
+
+  const installBtnLabel = stackReady ? "重裝/修復 XUnity" : "一鍵安裝並設定 XUnity";
+  const launchBtn = unity.exe_name
+    ? `<button type="button" class="btn btn-ok btn-sm" onclick='launchUnityExe(${JSON.stringify(unity.game_id)})' data-tip="於本機電腦直接啟動 ${escapeHtml(unity.exe_name)}（需先完成 XUnity 橋接設定）">啟動遊戲 (${escapeHtml(unity.exe_name)})</button>`
+    : "";
+
+  panel.innerHTML = `
+    <div class="unity-head">
+      <div class="unity-title">Unity 翻譯與即時橋接（${escapeHtml(unity.engine)}${escapeHtml(archText)}${escapeHtml(verText)}）</div>
+      <div class="meta-line">${statusText}${liveLine}</div>
+    </div>
+    <ol class="unity-steps">
+      <li><strong>外掛靜態檔 (${staticCount} 個)：</strong>若遊戲有外部 JSON / CSV / XML / XUnity 字典，可直接按下方「開始翻譯 → 寫回遊戲」。</li>
+      <li><strong>資產內嵌文本（最常見）：</strong>點「${escapeHtml(stackReady ? "同步橋接與字典" : "一鍵安裝並設定 XUnity")}」，會自動把 XUnity 指向本機 FapTool，並套用目前翻譯風格、術語表與繁體字型防口口。</li>
+      <li><strong>保持 FapTool 開啟並啟動遊戲：</strong>遊戲內日文會透過 Gemini / DeepSeek 即時翻譯並永久存進本遊戲快取，隨時可到「校對編輯」修改或潤色。</li>
+    </ol>
+    <div class="row">
+      <button type="button" class="btn ${stackReady ? "btn-sm" : "btn-primary btn-sm"}" id="btn-unity-install" onclick="installXUnityBridge()">${escapeHtml(installBtnLabel)}</button>
+      <button type="button" class="btn ${stackReady && !bridgeReady ? "btn-primary btn-sm" : "btn-sm"}" id="btn-unity-config" onclick="configureXUnity()">同步橋接與字典</button>
+      ${launchBtn}
+      <button type="button" class="btn btn-sm" onclick='copyUnityEndpoint()'>複製橋接網址</button>
+    </div>
+  `;
+}
+
+async function installXUnityBridge() {
+  if (UNITY_ACTION_BUSY) return;
+  UNITY_ACTION_BUSY = true;
+  const btn = document.getElementById("btn-unity-install");
+  const prev = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "下載安裝中..."; }
+  try {
+    const res = await api("/api/unity/install_xunity", "POST", {
+      game_dir: getCurrentGameDir(),
+      target_lang: document.getElementById("target_lang")?.value || "繁體中文",
+    });
+    if (res.unity) renderUnityBridgePanel(res.unity);
+    const notes = (res.result && res.result.notes ? res.result.notes.join("\n") : "");
+    showNotice(`BepInEx + XUnity.AutoTranslator 已安裝並完成橋接設定！\n${notes}\n\n現在直接啟動 Unity 遊戲即可開始即時翻譯（請保持 FapTool 開啟）。`, "Unity 橋接就緒");
+  } catch (e) {
+    showNotice(e.message, "安裝 XUnity 失敗");
+  } finally {
+    UNITY_ACTION_BUSY = false;
+    if (btn) { btn.disabled = false; btn.textContent = prev || "一鍵安裝並設定 XUnity"; }
+  }
+}
+
+async function configureXUnity() {
+  if (UNITY_ACTION_BUSY) return;
+  UNITY_ACTION_BUSY = true;
+  const btn = document.getElementById("btn-unity-config");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/unity/configure_xunity", "POST", {
+      game_dir: getCurrentGameDir(),
+      target_lang: document.getElementById("target_lang")?.value || "繁體中文",
+    });
+    if (res.unity) renderUnityBridgePanel(res.unity);
+    const cnt = res.bridge ? res.bridge.exported_count : 0;
+    showToast(`已寫入 AutoTranslatorConfig.ini 並同步 ${cnt} 筆快取字典`, "ok");
+  } catch (e) {
+    showNotice(e.message, "設定 XUnity 橋接失敗");
+  } finally {
+    UNITY_ACTION_BUSY = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function launchUnityExe(gameId) {
+  try {
+    const res = await api("/api/unity/launch_exe", "POST", {
+      game_id: gameId || (CURRENT_UNITY_INFO ? CURRENT_UNITY_INFO.game_id : ""),
+      game_dir: getCurrentGameDir(),
+    });
+    showToast(`已啟動 ${res.launched || "Unity 遊戲"}`, "ok");
+  } catch (e) {
+    showNotice(e.message, "無法啟動 Unity 遊戲");
+  }
+}
+
+function copyUnityEndpoint() {
+  if (!CURRENT_UNITY_INFO || !CURRENT_UNITY_INFO.endpoint_url) {
+    showToast("目前沒有可用的橋接網址", "err");
+    return;
+  }
+  copyTextToClipboard(CURRENT_UNITY_INFO.endpoint_url, "已複製 XUnity CustomTranslate 橋接網址");
+}
+
 async function scanGame() {
   try {
     if (!getCurrentGameDir()) {
@@ -3374,6 +3541,10 @@ async function scanGame() {
       return;
     }
     const d = await api("/api/scan", "POST", collectConfig());
+    if (d.game_dir && d.game_dir !== getCurrentGameDir()) {
+      document.getElementById("game_dir").value = d.game_dir;
+      updateClearDirBtn();
+    }
     if (d.game_profile) {
       applyConfig(d.game_profile);
     }
@@ -3383,12 +3554,16 @@ async function scanGame() {
     }
     await saveConfig();
 
+    renderUnityBridgePanel(d.is_unity ? d.unity : null);
+
     LAST_SCAN_MISSING = Number(d.untranslated_count || 0);
     const engineBadge = d.engine ? `<span>引擎 <strong>${escapeHtml(d.engine)}</strong></span><span class="meta-sep">·</span>` : "";
     const cleanedPart = d.polluted_cleaned > 0 ? `<span class="meta-sep">·</span><span style="color:#fbbf24">已攔截汙染 ${d.polluted_cleaned}</span>` : "";
-    const missingAction = LAST_SCAN_MISSING > 0
-      ? `<span class="meta-sep">·</span><button type="button" class="meta-link" onclick="jumpToMissingEditor()">檢視 ${LAST_SCAN_MISSING} 句未譯/失敗</button>`
-      : `<span class="meta-sep">·</span><span style="color:#34d399">全部完成</span>`;
+    const missingAction = d.is_unity && d.total === 0
+      ? `<span class="meta-sep">·</span><span style="color:#93c5fd">使用上方 XUnity 即時翻譯模式</span>`
+      : LAST_SCAN_MISSING > 0
+        ? `<span class="meta-sep">·</span><button type="button" class="meta-link" onclick="jumpToMissingEditor()">檢視 ${LAST_SCAN_MISSING} 句未譯/失敗</button>`
+        : `<span class="meta-sep">·</span><span style="color:#34d399">全部完成</span>`;
 
     document.getElementById("scan-summary").innerHTML =
       engineBadge +
@@ -3533,6 +3708,9 @@ async function patchGame() {
   try {
     const res = await api("/api/patch", "POST", collectConfig());
     const parts = [`已修改 ${res.stats.files_modified} 個檔案，寫入 ${res.stats.strings_replaced} 處譯文。`];
+    if (res.is_unity && res.xunity_exported > 0) {
+      parts.push(`已同步輸出 ${res.xunity_exported} 筆譯文至 XUnity 字典 (_FapToolTranslations.txt)。`);
+    }
     if (res.polluted_blocked > 0) parts.push(`已自動攔截 ${res.polluted_blocked} 句異常汙染內容。`);
     if (res.untranslated_remaining > 0) parts.push(`尚有 ${res.untranslated_remaining} 句未翻譯，可至「校對編輯 → 未譯與失敗」檢視。`);
     if (res.qol && res.qol.recollection_map_id > 0) {
@@ -3569,7 +3747,10 @@ function restoreGame() {
       if (btn) btn.disabled = true;
       try {
         const res = await api("/api/restore", "POST", collectConfig());
-        showNotice(res.ok ? `已還原原始遊戲檔案（含 ${res.fonts_restored} 個字型備份）。` : "找不到此遊戲的 data_backup 備份目錄。", "還原結果");
+        const msg = res.is_unity
+          ? (res.ok ? `已還原 Unity 原始檔案共 ${res.files_restored || 0} 個。` : "找不到此 Unity 遊戲的備份檔案。")
+          : (res.ok ? `已還原原始遊戲檔案（含 ${res.fonts_restored} 個字型備份）。` : "找不到此遊戲的 data_backup 備份目錄。");
+        showNotice(msg, "還原結果");
         scanGame();
       } catch (e) {
         showNotice(e.message, "還原失敗");
@@ -5231,14 +5412,21 @@ async function refreshLibrary() {
       const dlBtn = g.rj_code
         ? `<button type="button" class="btn btn-sm" onclick='fetchLibraryCover(${JSON.stringify(g.id)})' data-tip="從 DLsite 自動下載此作品封面">抓封面</button>`
         : "";
+      const isDesktopUnity = g.engine === "Unity-Mono" || g.engine === "Unity-IL2CPP";
+      const playBtnHtml = isDesktopUnity
+        ? `<button type="button" class="btn btn-primary btn-sm" onclick='launchUnityExe(${JSON.stringify(g.id)})' data-tip="於本機電腦啟動此 Unity 遊戲 (.exe)">啟動</button>`
+        : `<button type="button" class="btn btn-primary btn-sm" onclick='playInBrowser(${JSON.stringify(g.id)})' data-tip="在此裝置瀏覽器直接開始遊玩（自動雙向同步電腦存檔，電腦端不開遊戲視窗）">遊玩</button>`;
+      const subStatHtml = isDesktopUnity
+        ? `<div class="meta-line" style="margin-top:2px">桌面版 Unity</div>`
+        : `<div class="meta-line" style="margin-top:2px">存檔 ${saveCount} 筆</div>`;
       tr.innerHTML = `
         <td class="lib-td-cover">${coverHtml}</td>
         <td>${titleHtml}</td>
-        <td class="num-col"><div>${g.cached_count || 0} 句</div><div class="meta-line" style="margin-top:2px">存檔 ${saveCount} 筆</div></td>
+        <td class="num-col"><div>${g.cached_count || 0} 句</div>${subStatHtml}</td>
         <td class="path-col">${escapeHtml(g.game_dir)}</td>
         <td class="lib-td-actions">
           <div class="row" style="gap:6px">
-            <button type="button" class="btn btn-primary btn-sm" onclick='playInBrowser(${JSON.stringify(g.id)})' data-tip="在此裝置瀏覽器直接開始遊玩（自動雙向同步電腦存檔，電腦端不開遊戲視窗）">遊玩</button>
+            ${playBtnHtml}
             <button type="button" class="btn btn-sm" onclick='loadLibraryGame(${JSON.stringify(g.game_dir)})' data-tip="切換工作台至此遊戲並載入其獨立快取與術語表">載入</button>
             ${dlBtn}
             <button type="button" class="btn btn-sm" onclick='pickLocalCover(${JSON.stringify(g.id)})' data-tip="從本機上傳自訂封面圖片">封面</button>
@@ -5503,7 +5691,7 @@ function renderUpdateModal() {
       <div class="meta-line" style="line-height:1.65;display:block">
         1. <strong>軌道 1（快速核心更新，約 2 MB）</strong>：平日只改翻譯／介面／後端時，下載 <code>faptool-core-v*.zip</code> 並原子替換 <code>app/</code>，約 3 秒自動重啟，異常自動回滾 <code>app.bak</code>。<br/>
         2. <strong>軌道 2（完整隨身版更新）</strong>：升級 <code>FapTool.exe</code>、<code>node.exe</code> 或 <code>cloudflared.exe</code> 時自動切換，完整保留 <code>./data/</code> 與 <code>portable.flag</code>。<br/>
-        3. <strong>推送新版本</strong>：在您的私人 GitHub 倉庫推送變更或標籤（如 <code>git tag v2.9.6 &amp;&amp; git push origin v2.9.6</code>），雲端即自動產出雙軌檔案與 <code>update-manifest.json</code>。
+        3. <strong>推送新版本</strong>：在您的私人 GitHub 倉庫推送變更或標籤（如 <code>git tag v2.9.7 &amp;&amp; git push origin v2.9.7</code>），雲端即自動產出雙軌檔案與 <code>update-manifest.json</code>。
       </div>
     </div>
   `;

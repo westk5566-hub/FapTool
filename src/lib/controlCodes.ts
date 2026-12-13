@@ -16,6 +16,10 @@ const CONTROL_CODE_PATTERNS = [
   String.raw`<br\s*/?>`, // <br>
   String.raw`%\d+`, // %1, %2
   String.raw`%[sd]`, // %s, %d
+  // Unity UGUI / TextMeshPro rich text tags & C# format placeholders
+  String.raw`<\/?(?:color|size|b|i|u|s|sup|sub|mark|align|alpha|cspace|font|indent|line-height|line-indent|link|lowercase|uppercase|smallcaps|margin|mspace|nobr|noparse|page|pos|rotate|space|sprite|style|voffset|width|ruby|rt|rp|quad|material)(?:=[^>\r\n]{1,80})?\s*\/?>`,
+  String.raw`\{\d+(?:[:,][^}\r\n]{1,24})?\}`, // C# string.Format: {0}, {1:N0}, {0,5}
+  String.raw`\{[A-Za-z_][A-Za-z0-9_.-]{0,31}\}`, // Unity Localization Smart String: {playerName}
 ];
 
 const COMBINED_SOURCE = CONTROL_CODE_PATTERNS.map((p) => `(${p})`).join('|');

@@ -36,8 +36,11 @@ export function renderPortalHtml(
     const hasCover = Boolean(g.has_cover);
     const coverVer = Number(g.cover_ver || 0);
 
+    const isDesktopUnity = engine === 'Unity-Mono' || engine === 'Unity-IL2CPP';
+    const isWebGlUnity = engine === 'Unity-WebGL';
+
     let saveCount = 0;
-    if (exists && g.game_dir) {
+    if (exists && g.game_dir && !isDesktopUnity && !isWebGlUnity) {
       try {
         saveCount = listSaveSlots(g.game_dir).slots.length;
       } catch {
@@ -49,15 +52,21 @@ export function renderPortalHtml(
       ? `<img class="card-cover" src="/cover/${gid}?v=${coverVer}" alt="${title}" loading="lazy" referrerpolicy="no-referrer" />`
       : `<div class="card-cover placeholder">${engine}</div>`;
 
-    const metaParts = [engine, `已譯 ${cached} 句`, `電腦存檔 ${saveCount} 筆`];
+    const metaParts = isDesktopUnity
+      ? [engine, `已譯 ${cached} 句`, 'PC 本機執行（支援 XUnity 即時翻譯）']
+      : isWebGlUnity
+        ? [engine, `已譯 ${cached} 句`, '瀏覽器 WebGL']
+        : [engine, `已譯 ${cached} 句`, `電腦存檔 ${saveCount} 筆`];
     if (rjCode) metaParts.unshift(rjCode);
     const metaLine = exists
       ? metaParts.join(' · ')
       : `${rjCode ? `${rjCode} · ` : ''}找不到遊戲目錄`;
 
-    const actionBtn = exists
-      ? `<a class="play-btn" href="/play/${gid}/">開始遊玩</a>`
-      : '<span class="play-btn disabled">目錄無效</span>';
+    const actionBtn = !exists
+      ? '<span class="play-btn disabled">目錄無效</span>'
+      : isDesktopUnity
+        ? '<span class="play-btn disabled">限 PC 執行</span>'
+        : `<a class="play-btn" href="/play/${gid}/">開始遊玩</a>`;
 
     const searchData = escapeHtml(`${g.title || ''} ${g.rj_code || ''} ${g.engine || ''}`.toLowerCase());
 
