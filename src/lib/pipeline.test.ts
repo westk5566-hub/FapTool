@@ -1073,13 +1073,31 @@ test('one-click HTTPS tunnel manager strictly validates trycloudflare URLs, loop
     TunnelManager,
   } = await import('./tunnelManager');
 
-  // Hardcoded loopback-only args (including --protocol http2 for reliable Windows firewall traversal)
+  // Hardcoded loopback-only args with IPv4-first HTTP/2 + QUIC + auto fallback strategies
   assert.deepEqual(buildCloudflaredArgs(3000), [
     'tunnel',
     '--url',
     'http://127.0.0.1:3000',
+    '--no-autoupdate',
+    '--edge-ip-version',
+    '4',
     '--protocol',
     'http2',
+  ]);
+  assert.deepEqual(buildCloudflaredArgs(3000, 'quic-v4'), [
+    'tunnel',
+    '--url',
+    'http://127.0.0.1:3000',
+    '--no-autoupdate',
+    '--edge-ip-version',
+    '4',
+    '--protocol',
+    'quic',
+  ]);
+  assert.deepEqual(buildCloudflaredArgs(3000, 'auto'), [
+    'tunnel',
+    '--url',
+    'http://127.0.0.1:3000',
     '--no-autoupdate',
   ]);
   assert.throws(() => buildCloudflaredArgs(0));
@@ -1105,7 +1123,7 @@ test('one-click HTTPS tunnel manager strictly validates trycloudflare URLs, loop
   });
   assert.equal(found, path.join(pkgRoot, 'bin', 'cloudflared.exe'));
 
-  // Missing binary reports clean status & rejects start cleanly
+  // Missing binary reports clean status & rejects start cleanly when autoDownload is disabled
   const mgr = new TunnelManager({
     installRoot: '/nonexistent/faptool',
     appRoot: '/nonexistent/faptool/app',
@@ -1118,7 +1136,7 @@ test('one-click HTTPS tunnel manager strictly validates trycloudflare URLs, loop
   assert.equal(st.running, false);
   assert.equal(st.binary_found, false);
   assert.ok(st.install_hint.includes('Cloudflare.cloudflared'));
-  await assert.rejects(() => mgr.start(3000), /尚未偵測到 cloudflared/);
+  await assert.rejects(() => mgr.start(3000, { autoDownload: false }), /尚未偵測到 cloudflared/);
 });
 
 test('private dual-track updater validates repo/URLs, picks Track 1 vs Track 2, enforces SHA-256 + Zip-Slip + data protection, and applies cleanly', async () => {
@@ -1558,11 +1576,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.9.5 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.9.6 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.9.5');
-  assert.equal(APP_VERSION, '2.9.5');
+  assert.equal(pkg.version, '2.9.6');
+  assert.equal(APP_VERSION, '2.9.6');
   assert.equal(RUNTIME_VERSION, '2');
 
   const html = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
@@ -1800,19 +1818,37 @@ test('protocol-aware session cookies, strict direct-localhost detection, and /un
     socket: { remoteAddress: '127.0.0.1' },
   } as unknown as import('express').Request;
 
+  const httpsCrossSiteIframeReq = {
+    secure: false,
+    headers: {
+      host: 'warm-demo.trycloudflare.com',
+      'x-forwarded-proto': 'https',
+      'sec-fetch-site': 'cross-site',
+      'sec-fetch-dest': 'iframe',
+    },
+    socket: { remoteAddress: '127.0.0.1' },
+  } as unknown as import('express').Request;
+
   setSessionCookie(mockRes, 'tok_http', httpLocalReq);
   assert.ok(capturedCookies[0].includes('SameSite=Lax'));
   assert.equal(capturedCookies[0].includes('Secure'), false);
   assert.equal(capturedCookies[0].includes('Partitioned'), false);
 
+  // First-party HTTPS (Cloudflare Tunnel / iOS Safari / Android Chrome / PWA) uses Secure; SameSite=Lax
   setSessionCookie(mockRes, 'tok_https', httpsTunnelReq);
-  assert.ok(capturedCookies[1].includes('SameSite=None'));
+  assert.ok(capturedCookies[1].includes('SameSite=Lax'));
   assert.ok(capturedCookies[1].includes('Secure'));
-  assert.ok(capturedCookies[1].includes('Partitioned'));
+  assert.equal(capturedCookies[1].includes('Partitioned'), false);
+
+  // Embedded cross-site iframe preview uses Secure; SameSite=None; Partitioned
+  setSessionCookie(mockRes, 'tok_iframe', httpsCrossSiteIframeReq);
+  assert.ok(capturedCookies[2].includes('SameSite=None'));
+  assert.ok(capturedCookies[2].includes('Secure'));
+  assert.ok(capturedCookies[2].includes('Partitioned'));
 
   clearSessionCookie(mockRes, httpLocalReq);
-  assert.ok(capturedCookies[2].includes('Max-Age=0'));
-  assert.equal(capturedCookies[2].includes('Secure'), false);
+  assert.ok(capturedCookies[3].includes('Max-Age=0'));
+  assert.equal(capturedCookies[3].includes('Secure'), false);
 
   // 2. Strict direct-localhost detection blocks Cloudflare tunnel, LAN peers, and reverse proxies
   assert.equal(isDirectLocalHostRequest(httpLocalReq), true);
@@ -2951,6 +2987,183 @@ test('v2.9.5 third-party plugin JSON.parse(undefined) prevention: PluginManager.
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('v2.9.6 LAN & External connectivity rewrite: physical NIC ranking, non-prefetch-burning QR pairing, proxy port normalization, and tunnel strategy fallback + live verification', async () => {
+  const { listLanInterfaces, selectBestLanIp } = await import('./networkManager');
+  const { explainTunnelError, getOfficialCloudflaredDownloadInfo, TunnelManager } = await import('./tunnelManager');
+  const { renderPairConfirmHtml, verifySameOriginMutation } = await import('./mobileAccess');
+  const { DeviceRegistry } = await import('./deviceRegistry');
+
+  // 1. Physical Wi-Fi / Ethernet NIC ALWAYS ranks ahead of WSL, VirtualBox, Docker, APIPA, and Tailscale
+  const fakeNets = {
+    'vEthernet (WSL)': [{ address: '172.25.112.1', netmask: '255.255.240.0', family: 'IPv4' as const, mac: '00:15:5d:00:00:01', internal: false, cidr: '172.25.112.1/20' }],
+    'VirtualBox Host-Only Network': [{ address: '192.168.56.1', netmask: '255.255.255.0', family: 'IPv4' as const, mac: '0a:00:27:00:00:00', internal: false, cidr: '192.168.56.1/24' }],
+    'docker0': [{ address: '172.17.0.1', netmask: '255.255.0.0', family: 'IPv4' as const, mac: '02:42:ac:11:00:01', internal: false, cidr: '172.17.0.1/16' }],
+    'Tailscale': [{ address: '100.88.12.34', netmask: '255.192.0.0', family: 'IPv4' as const, mac: '00:00:00:00:00:00', internal: false, cidr: '100.88.12.34/10' }],
+    'Bluetooth Network Connection': [{ address: '169.254.80.12', netmask: '255.255.0.0', family: 'IPv4' as const, mac: '00:00:00:00:00:02', internal: false, cidr: '169.254.80.12/16' }],
+    'Wi-Fi': [{ address: '192.168.1.42', netmask: '255.255.255.0', family: 'IPv4' as const, mac: 'aa:bb:cc:dd:ee:ff', internal: false, cidr: '192.168.1.42/24' }],
+    'Ethernet': [{ address: '10.0.0.18', netmask: '255.255.255.0', family: 'IPv4' as const, mac: 'aa:bb:cc:dd:ee:01', internal: false, cidr: '10.0.0.18/24' }],
+  };
+
+  const ranked = listLanInterfaces(fakeNets);
+  assert.equal(ranked[0].ip, '192.168.1.42');
+  assert.equal(ranked[0].kind, 'physical_lan');
+  assert.equal(ranked[0].recommended, true);
+  assert.equal(ranked[1].ip, '10.0.0.18');
+  assert.equal(ranked[1].kind, 'physical_lan');
+  assert.equal(ranked.find((c) => c.ip === '100.88.12.34')?.kind, 'vpn_mesh');
+  assert.equal(ranked.find((c) => c.ip === '172.25.112.1')?.kind, 'virtual');
+  assert.equal(ranked.find((c) => c.ip === '192.168.56.1')?.kind, 'virtual');
+
+  // Auto-selection picks physical Wi-Fi; explicit user selection overrides cleanly
+  const autoSel = selectBestLanIp('', fakeNets);
+  assert.equal(autoSel.selected, '192.168.1.42');
+  assert.equal(autoSel.hasPhysicalLan, true);
+  const manualSel = selectBestLanIp('10.0.0.18', fakeNets);
+  assert.equal(manualSel.selected, '10.0.0.18');
+  // Stale saved IP automatically falls back to best physical LAN IP
+  const staleSel = selectBestLanIp('192.168.99.99', fakeNets);
+  assert.equal(staleSel.selected, '192.168.1.42');
+
+  // 2. Non-prefetch-burning QR pairing: peekQrPairToken NEVER consumes token; interactive script compiles cleanly
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-pair-v296-'));
+  try {
+    const reg = new DeviceRegistry(path.join(tmpDir, 'devices.json'));
+    const ticket = reg.issuePairingTicket('iPhone');
+    // Simulate 3 link-preview GET prefetches from iOS Camera / LINE / Chrome
+    assert.ok(reg.peekQrPairToken(ticket.qr_token));
+    assert.ok(reg.peekQrPairToken(ticket.qr_token));
+    assert.ok(reg.peekQrPairToken(ticket.qr_token));
+    // Actual browser POST redemption succeeds ONCE, then replays fail
+    assert.ok(reg.consumeQrPairToken(ticket.qr_token));
+    assert.equal(reg.peekQrPairToken(ticket.qr_token), null);
+    assert.equal(reg.consumeQrPairToken(ticket.qr_token), null);
+
+    // Inline <script> in renderPairConfirmHtml compiles with zero SyntaxErrors
+    const pairHtml = renderPairConfirmHtml(ticket.qr_token, '/lan/', { valid: true, label: 'iPhone' });
+    const scriptMatches = [...pairHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    assert.equal(scriptMatches.length, 1);
+    assert.doesNotThrow(() => new Function(scriptMatches[0][1]));
+    assert.ok(pairHtml.includes('/api/devices/pair_redeem_qr'));
+
+    // 3. verifySameOriginMutation normalizes default :443 / :80 proxy ports cleanly
+    assert.equal(
+      verifySameOriginMutation({
+        method: 'POST',
+        headers: {
+          origin: 'https://demo-abc.trycloudflare.com',
+          'x-forwarded-host': 'demo-abc.trycloudflare.com:443',
+        },
+      } as unknown as import('express').Request),
+      true,
+    );
+    assert.equal(
+      verifySameOriginMutation({
+        method: 'POST',
+        headers: {
+          origin: 'http://192.168.1.42',
+          host: '192.168.1.42:80',
+        },
+      } as unknown as import('express').Request),
+      true,
+    );
+    assert.equal(
+      verifySameOriginMutation({
+        method: 'POST',
+        headers: {
+          origin: 'https://evil.example.com',
+          'x-forwarded-host': 'demo-abc.trycloudflare.com:443',
+        },
+      } as unknown as import('express').Request),
+      false,
+    );
+
+    // 4. TunnelManager error translation, official download map, and automatic strategy fallback + live probe verification
+    assert.ok(explainTunnelError('failed to request quick tunnel: 429 Too Many Requests').includes('限流'));
+    assert.ok(explainTunnelError('lookup api.trycloudflare.com: no such host').includes('DNS'));
+    assert.equal(
+      getOfficialCloudflaredDownloadInfo('win32', 'x64')?.url,
+      'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe',
+    );
+    assert.equal(
+      getOfficialCloudflaredDownloadInfo('linux', 'x64')?.url,
+      'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64',
+    );
+
+    // Create a fake executable script that fails on --protocol http2 and succeeds on --protocol quic
+    const fakeBin = path.join(tmpDir, 'fake-cloudflared.sh');
+    fs.writeFileSync(
+      fakeBin,
+      [
+        '#!/usr/bin/env bash',
+        'for arg in "$@"; do',
+        '  if [ "$arg" = "http2" ]; then',
+        '    echo "ERR failed to dial edge: context deadline exceeded" >&2',
+        '    exit 1',
+        '  fi',
+        'done',
+        'echo "INF +------------------------------------------------------------+" >&2',
+        'echo "INF |  https://fallback-quic-test.trycloudflare.com            |" >&2',
+        'echo "INF +------------------------------------------------------------+" >&2',
+        'sleep 30',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+
+    const mgr = new TunnelManager({
+      installRoot: tmpDir,
+      appRoot: tmpDir,
+      dataDir: tmpDir,
+      env: { FAPTOOL_CLOUDFLARED_PATH: fakeBin },
+    });
+
+    let probeCalls = 0;
+    const status = await mgr.start(3000, {
+      instanceShort: 'ft_test12345',
+      autoDownload: false,
+      timeoutMs: 6000,
+      probeFn: async (url, inst) => {
+        probeCalls++;
+        assert.equal(url, 'https://fallback-quic-test.trycloudflare.com');
+        assert.equal(inst, 'ft_test12345');
+        // Simulate DNS taking 1 retry before resolving
+        if (probeCalls === 1) {
+          return {
+            url: `${url}/api/connect/ping`,
+            reachable: false,
+            status_code: 0,
+            latency_ms: null,
+            instance_matched: false,
+            error: 'ENOTFOUND',
+          };
+        }
+        return {
+          url: `${url}/api/connect/ping`,
+          reachable: true,
+          status_code: 200,
+          latency_ms: 42,
+          instance_matched: true,
+          error: '',
+        };
+      },
+    });
+    try {
+      assert.equal(status.running, true);
+      assert.equal(status.verified, true);
+      assert.equal(status.protocol_used, 'quic-v4');
+      assert.equal(status.url, 'https://fallback-quic-test.trycloudflare.com');
+      assert.equal(status.latency_ms, 42);
+      assert.equal(probeCalls, 2);
+    } finally {
+      const stopped = mgr.stop();
+      assert.equal(stopped.running, false);
+      assert.equal(stopped.phase, 'idle');
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 

@@ -40,7 +40,7 @@ const FORBIDDEN_NAMES = new Set([
 
 function readVersionMetadata() {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  const version = String(pkg.version || '2.9.5').trim();
+  const version = String(pkg.version || '2.9.6').trim();
   let runtimeVersion = '1';
   try {
     const updaterSrc = fs.readFileSync(path.join(ROOT, 'src', 'lib', 'updater.ts'), 'utf8');

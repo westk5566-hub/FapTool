@@ -26,7 +26,6 @@ import {
   extractRjCode,
   findWebRoot,
   GameLibrary,
-  getLanIps,
 } from './src/lib/library';
 import { DeviceRegistry } from './src/lib/deviceRegistry';
 import {
@@ -38,12 +37,20 @@ import {
   isPinLockActive,
   isRequestAuthenticated,
   normalizeRemoteHttpsUrl,
+  renderPairConfirmHtml,
   renderPinUnlockHtml,
   resolveAuthenticatedDevice,
   setSessionCookie,
   verifyAccessPin,
   verifySameOriginMutation,
 } from './src/lib/mobileAccess';
+import {
+  applyWindowsFirewallFix,
+  checkWindowsFirewallStatus,
+  isValidIpv4,
+  runConnectionDiagnostics,
+  selectBestLanIp,
+} from './src/lib/networkManager';
 import {
   deleteSaveSlot,
   listSaveSlots,
@@ -267,21 +274,37 @@ function buildTranslatorConfig(cfg: Partial<AppConfig>): TranslatorConfig {
 }
 
 function getLanStatus(req?: Request) {
-  const lanIps = getLanIps();
-  const lanIp = lanIps[0];
-  const hostHeader = req?.get('host');
-  const proto = req?.headers['x-forwarded-proto'] || req?.protocol || 'http';
+  const cfg = loadConfig(CONFIG_PATH);
+  const lanInfo = selectBestLanIp(cfg.selected_lan_ip);
+  const lanIp = lanInfo.selected;
+  const lanIps = lanInfo.candidates.length > 0 ? lanInfo.candidates.map((c) => c.ip) : ['127.0.0.1'];
   const tunnelStatus = TUNNEL.getStatus();
-  const portalUrl = tunnelStatus.running && tunnelStatus.url
-    ? `${tunnelStatus.url}/lan/`
-    : hostHeader
-      ? `${proto}://${hostHeader}/lan/`
-      : `http://${lanIp}:${ACTIVE_PORT}/lan/`;
+  const lanUrl = LOCAL_HTTPS_ACTIVE
+    ? `https://${lanIp}:${LOCAL_HTTPS_PORT}/lan/`
+    : `http://${lanIp}:${ACTIVE_PORT}/lan/`;
+  const externalOrigin =
+    (tunnelStatus.running && tunnelStatus.url ? tunnelStatus.url : '') ||
+    (cfg.remote_https_url ? cfg.remote_https_url.replace(/\/+$/, '') : '');
+  const externalUrl = externalOrigin ? `${externalOrigin}/lan/` : '';
+
+  // Never show 127.0.0.1/localhost as the shareable remote URL when a real LAN IP or external URL exists
+  const hostHeader = req?.get('host') || '';
+  const proto = String(req?.headers['x-forwarded-proto'] || req?.protocol || 'http').split(',')[0].trim();
+  const isHostLoopback = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(hostHeader.trim());
+  const portalUrl =
+    externalUrl ||
+    (lanIp !== '127.0.0.1' ? lanUrl : hostHeader && !isHostLoopback ? `${proto}://${hostHeader}/lan/` : lanUrl);
+
   return {
     running: STATE.lanEnabled,
     port: ACTIVE_PORT,
     lan_ip: lanIp,
     lan_ips: lanIps,
+    selected_lan_ip: cfg.selected_lan_ip || '',
+    has_physical_lan: lanInfo.hasPhysicalLan,
+    lan_candidates: lanInfo.candidates,
+    lan_url: STATE.lanEnabled ? lanUrl : '',
+    external_url: STATE.lanEnabled ? externalUrl : '',
     url: STATE.lanEnabled ? portalUrl : '',
     portal_path: '/lan/',
     tunnel: tunnelStatus,
@@ -550,7 +573,20 @@ app.post('/api/auth/local_recover', (req: Request, res: Response) => {
   res.json({ ok: true, authenticated: true, device_id: devId, redirect: '/' });
 });
 
-// Single-use QR / Magic-Link One-Tap Device Pairing Route (expires in 5 min, atomically consumed once)
+// Public lightweight connectivity ping (strictly non-sensitive; used for LAN & Tunnel end-to-end verification)
+app.get('/api/connect/ping', (_req: Request, res: Response) => {
+  const cfg = loadConfig(CONFIG_PATH);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    service: 'faptool',
+    instance_short: cfg.instance_id.slice(0, 12),
+    lan_enabled: STATE.lanEnabled,
+    ts: Date.now(),
+  });
+});
+
+// Single-use QR / Magic-Link Device Pairing Page (NEVER consumes token on GET so iOS/Android link previews cannot burn it)
 app.get('/pair', (req: Request, res: Response) => {
   const ipKey = getClientIpKey(req);
   const rawNext = String(req.query.next || '/lan/');
@@ -560,10 +596,29 @@ app.get('/pair', (req: Request, res: Response) => {
     return;
   }
   const code = String(req.query.code || '').trim();
+  const peeked = DEVICES.peekQrPairToken(code);
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(
+    renderPairConfirmHtml(code, safeNext, {
+      valid: Boolean(peeked),
+      label: peeked?.label || '',
+    }),
+  );
+});
+
+// Interactive QR Token Redemption (only real browser JS POST consumes the token and sets the HttpOnly session cookie)
+app.post('/api/devices/pair_redeem_qr', (req: Request, res: Response) => {
+  const ipKey = getClientIpKey(req);
+  if (isLoginRateLimited(ipKey)) {
+    res.status(429).json({ error: '嘗試次數過多，請 5 分鐘後再試' });
+    return;
+  }
+  const code = String(req.body?.code || '').trim();
   const consumed = DEVICES.consumeQrPairToken(code);
   if (!consumed) {
     recordLoginFailure(ipKey);
-    res.redirect(`/unlock?next=${encodeURIComponent(safeNext)}&err=expired`);
+    res.status(401).json({ error: '此一次性 QR 配對連結已過期或已被使用，請在電腦端重新產生 QR Code' });
     return;
   }
   loginFailures.delete(ipKey);
@@ -577,7 +632,7 @@ app.get('/pair', (req: Request, res: Response) => {
   });
   setSessionCookie(res, cookieToken, req);
   appendLog(`新裝置已透過一次性 QR 完成配對並信任：${record.name} (${record.ip})`);
-  res.redirect(302, safeNext);
+  res.json({ ok: true, authenticated: true, device_id: record.id, device_name: record.name });
 });
 
 // Single-use 6-digit Short Pair Code Redemption (great for second PC without camera)
@@ -785,7 +840,8 @@ app.post('/api/devices/pair_token', async (req: Request, res: Response) => {
     const targetGameId = String(req.body?.game_id || '').trim();
     const autoLock = req.body?.enable_lock !== false;
 
-    // Ensure caller's own machine is registered as trusted BEFORE activating strict lock
+    // Ensure remote portal is active & caller's own machine is registered as trusted BEFORE activating strict lock
+    STATE.lanEnabled = true;
     const ownerDevId = ensureCallerRegisteredDevice(req, res, cfg);
     if (autoLock && !cfg.strict_device_lock) {
       saveConfig(CONFIG_PATH, { strict_device_lock: true });
@@ -1388,14 +1444,16 @@ app.get(['/api/library/cover/:gid', '/cover/:gid'], requireMobileAuth('json'), (
 
 async function buildMobileConnectPayload(req: Request, targetGameId = '') {
   const cfg = loadConfig(CONFIG_PATH);
-  const lanIps = getLanIps();
-  const lanIp = lanIps[0];
+  const lanInfo = selectBestLanIp(cfg.selected_lan_ip);
+  const lanIp = lanInfo.selected;
+  const lanIps = lanInfo.candidates.length > 0 ? lanInfo.candidates.map((c) => c.ip) : ['127.0.0.1'];
   const hostHeader = req.get('host') || '';
   const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
     .split(',')[0]
     .trim();
-  const currentOrigin = hostHeader ? `${protoHeader}://${hostHeader}` : `http://${lanIp}:${ACTIVE_PORT}`;
-  const isCurrentHttps = protoHeader === 'https';
+  const isHostLoopback = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(hostHeader.trim());
+  const currentOrigin = hostHeader && !isHostLoopback ? `${protoHeader}://${hostHeader}` : `http://${lanIp}:${ACTIVE_PORT}`;
+  const isCurrentHttps = protoHeader === 'https' && !isHostLoopback;
 
   const targetGame = targetGameId ? LIBRARY.getGame(targetGameId) : null;
   const targetPath = targetGame ? `/play/${encodeURIComponent(targetGame.id)}/` : '/lan/';
@@ -1417,10 +1475,12 @@ async function buildMobileConnectPayload(req: Request, targetGameId = '') {
   const preferredUrl =
     schemeBUrl ||
     (LOCAL_HTTPS_ACTIVE ? schemeAHttpsUrl : isCurrentHttps ? `${currentOrigin}${targetPath}` : schemeAHttpUrl);
-  const [qrPreferredSvg, qrLanSvg, qrRemoteSvg] = await Promise.all([
+
+  const [qrPreferredSvg, qrLanSvg, qrRemoteSvg, firewall] = await Promise.all([
     generateQrSvg(preferredUrl),
     generateQrSvg(LOCAL_HTTPS_ACTIVE ? schemeAHttpsUrl : schemeAHttpUrl),
     schemeBUrl ? generateQrSvg(schemeBUrl) : Promise.resolve(''),
+    checkWindowsFirewallStatus(ACTIVE_PORT),
   ]);
 
   return {
@@ -1430,6 +1490,10 @@ async function buildMobileConnectPayload(req: Request, targetGameId = '') {
     port: ACTIVE_PORT,
     lan_ip: lanIp,
     lan_ips: lanIps,
+    selected_lan_ip: cfg.selected_lan_ip || '',
+    has_physical_lan: lanInfo.hasPhysicalLan,
+    lan_candidates: lanInfo.candidates,
+    firewall,
     local_https_active: LOCAL_HTTPS_ACTIVE,
     lan_https_port: lanHttpsPort,
     scheme_a_https_url: schemeAHttpsUrl,
@@ -1456,7 +1520,7 @@ async function buildMobileConnectPayload(req: Request, targetGameId = '') {
       scheme_a_mkcert: `mkcert -key-file lan-key.pem -cert-file lan-cert.pem ${lanIp} localhost 127.0.0.1`,
       scheme_a_run: `HTTPS_CERT_PATH=./lan-cert.pem HTTPS_KEY_PATH=./lan-key.pem HTTPS_PORT=${lanHttpsPort} npm run start`,
       scheme_b_tailscale: `tailscale serve --bg http://localhost:${ACTIVE_PORT}`,
-      scheme_b_cloudflare: `cloudflared tunnel --url http://127.0.0.1:${ACTIVE_PORT}`,
+      scheme_b_cloudflare: `cloudflared tunnel --url http://127.0.0.1:${ACTIVE_PORT} --edge-ip-version 4 --protocol http2`,
     },
   };
 }
@@ -1472,15 +1536,23 @@ app.post('/api/tunnel/start', async (req: Request, res: Response) => {
     const autoLock = req.body?.enable_lock !== false;
     const gameId = String(req.body?.game_id || '').trim();
 
-    // Start Cloudflare HTTPS tunnel FIRST; only lock device allowlist after tunnel actually comes online
-    const tunnel = await TUNNEL.start(ACTIVE_PORT);
+    // Ensure LAN portal is enabled BEFORE probing so /api/connect/ping reports active status
+    STATE.lanEnabled = true;
+
+    // Start Cloudflare HTTPS tunnel with IPv4-first fallback + live end-to-end ping verification
+    const tunnel = await TUNNEL.start(ACTIVE_PORT, {
+      instanceShort: cfg.instance_id.slice(0, 12),
+      autoDownload: true,
+    });
     const ownerDevId = ensureCallerRegisteredDevice(req, res, cfg);
     if (autoLock && !cfg.strict_device_lock) {
       saveConfig(CONFIG_PATH, { strict_device_lock: true });
     }
-    STATE.lanEnabled = true;
 
-    appendLog(`已一鍵開啟外網加密通道 (Cloudflare HTTPS)：${tunnel.url}（已自動鎖定僅限已驗證裝置連線）`);
+    appendLog(
+      `已一鍵開啟外網加密通道 (Cloudflare HTTPS · ${tunnel.protocol_used || 'auto'})：${tunnel.url}` +
+        (tunnel.latency_ms !== null ? `（已實測驗證可連通，延遲 ${tunnel.latency_ms}ms）` : ''),
+    );
 
     const connect = await buildMobileConnectPayload(req, gameId);
     res.json({
@@ -1511,6 +1583,69 @@ app.get('/api/mobile/connect', async (req: Request, res: Response) => {
     res.json(await buildMobileConnectPayload(req, gameId));
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// Select preferred LAN network interface (saves selected_lan_ip; empty string reverts to auto-rank)
+app.post('/api/connect/lan_ip', async (req: Request, res: Response) => {
+  try {
+    const rawIp = String(req.body?.ip ?? '').trim();
+    const gameId = String(req.body?.game_id || '').trim();
+    if (rawIp && !isValidIpv4(rawIp)) {
+      res.status(400).json({ error: '無效的 IPv4 位址格式' });
+      return;
+    }
+    if (rawIp) {
+      const info = selectBestLanIp();
+      if (!info.candidates.some((c) => c.ip === rawIp)) {
+        res.status(400).json({ error: '此 IP 位址不在目前本機啟用的網路介面清單中' });
+        return;
+      }
+    }
+    saveConfig(CONFIG_PATH, { selected_lan_ip: rawIp });
+    const [connect, lanStatus] = await Promise.all([
+      buildMobileConnectPayload(req, gameId),
+      Promise.resolve(getLanStatus(req)),
+    ]);
+    appendLog(rawIp ? `已切換家裡區網網卡位址：${rawIp}` : '已切換為自動偵測最佳實體區網 IP');
+    res.json({ ok: true, connect, lan_status: lanStatus });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// Live end-to-end connection self-diagnostic (Loopback + LAN NIC + Windows Firewall + External Tunnel)
+app.get('/api/connect/diagnose', async (_req: Request, res: Response) => {
+  try {
+    const cfg = loadConfig(CONFIG_PATH);
+    const lanInfo = selectBestLanIp(cfg.selected_lan_ip);
+    const report = await runConnectionDiagnostics({
+      port: ACTIVE_PORT,
+      selectedLanIp: lanInfo.selected,
+      hasPhysicalLan: lanInfo.hasPhysicalLan,
+      instanceShort: cfg.instance_id.slice(0, 12),
+      lanEnabled: STATE.lanEnabled,
+      tunnelUrl: TUNNEL.getActiveUrl(),
+      customRemoteUrl: cfg.remote_https_url,
+    });
+    res.json(report);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// One-click Windows Defender Firewall inbound rule helper (strictly direct localhost owner only!)
+app.post('/api/connect/firewall_fix', async (req: Request, res: Response) => {
+  if (!isDirectLocalHostRequest(req)) {
+    res.status(403).json({ error: '僅限本機主機操作防火牆設定，遠端裝置無法執行' });
+    return;
+  }
+  try {
+    const result = await applyWindowsFirewallFix(ACTIVE_PORT);
+    appendLog(result.message);
+    res.status(result.ok ? 200 : 400).json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 

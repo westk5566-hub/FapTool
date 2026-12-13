@@ -377,6 +377,25 @@ export class DeviceRegistry {
   }
 
   /**
+   * Read-only validity check for a QR pairing token WITHOUT consuming it.
+   * Prevents iOS Camera / Android Lens / chat app link-preview prefetches from
+   * burning the single-use token before the user's actual browser opens.
+   */
+  peekQrPairToken(rawToken: string): { ok: true; label: string; expiresAt: number } | null {
+    this.pruneExpiredPairs();
+    const token = String(rawToken || '').trim();
+    if (!token || token.length < 16) return null;
+    const candidate = sha256Hex(token);
+    for (let i = 0; i < this.activePairs.length; i++) {
+      if (timingSafeHexEqual(candidate, this.activePairs[i].qrTokenHash)) {
+        const entry = this.activePairs[i];
+        return { ok: true, label: entry.label, expiresAt: entry.expiresAt };
+      }
+    }
+    return null;
+  }
+
+  /**
    * Atomically consumes a single-use QR pairing token. Returns label if valid, null otherwise.
    */
   consumeQrPairToken(rawToken: string): { ok: true; label: string } | null {

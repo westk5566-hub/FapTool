@@ -161,8 +161,16 @@ export function isDirectLocalHostRequest(req?: Request): boolean {
   return rawAddr === '127.0.0.1' || rawAddr === '::1' || rawAddr === '::ffff:127.0.0.1';
 }
 
+function isCrossSiteFrameRequest(req?: Request): boolean {
+  if (!req) return false;
+  const sfs = String(req.headers?.['sec-fetch-site'] || '').trim().toLowerCase();
+  const sfd = String(req.headers?.['sec-fetch-dest'] || '').trim().toLowerCase();
+  return sfs === 'cross-site' || (sfd === 'iframe' && sfs !== 'same-origin');
+}
+
 export function setSessionCookie(res: Response, token: string, req?: Request): void {
   const secure = isSecureRequest(req);
+  const crossSite = isCrossSiteFrameRequest(req);
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
@@ -170,10 +178,16 @@ export function setSessionCookie(res: Response, token: string, req?: Request): v
     'HttpOnly',
   ];
   if (secure) {
-    // Emit Secure; SameSite=None; Partitioned on HTTPS tunnels & iframes
-    parts.push('Secure', 'SameSite=None', 'Partitioned');
+    if (crossSite) {
+      // Embedded cross-site iframe preview requires SameSite=None; Partitioned
+      parts.push('Secure', 'SameSite=None', 'Partitioned');
+    } else {
+      // First-party HTTPS (Cloudflare Tunnel, Tailscale, PWA standalone, iOS Safari, Android Chrome)
+      // works most reliably with Secure; SameSite=Lax (never dropped on redirects or PWA launches)
+      parts.push('Secure', 'SameSite=Lax');
+    }
   } else {
-    // Plain HTTP (e.g. http://127.0.0.1:3000 on Windows portable launcher) requires SameSite=Lax without Secure
+    // Plain HTTP (e.g. http://192.168.x.x:3000 or http://127.0.0.1:3000) requires SameSite=Lax without Secure
     parts.push('SameSite=Lax');
   }
   res.setHeader('Set-Cookie', parts.join('; '));
@@ -181,6 +195,7 @@ export function setSessionCookie(res: Response, token: string, req?: Request): v
 
 export function clearSessionCookie(res: Response, req?: Request): void {
   const secure = isSecureRequest(req);
+  const crossSite = isCrossSiteFrameRequest(req);
   const parts = [
     `${SESSION_COOKIE_NAME}=`,
     'Path=/',
@@ -188,26 +203,42 @@ export function clearSessionCookie(res: Response, req?: Request): void {
     'HttpOnly',
   ];
   if (secure) {
-    parts.push('Secure', 'SameSite=None', 'Partitioned');
+    if (crossSite) {
+      parts.push('Secure', 'SameSite=None', 'Partitioned');
+    } else {
+      parts.push('Secure', 'SameSite=Lax');
+    }
   } else {
     parts.push('SameSite=Lax');
   }
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
+function normalizeHostPort(rawHost: string, isHttps: boolean): string {
+  const clean = String(rawHost || '').trim().toLowerCase();
+  if (!clean) return '';
+  if (isHttps && clean.endsWith(':443')) return clean.slice(0, -4);
+  if (!isHttps && clean.endsWith(':80')) return clean.slice(0, -3);
+  return clean;
+}
+
 /**
  * Verifies same-origin or explicit X-Requested-With header on cookie-authenticated mutating requests.
+ * Normalizes default :80 / :443 ports so reverse proxies (Cloudflare/Tailscale/Nginx) never cause false 403s.
  */
 export function verifySameOriginMutation(req: Request): boolean {
   const method = req.method.toUpperCase();
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
   if (req.headers['x-requested-with'] === 'FapTool') return true;
   const origin = req.headers.origin;
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
   if (!origin) return true; // Non-browser / direct same-origin request
   try {
     const u = new URL(origin);
-    return u.host.toLowerCase() === host;
+    const isHttps = u.protocol === 'https:';
+    const originHost = normalizeHostPort(u.host, isHttps);
+    const reqHost = normalizeHostPort(rawHost, isHttps);
+    return Boolean(originHost && reqHost && originHost === reqHost);
   } catch {
     return false;
   }
@@ -481,6 +512,125 @@ export function renderPinUnlockHtml(nextPath: string, opts: UnlockPageOptions = 
       });
     })();
   </script>
+</body>
+</html>`;
+}
+
+/**
+ * Interactive QR pairing confirmation page rendered on `GET /pair?code=...`.
+ *
+ * CRITICAL RELIABILITY DESIGN:
+ * - `GET /pair` NEVER consumes the single-use QR token directly, so iOS Camera /
+ *   Android Lens / LINE / Chrome link-preview prefetches CANNOT burn the token
+ *   before the user opens the browser.
+ * - Real browser JS immediately redeems the token via `POST /api/devices/pair_redeem_qr`,
+ *   verifies that the HttpOnly cookie actually persisted, and enters `/lan/` or `/play/:gid/`.
+ */
+export function renderPairConfirmHtml(
+  code: string,
+  nextPath: string,
+  opts: { valid: boolean; label?: string } = { valid: true },
+): string {
+  const safeNext = nextPath && nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/lan/';
+  const valid = Boolean(opts.valid);
+  const labelHtml = opts.label ? `（${escapeHtml(opts.label)}）` : '';
+
+  return `<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0d12" />
+  <meta name="referrer" content="no-referrer" />
+  <title>正在綁定裝置 · FapTool</title>
+  <style>
+    :root { --bg: #0b0d12; --surface: #131720; --border: #232938; --text: #f3f4f6; --muted: #8b94a7; --accent: #e11d48; --ok: #34d399; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); font-family: "Plus Jakarta Sans", "Noto Sans TC", system-ui, sans-serif; }
+    body { display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
+    .card { width: 100%; max-width: 400px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 26px 22px; text-align: center; }
+    h1 { margin: 0 0 10px; font-size: 20px; font-weight: 700; }
+    p { margin: 0 0 18px; font-size: 13.5px; color: var(--muted); line-height: 1.6; }
+    .status { font-size: 14px; font-weight: 600; color: var(--ok); margin-bottom: 16px; min-height: 22px; }
+    .status.err { color: #fca5a5; }
+    button, a.btn { display: inline-flex; align-items: center; justify-content: center; width: 100%; min-height: 46px; border: none; border-radius: 10px; background: var(--accent); color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; text-decoration: none; font-family: inherit; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    a.sub { display: inline-block; margin-top: 14px; color: var(--muted); font-size: 13px; text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>${valid ? `FapTool 裝置配對${labelHtml}` : '配對連結已過期或已使用'}</h1>
+    <p id="pair-desc">${
+      valid
+        ? '正在自動完成本機安全綁定，綁定後即可進入遊戲書庫並自動同步電腦存檔。'
+        : '此一次性 QR 配對連結已超過 5 分鐘或已被使用過。請回到電腦端重新點「顯示 QR Code 配對」，或改用 6 位數配對碼驗證。'
+    }</p>
+    <div class="status ${valid ? '' : 'err'}" id="pair-status">${valid ? '正在驗證配對憑證...' : '連結無效'}</div>
+    ${
+      valid
+        ? '<button type="button" id="btn-pair-go">立即綁定並進入遊戲書庫</button>'
+        : `<a class="btn" href="/unlock?next=${encodeURIComponent(safeNext)}">改用 6 位數配對碼 / PIN 驗證</a>`
+    }
+    <a class="sub" href="/unlock?next=${encodeURIComponent(safeNext)}">手動輸入 6 位數配對碼</a>
+  </div>
+  ${
+    valid
+      ? `<script>
+    (function () {
+      var code = ${JSON.stringify(code)};
+      var nextUrl = ${JSON.stringify(safeNext)};
+      var statusEl = document.getElementById("pair-status");
+      var btn = document.getElementById("btn-pair-go");
+      var running = false;
+
+      async function redeem() {
+        if (running) return;
+        running = true;
+        if (btn) btn.disabled = true;
+        if (statusEl) { statusEl.className = "status"; statusEl.textContent = "正在綁定此裝置..."; }
+        try {
+          var res = await fetch("/api/devices/pair_redeem_qr", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json", "X-Requested-With": "FapTool" },
+            body: JSON.stringify({ code: code })
+          });
+          var data = await res.json().catch(function () { return {}; });
+          if (!res.ok) throw new Error(data.error || "配對失敗，請在電腦端重新產生 QR Code");
+
+          // Verify cookie persisted in this browser before navigating
+          var chk = await fetch("/api/auth/status", { credentials: "same-origin", cache: "no-store" });
+          var st = await chk.json().catch(function () { return {}; });
+          if (st.gate_active && !st.authenticated) {
+            throw new Error("此瀏覽器封鎖了 Cookie（請改用 Safari / Chrome 一般分頁開啟，勿使用封鎖 Cookie 的無痕或內建預覽）");
+          }
+
+          if (statusEl) { statusEl.className = "status"; statusEl.textContent = "綁定成功！正在進入遊戲書庫..."; }
+          window.location.replace(nextUrl);
+        } catch (ex) {
+          running = false;
+          if (statusEl) { statusEl.className = "status err"; statusEl.textContent = ex.message || "綁定失敗"; }
+          if (btn) { btn.disabled = false; btn.textContent = "重試綁定"; }
+        }
+      }
+
+      if (btn) btn.addEventListener("click", redeem);
+      // Only auto-redeem when the page is actually visible (never in hidden prerender/link-preview tabs)
+      if (document.visibilityState === "hidden") {
+        document.addEventListener("visibilitychange", function onVis() {
+          if (document.visibilityState !== "hidden") {
+            document.removeEventListener("visibilitychange", onVis);
+            redeem();
+          }
+        });
+      } else {
+        setTimeout(redeem, 120);
+      }
+    })();
+  </script>`
+      : ''
+  }
 </body>
 </html>`;
 }

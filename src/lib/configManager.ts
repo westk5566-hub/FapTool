@@ -40,6 +40,7 @@ export interface AppConfig {
   active_style_id: string;
   prompt_styles: PromptStylePreset[];
   remote_https_url: string;
+  selected_lan_ip: string;
   lan_https_port: number;
   access_pin_hash: string;
   strict_device_lock: boolean;
@@ -76,6 +77,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   active_style_id: DEFAULT_STYLE_ID,
   prompt_styles: createBuiltinPromptStyles(),
   remote_https_url: '',
+  selected_lan_ip: '',
   lan_https_port: 3443,
   access_pin_hash: '',
   strict_device_lock: false,

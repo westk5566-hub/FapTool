@@ -4,8 +4,8 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { listLanInterfaces } from './networkManager';
 import { detectRpgmEngine, findDataDir } from './rpgmParser';
 
 const RJ_CODE_RE = /([RBV]J\d{6,8})/i;
@@ -91,17 +91,8 @@ export function makeGameId(gameDir: string): string {
 }
 
 export function getLanIps(): string[] {
-  const ips: string[] = [];
-  const nets = os.networkInterfaces();
-  for (const ifaceList of Object.values(nets)) {
-    if (!ifaceList) continue;
-    for (const iface of ifaceList) {
-      if (iface.family === 'IPv4' && !iface.internal) {
-        if (!ips.includes(iface.address)) ips.push(iface.address);
-      }
-    }
-  }
-  return ips.length > 0 ? ips : ['127.0.0.1'];
+  const ranked = listLanInterfaces().map((c) => c.ip);
+  return ranked.length > 0 ? ranked : ['127.0.0.1'];
 }
 
 export interface LibraryEntry {

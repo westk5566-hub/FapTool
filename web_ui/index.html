@@ -2440,8 +2440,9 @@
             <p class="remote-guide-lead">依照下方 3 個步驟即可用手機或別台電腦直接玩，主機端不開遊戲畫面，存檔會自動同步。</p>
             <div class="meta-line" id="lan-status-box" style="margin-top:8px">目前尚未開啟遠端連線</div>
           </div>
-          <div class="row">
-            <button type="button" class="btn btn-sm" onclick="openMobileConnectModal()" data-tip="開啟完整連線視窗、外網切換與進階選項">進階設定</button>
+          <div class="row" style="gap:6px">
+            <button type="button" class="btn btn-sm" id="btn-connect-diagnose" onclick="openConnectDiagnosticsModal()" data-tip="一鍵實測本機伺服、家裡區網 IP、Windows 防火牆與外網通道是否暢通">連線健檢</button>
+            <button type="button" class="btn btn-sm" onclick="openMobileConnectModal()" data-tip="開啟完整連線視窗、切換網卡、外網切換與進階選項">進階設定</button>
           </div>
         </div>
 
@@ -3213,7 +3214,7 @@ function openUsageGuideModal(chapterIdx = 0) {
   const ch = USAGE_GUIDE_CHAPTERS[safeIdx];
   const ver = (typeof UPDATE_STATE !== "undefined" && UPDATE_STATE && UPDATE_STATE.current_version)
     ? `v${UPDATE_STATE.current_version}`
-    : "v2.9.5";
+    : "v2.9.6";
 
   const navHtml = USAGE_GUIDE_CHAPTERS.map((c, idx) => `
     <button type="button" class="guide-tab ${idx === safeIdx ? "active" : ""}" data-guide-idx="${idx}" onclick="openUsageGuideModal(${idx})">${escapeHtml(c.tab)}</button>
@@ -3715,21 +3716,39 @@ function renderMobileConnectModal() {
     ? `<div class="meta-line" style="margin-top:8px"><span class="status-dot-ok">已自動偵測加密連線</span><span class="meta-sep">·</span><span>直接掃碼即可配對</span></div>`
     : "";
 
-  const tunnel = d.tunnel || { running: false, starting: false, url: "", binary_found: false, install_hint: "", error: "" };
+  const tunnel = d.tunnel || {
+    running: false,
+    starting: false,
+    phase: "idle",
+    phase_label: "",
+    protocol_used: "",
+    verified: false,
+    latency_ms: null,
+    url: "",
+    binary_found: false,
+    install_hint: "",
+    error: "",
+  };
   const isTunnelStarting = Boolean(TUNNEL_STARTING_LOCAL || tunnel.starting);
+  const tunnelPhaseText =
+    tunnel.phase_label || (isTunnelStarting ? "正在建立外網通道並驗證連通性..." : "按一下即可自動建立並驗證外網加密網址。");
   const tunnelErrHtml = !tunnel.running && !isTunnelStarting && tunnel.error
     ? `<div class="tunnel-err-box">${escapeHtml(tunnel.error)}</div>`
     : "";
+  const tunnelVerifiedBadge = tunnel.verified
+    ? `外網已驗證可連線${tunnel.latency_ms !== null && tunnel.latency_ms !== undefined ? " · " + tunnel.latency_ms + "ms" : ""}`
+    : "外網已開啟";
   const tunnelCardHtml = tunnel.running
     ? `
       <div class="tunnel-card tunnel-active">
         <div class="tunnel-head">
-          <span class="tunnel-title">出門外網連線（Cloudflare 加密）</span>
-          <span class="status-dot-ok">外網已開啟</span>
+          <span class="tunnel-title">出門外網連線（Cloudflare 加密${tunnel.protocol_used ? " · " + escapeHtml(tunnel.protocol_used) : ""}）</span>
+          <span class="status-dot-ok">${escapeHtml(tunnelVerifiedBadge)}</span>
         </div>
         <div class="connect-url-box" style="margin:0">${escapeHtml(tunnel.url)}</div>
         <div class="row" style="gap:6px">
           <button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(tunnel.url + (d.target_play_path || "/lan/"))}, "已複製外網網址")'>複製外網網址</button>
+          <button type="button" class="btn btn-sm" onclick="openConnectDiagnosticsModal()">實測連通</button>
           <button type="button" class="btn btn-danger btn-sm" id="btn-modal-tunnel-stop" onclick="stopQuickTunnel(true)">關閉外網</button>
         </div>
       </div>
@@ -3738,25 +3757,50 @@ function renderMobileConnectModal() {
       <div class="tunnel-card">
         <div class="tunnel-head">
           <span class="tunnel-title">出門用 4G/5G 玩：一鍵開外網</span>
-          <span class="${tunnel.binary_found ? "status-dot-ok" : "status-dot-warn"}">${tunnel.binary_found ? "已就緒" : "尚未安裝 cloudflared"}</span>
+          <span class="${isTunnelStarting ? "status-dot-warn" : (tunnel.binary_found ? "status-dot-ok" : "status-dot-warn")}">${isTunnelStarting ? "建立與驗證中..." : (tunnel.binary_found ? "已就緒" : "首次開啟將自動下載元件")}</span>
         </div>
-        <div class="meta-line">
-          ${tunnel.binary_found
-            ? "按一下即可產生外網加密網址，並自動上鎖防止陌生人連線。"
-            : "Windows 正式隨身版已內建 cloudflared.exe；若在開發環境執行請先安裝："}
+        <div class="meta-line" id="mc-tunnel-phase-msg">
+          ${escapeHtml(isTunnelStarting
+            ? tunnelPhaseText
+            : (tunnel.binary_found
+                ? "按一下會自動嘗試最佳協定並實測外網可連通後才顯示 QR，同時自動上鎖防陌生人。"
+                : "按「一鍵開啟外網」時系統會自動下載官方 Cloudflare 連線元件並建立加密網址。"))}
         </div>
         ${tunnelErrHtml}
         <div class="row" style="gap:6px">
-          <button type="button" class="btn btn-ok btn-sm" id="btn-modal-tunnel-start" ${isTunnelStarting ? "disabled" : ""} onclick="startQuickTunnel(true)">${isTunnelStarting ? "正在建立外網網址..." : "一鍵開啟外網"}</button>
+          <button type="button" class="btn btn-ok btn-sm" id="btn-modal-tunnel-start" ${isTunnelStarting ? "disabled" : ""} onclick="startQuickTunnel(true)">${isTunnelStarting ? "建立並驗證中..." : "一鍵開啟外網"}</button>
           ${isTunnelStarting
             ? `<button type="button" class="btn btn-danger btn-sm" id="btn-modal-tunnel-cancel" onclick="cancelQuickTunnelStart(false)">取消</button>`
             : ""}
           ${!tunnel.binary_found && tunnel.install_hint
-            ? `<button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(tunnel.install_hint)}, "已複製安裝指令")'>複製安裝指令</button>`
+            ? `<button type="button" class="btn btn-sm" onclick='copyTextToClipboard(${JSON.stringify(tunnel.install_hint)}, "已複製手動安裝指令")'>手動安裝指令</button>`
             : ""}
         </div>
       </div>
     `;
+
+  const lanCands = Array.isArray(d.lan_candidates) ? d.lan_candidates : [];
+  const lanSelectOptions = [
+    `<option value="" ${!d.selected_lan_ip ? "selected" : ""}>自動選擇最佳區網（目前：${escapeHtml(d.lan_ip || "127.0.0.1")}）</option>`,
+    ...lanCands.map((c) => {
+      const sel = d.selected_lan_ip === c.ip ? "selected" : "";
+      const tag = c.kind === "physical_lan" ? "推薦" : c.kind === "vpn_mesh" ? "VPN" : "虛擬網卡";
+      return `<option value="${escapeHtml(c.ip)}" ${sel}>${escapeHtml(c.ip)} — ${escapeHtml(c.name)}（${tag}）</option>`;
+    }),
+  ].join("");
+
+  const fw = d.firewall || null;
+  const fwWarnHtml =
+    fw && fw.platform === "win32" && fw.status === "blocked_or_missing"
+      ? `
+        <div class="tunnel-err-box" style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <span>Windows 防火牆尚未放行 Port ${escapeHtml(String(d.port || 3000))}，手機連家裡 Wi-Fi 可能會逾時失敗。</span>
+          <button type="button" class="btn btn-warn btn-sm" id="btn-modal-fw-fix" onclick="runFirewallAutoFix(true)">一鍵開放防火牆</button>
+        </div>
+      `
+      : fw && fw.platform === "win32" && fw.status === "allowed"
+        ? `<div class="meta-line" style="margin-top:6px"><span class="status-dot-ok">Windows 防火牆已放行 Port ${escapeHtml(String(d.port || 3000))}</span></div>`
+        : "";
 
   const schemePanelHtml = useB
     ? `
@@ -3764,8 +3808,22 @@ function renderMobileConnectModal() {
       ${tunnelCardHtml}
     `
     : `
-      <div class="meta-line" style="margin-top:10px;line-height:1.6">
-        <strong>使用條件：</strong>手機與這台電腦連到<strong>同一個家裡 Wi-Fi</strong> 即可直接掃上方 QR Code 遊玩，速度最快也不需開外網。
+      <div class="tunnel-card" style="margin-top:10px">
+        <div class="tunnel-head">
+          <span class="tunnel-title">家裡 Wi-Fi 區網設定（速度最快、免外網）</span>
+          <span class="${d.has_physical_lan ? "status-dot-ok" : "status-dot-warn"}">${d.has_physical_lan ? "已偵測實體區網" : "請確認區網網卡"}</span>
+        </div>
+        <div class="meta-line">手機與這台電腦連到<strong>同一個家裡 Wi-Fi</strong> 即可直接掃上方 QR Code。若電腦裝有虛擬機/WSL 導致連不上，請在下方切換實體網卡：</div>
+        ${lanCands.length > 0 ? `
+          <div class="field" style="margin-top:6px">
+            <label class="field-label" for="mc-lan-ip-select">區網網卡 IP（Port ${escapeHtml(String(d.port || 3000))}）</label>
+            <div class="row" style="gap:6px">
+              <select id="mc-lan-ip-select" onchange="selectLanIpCandidate(this.value)" style="flex:1">${lanSelectOptions}</select>
+              <button type="button" class="btn btn-sm" onclick="openConnectDiagnosticsModal()">連線健檢</button>
+            </div>
+          </div>
+        ` : ""}
+        ${fwWarnHtml}
       </div>
     `;
 
@@ -3956,10 +4014,137 @@ let LAST_LAN_STATUS = null;
 let TUNNEL_START_ABORT = null;
 let TUNNEL_STARTING_LOCAL = false;
 let TUNNEL_CANCELLED_BY_USER = false;
+let TUNNEL_PHASE_POLL = null;
+
+function stopTunnelPhasePoll() {
+  if (TUNNEL_PHASE_POLL) {
+    clearInterval(TUNNEL_PHASE_POLL);
+    TUNNEL_PHASE_POLL = null;
+  }
+}
+
+function startTunnelPhasePoll() {
+  stopTunnelPhasePoll();
+  TUNNEL_PHASE_POLL = setInterval(async () => {
+    if (!TUNNEL_STARTING_LOCAL) {
+      stopTunnelPhasePoll();
+      return;
+    }
+    try {
+      const t = await api("/api/tunnel/status");
+      const msgEl = document.getElementById("mc-tunnel-phase-msg");
+      if (msgEl && t.phase_label) msgEl.textContent = t.phase_label;
+      const step1State = document.getElementById("step1-state");
+      if (step1State && t.phase_label) {
+        step1State.textContent = t.phase === "verifying" ? "實測外網中..." : t.phase === "downloading" ? "下載元件中..." : "開啟外網中...";
+      }
+      if (MOBILE_CONNECT_DATA) MOBILE_CONNECT_DATA.tunnel = t;
+    } catch (_) {}
+  }, 900);
+}
+
+async function selectLanIpCandidate(ip) {
+  try {
+    const res = await api("/api/connect/lan_ip", "POST", {
+      ip: ip || "",
+      game_id: CONNECT_GAME_ID || "",
+    });
+    if (res.connect) MOBILE_CONNECT_DATA = res.connect;
+    if (res.lan_status) renderLanStatus(res.lan_status);
+    if (ACTIVE_PAIR_TICKET) {
+      await generatePairTicket(Boolean(MOBILE_CONNECT_DATA && MOBILE_CONNECT_DATA.strict_device_lock));
+    } else if (MOBILE_MODAL_OPEN) {
+      renderMobileConnectModal();
+    }
+    showToast(ip ? `已切換區網 IP：${ip}` : "已切換為自動偵測實體區網", "ok");
+  } catch (e) {
+    showToast(e.message || "切換區網 IP 失敗", "err");
+  }
+}
+
+async function runFirewallAutoFix(fromConnectModal = false) {
+  const btn = document.getElementById("btn-modal-fw-fix") || document.getElementById("btn-diag-fw-fix");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "等待系統授權中...";
+  }
+  try {
+    const res = await api("/api/connect/firewall_fix", "POST", {});
+    showToast(res.message || "Windows 防火牆已放行", "ok");
+    if (fromConnectModal) {
+      await openMobileConnectModal(CONNECT_GAME_ID, Boolean(ACTIVE_PAIR_TICKET));
+    } else {
+      await openConnectDiagnosticsModal();
+    }
+  } catch (e) {
+    showToast(e.message || "無法自動設定防火牆", "err");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "一鍵開放防火牆";
+    }
+  }
+}
+
+async function openConnectDiagnosticsModal() {
+  MOBILE_MODAL_OPEN = false;
+  showModal(
+    "區網與外網連線健檢",
+    `<div class="meta-line" style="padding:18px 0;text-align:center">正在實測本機伺服、區網網卡、Windows 防火牆與外網連通性...</div>`,
+    `<button type="button" class="btn" onclick="closeModal()">關閉</button>`,
+    false
+  );
+  try {
+    const rep = await api("/api/connect/diagnose");
+    const itemsHtml = (rep.checks || []).map((c) => {
+      const badgeCls = c.severity === "ok" ? "status-dot-ok" : c.severity === "warn" ? "status-dot-warn" : "st-failed";
+      const badgeText = c.severity === "ok" ? "通過" : c.severity === "warn" ? "需注意" : "失敗";
+      const hintHtml = c.action_hint
+        ? `<div class="meta-line" style="margin-top:4px;color:#fcd34d">建議：${escapeHtml(c.action_hint)}</div>`
+        : "";
+      return `
+        <div class="device-item" style="align-items:flex-start">
+          <div class="device-info">
+            <div class="device-name-row">
+              <span>${escapeHtml(c.title)}</span>
+              <span class="${badgeCls}" style="font-size:12px;font-weight:700">${badgeText}</span>
+            </div>
+            <div class="device-sub" style="margin-top:3px;white-space:normal">${escapeHtml(c.detail)}</div>
+            ${hintHtml}
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    const fwBtn =
+      rep.firewall && rep.firewall.can_auto_fix
+        ? `<button type="button" class="btn btn-warn btn-sm" id="btn-diag-fw-fix" onclick="runFirewallAutoFix(false)">一鍵開放 Windows 防火牆</button>`
+        : "";
+
+    const bodyHtml = `
+      <div class="meta-line" style="margin-bottom:10px">
+        <span>區網網址：<strong>${escapeHtml(rep.lan_url || "")}</strong></span>
+        ${rep.external_url ? `<span class="meta-sep">·</span><span>外網網址：<strong>${escapeHtml(rep.external_url)}</strong></span>` : ""}
+      </div>
+      <div class="device-list">${itemsHtml}</div>
+      <div class="meta-line" style="margin-top:12px;line-height:1.6">
+        小提示：手機連家裡 Wi-Fi 時，請確認手機與電腦連在<strong>同一個路由器 Wi-Fi</strong>（且未開啟路由器「AP 隔離 / 訪客網路」）。若仍受網路限制，請改用「一鍵開外網」。
+      </div>
+    `;
+    showModal(
+      "區網與外網連線健檢",
+      bodyHtml,
+      `${fwBtn}<button type="button" class="btn btn-sm" onclick="openConnectDiagnosticsModal()">重新檢測</button><button type="button" class="btn btn-primary btn-sm" onclick="openMobileConnectModal('', true)">前往配對 QR</button><button type="button" class="btn" onclick="closeModal()">關閉</button>`,
+      false
+    );
+  } catch (e) {
+    showNotice(e.message || "連線健檢失敗", "連線健檢失敗");
+  }
+}
 
 async function cancelQuickTunnelStart(silent = false) {
   TUNNEL_CANCELLED_BY_USER = true;
   TUNNEL_STARTING_LOCAL = false;
+  stopTunnelPhasePoll();
   if (TUNNEL_START_ABORT) {
     try { TUNNEL_START_ABORT.abort(); } catch (_) {}
     TUNNEL_START_ABORT = null;
@@ -3982,6 +4167,7 @@ async function startQuickTunnel(fromModal = false) {
   TUNNEL_STARTING_LOCAL = true;
   TUNNEL_CANCELLED_BY_USER = false;
   TUNNEL_START_ABORT = new AbortController();
+  startTunnelPhasePoll();
 
   const libBtn = document.getElementById("btn-lib-tunnel");
   if (libBtn) {
@@ -4005,6 +4191,7 @@ async function startQuickTunnel(fromModal = false) {
     );
     TUNNEL_STARTING_LOCAL = false;
     TUNNEL_START_ABORT = null;
+    stopTunnelPhasePoll();
     if (TUNNEL_CANCELLED_BY_USER) return;
 
     if (res.connect) MOBILE_CONNECT_DATA = res.connect;
@@ -4012,21 +4199,25 @@ async function startQuickTunnel(fromModal = false) {
     await refreshLanStatus();
     await refreshDevices();
 
+    const latNote = res.tunnel && res.tunnel.latency_ms !== null && res.tunnel.latency_ms !== undefined
+      ? `（已實測可連通 · ${res.tunnel.latency_ms}ms）`
+      : "（已實測可連通）";
+
     if (fromModal) {
-      // Only refresh modal if user did NOT close it while waiting
       if (MOBILE_MODAL_OPEN) {
         renderMobileConnectModal();
         await generatePairTicket(true);
       } else {
-        showToast("外網 HTTPS 通道已開啟（裝置白名單已自動保護）", "ok");
+        showToast(`外網 HTTPS 通道已開啟${latNote}`, "ok");
       }
     } else {
-      showToast("外網 HTTPS 通道已開啟（裝置白名單已自動保護）", "ok");
+      showToast(`外網 HTTPS 通道已開啟${latNote}`, "ok");
       await openMobileConnectModal("", true);
     }
   } catch (e) {
     TUNNEL_STARTING_LOCAL = false;
     TUNNEL_START_ABORT = null;
+    stopTunnelPhasePoll();
     if (TUNNEL_CANCELLED_BY_USER || (e && e.name === "AbortError")) {
       return;
     }
@@ -4041,6 +4232,7 @@ async function startQuickTunnel(fromModal = false) {
       }
     }
   } finally {
+    stopTunnelPhasePoll();
     if (LAST_LAN_STATUS) {
       renderLanStatus(LAST_LAN_STATUS);
     }
@@ -4959,10 +5151,10 @@ function renderLanStatus(st) {
   if (step1El) step1El.classList.toggle("is-done", isRunning || isTunnelOn);
   if (step1State) {
     if (isTunnelStarting) {
-      step1State.textContent = "開啟外網中...";
+      step1State.textContent = tunnel.phase === "verifying" ? "實測外網中..." : tunnel.phase === "downloading" ? "下載元件中..." : "開啟外網中...";
       step1State.className = "step-state status-dot-warn";
     } else if (isTunnelOn) {
-      step1State.textContent = "外網已開啟";
+      step1State.textContent = tunnel.verified ? "外網已驗證" : "外網已開啟";
       step1State.className = "step-state status-dot-ok";
     } else if (isRunning) {
       step1State.textContent = "家裡 Wi-Fi 已開啟";
@@ -4976,7 +5168,7 @@ function renderLanStatus(st) {
   const portalHref = st.portal_path || "/lan/";
   const activeUrl = isTunnelOn && tunnel.url
     ? tunnel.url + portalHref
-    : (st.url || (window.location.origin + portalHref));
+    : (st.external_url || st.lan_url || st.url || (window.location.origin + portalHref));
 
   if (step1Url) {
     if (isRunning || isTunnelOn) {
@@ -4989,9 +5181,11 @@ function renderLanStatus(st) {
   }
 
   if (isTunnelOn) {
-    box.innerHTML = `目前狀態：<span class="status-dot-ok">外網連線中（4G/5G 與家裡皆可玩）</span><span class="meta-sep">·</span><span>點「步驟 2 · 顯示 QR Code 配對」即可用手機掃碼開玩</span>`;
+    const latStr = tunnel.latency_ms !== null && tunnel.latency_ms !== undefined ? ` · ${tunnel.latency_ms}ms` : "";
+    box.innerHTML = `目前狀態：<span class="status-dot-ok">外網已驗證可連線（4G/5G 與家裡皆可玩${latStr}）</span><span class="meta-sep">·</span><span>點「步驟 2 · 顯示 QR Code 配對」即可用手機掃碼開玩</span>`;
   } else if (isRunning) {
-    box.innerHTML = `目前狀態：<span class="status-dot-ok">家裡 Wi-Fi 連線已開啟</span><span class="meta-sep">·</span><span>點「步驟 2 · 顯示 QR Code 配對」即可用手機掃碼開玩</span>`;
+    const nicWarn = st.has_physical_lan === false ? ` <span class="status-dot-warn">（建議按「進階設定」確認網卡或點「連線健檢」）</span>` : "";
+    box.innerHTML = `目前狀態：<span class="status-dot-ok">家裡 Wi-Fi 連線已開啟 (${escapeHtml(st.lan_ip || "")}:${escapeHtml(String(st.port || 3000))})</span>${nicWarn}<span class="meta-sep">·</span><span>點「步驟 2 · 顯示 QR Code 配對」即可用手機掃碼開玩</span>`;
   } else {
     box.innerHTML = `目前狀態：尚未開啟<span class="meta-sep">·</span>請先完成下方「步驟 1」或直接按「步驟 2」自動開啟並掃碼`;
   }
@@ -5309,7 +5503,7 @@ function renderUpdateModal() {
       <div class="meta-line" style="line-height:1.65;display:block">
         1. <strong>軌道 1（快速核心更新，約 2 MB）</strong>：平日只改翻譯／介面／後端時，下載 <code>faptool-core-v*.zip</code> 並原子替換 <code>app/</code>，約 3 秒自動重啟，異常自動回滾 <code>app.bak</code>。<br/>
         2. <strong>軌道 2（完整隨身版更新）</strong>：升級 <code>FapTool.exe</code>、<code>node.exe</code> 或 <code>cloudflared.exe</code> 時自動切換，完整保留 <code>./data/</code> 與 <code>portable.flag</code>。<br/>
-        3. <strong>推送新版本</strong>：在您的私人 GitHub 倉庫推送變更或標籤（如 <code>git tag v2.9.5 &amp;&amp; git push origin v2.9.5</code>），雲端即自動產出雙軌檔案與 <code>update-manifest.json</code>。
+        3. <strong>推送新版本</strong>：在您的私人 GitHub 倉庫推送變更或標籤（如 <code>git tag v2.9.6 &amp;&amp; git push origin v2.9.6</code>），雲端即自動產出雙軌檔案與 <code>update-manifest.json</code>。
       </div>
     </div>
   `;
