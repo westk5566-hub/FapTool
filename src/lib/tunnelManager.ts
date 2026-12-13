@@ -219,6 +219,7 @@ export interface TunnelStartOptions {
   skipVerify?: boolean;
   strategies?: TunnelStrategy[];
   probeFn?: (url: string, instanceShort: string, timeoutMs: number) => Promise<PingProbeResult>;
+  spawnFn?: (command: string, args: string[]) => ChildProcess;
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -388,6 +389,7 @@ export class TunnelManager {
     strategy: TunnelStrategy,
     spawnTimeoutMs: number,
     signal: AbortSignal,
+    spawnFn?: (command: string, args: string[]) => ChildProcess,
   ): Promise<{ proc: ChildProcess; url: string }> {
     const args = buildCloudflaredArgs(port, strategy);
     return new Promise((resolve, reject) => {
@@ -396,11 +398,13 @@ export class TunnelManager {
 
       let proc: ChildProcess;
       try {
-        proc = spawn(binPath, args, {
-          shell: false,
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'pipe'],
-        });
+        proc = spawnFn
+          ? spawnFn(binPath, args)
+          : spawn(binPath, args, {
+              shell: false,
+              windowsHide: true,
+              stdio: ['ignore', 'pipe', 'pipe'],
+            });
       } catch (err) {
         reject(new Error(explainTunnelError(err instanceof Error ? err.message : String(err))));
         return;
@@ -578,6 +582,7 @@ export class TunnelManager {
               strategy,
               perAttemptTimeoutMs,
               abortController.signal,
+              opts.spawnFn,
             );
           } catch (err) {
             if (abortController.signal.aborted) {

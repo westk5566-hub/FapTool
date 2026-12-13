@@ -3090,31 +3090,30 @@ test('v2.9.6 LAN & External connectivity rewrite: physical NIC ranking, non-pref
       'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64',
     );
 
-    // Create a fake executable script that fails on --protocol http2 and succeeds on --protocol quic
-    const fakeBin = path.join(tmpDir, 'fake-cloudflared.sh');
+    // Create a cross-platform Node script (works identically on Windows CI, macOS, and Linux)
+    // that fails on --protocol http2 and succeeds on --protocol quic
+    const { spawn } = await import('node:child_process');
+    const fakeScript = path.join(tmpDir, 'fake-cloudflared.cjs');
     fs.writeFileSync(
-      fakeBin,
+      fakeScript,
       [
-        '#!/usr/bin/env bash',
-        'for arg in "$@"; do',
-        '  if [ "$arg" = "http2" ]; then',
-        '    echo "ERR failed to dial edge: context deadline exceeded" >&2',
-        '    exit 1',
-        '  fi',
-        'done',
-        'echo "INF +------------------------------------------------------------+" >&2',
-        'echo "INF |  https://fallback-quic-test.trycloudflare.com            |" >&2',
-        'echo "INF +------------------------------------------------------------+" >&2',
-        'sleep 30',
+        'if (process.argv.includes("http2")) {',
+        '  console.error("ERR failed to dial edge: context deadline exceeded");',
+        '  process.exit(1);',
+        '}',
+        'console.error("INF +------------------------------------------------------------+");',
+        'console.error("INF |  https://fallback-quic-test.trycloudflare.com            |");',
+        'console.error("INF +------------------------------------------------------------+");',
+        'setTimeout(() => process.exit(0), 15000);',
       ].join('\n'),
-      { mode: 0o755 },
+      'utf8',
     );
 
     const mgr = new TunnelManager({
       installRoot: tmpDir,
       appRoot: tmpDir,
       dataDir: tmpDir,
-      env: { FAPTOOL_CLOUDFLARED_PATH: fakeBin },
+      env: { FAPTOOL_CLOUDFLARED_PATH: fakeScript },
     });
 
     let probeCalls = 0;
@@ -3122,6 +3121,12 @@ test('v2.9.6 LAN & External connectivity rewrite: physical NIC ranking, non-pref
       instanceShort: 'ft_test12345',
       autoDownload: false,
       timeoutMs: 6000,
+      spawnFn: (_cmd, args) =>
+        spawn(process.execPath, [fakeScript, ...args], {
+          shell: false,
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }),
       probeFn: async (url, inst) => {
         probeCalls++;
         assert.equal(url, 'https://fallback-quic-test.trycloudflare.com');
@@ -3160,7 +3165,7 @@ test('v2.9.6 LAN & External connectivity rewrite: physical NIC ranking, non-pref
       assert.equal(stopped.phase, 'idle');
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
