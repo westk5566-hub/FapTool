@@ -16,11 +16,20 @@ const CONTROL_CODE_PATTERNS = [
   String.raw`<br\s*/?>`, // <br>
   String.raw`%\d+`, // %1, %2
   String.raw`%[sd]`, // %s, %d
-  // Unity UGUI / TextMeshPro rich text tags & C# format placeholders
-  String.raw`<\/?(?:color|size|b|i|u|s|sup|sub|mark|align|alpha|cspace|font|indent|line-height|line-indent|link|lowercase|uppercase|smallcaps|margin|mspace|nobr|noparse|page|pos|rotate|space|sprite|style|voffset|width|ruby|rt|rp|quad|material)(?:=[^>\r\n]{1,80})?\s*\/?>`,
-  String.raw`\{\d+(?:[:,][^}\r\n]{1,24})?\}`, // C# string.Format: {0}, {1:N0}, {0,5}
-  String.raw`\{[A-Za-z_][A-Za-z0-9_.-]{0,31}\}`, // Unity Localization Smart String: {playerName}
 ];
+
+const ADV_CONTROL_CODE_PATTERNS = [
+  String.raw`\[ruby\s+[^\]]+\]`, // KiriKiri / Tyrano furigana start [ruby text="..."]
+  String.raw`\[(?:endruby|resetfont|resetstyle|wait\b[^\]]*|wt|cm|er|ct|np|lr|pcm|plc|rt|r|l|p)\]`, // KiriKiri / Tyrano pauses & inline markers
+  String.raw`\[(?:emb|font|style|ch)\s+[^\]]+\]`, // KiriKiri / Tyrano expressions & font changes
+  String.raw`\[[A-Za-z_][A-Za-z0-9_.]*\]`, // Ren'Py [player_name] interpolation variables
+  String.raw`\{(?:\/?(?:b|i|u|s|w|p|nw|fast|plain|cps=[^}]*)|(?:color|size|alpha|font|outlinecolor)=[^}]*|\/(?:color|size|alpha|font|outlinecolor))\}`, // Ren'Py inline text tags
+];
+
+const ADV_COMBINED_REGEX_G = new RegExp(
+  [...CONTROL_CODE_PATTERNS, ...ADV_CONTROL_CODE_PATTERNS].map((p) => `(${p})`).join('|'),
+  'g',
+);
 
 const COMBINED_SOURCE = CONTROL_CODE_PATTERNS.map((p) => `(${p})`).join('|');
 const COMBINED_REGEX_G = new RegExp(COMBINED_SOURCE, 'g');
@@ -28,9 +37,14 @@ const COMBINED_FULL_REGEX = new RegExp(`^(?:${COMBINED_SOURCE})$`);
 
 const BREAK_AFTER_CHARS = new Set(Array.from('，。！？、；：…」』）~～♥♡ '));
 
-export function protectControlCodes(text: string): { masked: string; tags: string[] } {
+export function protectControlCodes(
+  text: string,
+  mode: 'rpgm' | 'adv' = 'rpgm',
+): { masked: string; tags: string[] } {
   const tags: string[] = [];
-  const masked = text.replace(COMBINED_REGEX_G, (match) => {
+  const regex = mode === 'adv' ? ADV_COMBINED_REGEX_G : COMBINED_REGEX_G;
+  regex.lastIndex = 0;
+  const masked = text.replace(regex, (match) => {
     const idx = tags.length;
     tags.push(match);
     return `__TAG_${idx}__`;

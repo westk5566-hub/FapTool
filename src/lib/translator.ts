@@ -433,12 +433,19 @@ export async function translateEntries(
     batches.push({ mode: 'r18', batch: storyPending.slice(i, i + bsize) });
   }
 
+  const hasAdvTags = (t: string): boolean =>
+    /\[(?:ruby\s+[^\]]+|emb\s+[^\]]+|font\s+[^\]]+|style\s+[^\]]+|ch\s+[^\]]+|wait\b[^\]]*|endruby|resetfont|resetstyle|wt|cm|er|ct|np|lr|pcm|plc|rt|r|l|p|[A-Za-z_][A-Za-z0-9_.]*)\]|\{(?:\/?(?:b|i|u|s|w|p|nw|fast|plain|cps=[^}]*)|(?:color|size|alpha|font|outlinecolor)=[^}]*|\/(?:color|size|alpha|font|outlinecolor))\}/i.test(
+      t,
+    );
+  const codeMode = (entry: TextEntry): 'rpgm' | 'adv' =>
+    entry.engineMode ?? (hasAdvTags(entry.text) ? 'adv' : 'rpgm');
+
   const translateSingleOnEndpoint = async (
     entry: TextEntry,
     sysPrompt: string,
     ep: { apiBase: string; getKey: () => string; model: string; reasoningEffort: string; label: string },
   ): Promise<{ src: string; dst: string }> => {
-    const { masked, tags } = protectControlCodes(entry.text);
+    const { masked, tags } = protectControlCodes(entry.text, codeMode(entry));
     let lastReason = `${ep.label} 翻譯失敗`;
     // Layer 1: plain text without JSON wrapper
     try {
@@ -506,7 +513,7 @@ export async function translateEntries(
       const maskedItems: Array<{ id: number; text: string }> = [];
       const tagsMap = new Map<number, string[]>();
       batch.forEach((entry, idx) => {
-        const { masked, tags } = protectControlCodes(entry.text);
+        const { masked, tags } = protectControlCodes(entry.text, codeMode(entry));
         maskedItems.push({ id: idx, text: masked });
         tagsMap.set(idx, tags);
       });
@@ -649,7 +656,7 @@ export async function translateEntries(
             const fbMasked: Array<{ id: number; text: string }> = [];
             const fbTags = new Map<number, string[]>();
             fbEntries.forEach((entry, idx) => {
-              const { masked, tags } = protectControlCodes(entry.text);
+              const { masked, tags } = protectControlCodes(entry.text, codeMode(entry));
               fbMasked.push({ id: idx, text: masked });
               fbTags.set(idx, tags);
             });
@@ -770,7 +777,8 @@ export async function translateEntries(
         const polishItems: Array<{ id: number; text: string }> = [];
         const polishTags = new Map<number, string[]>();
         translatedItems.forEach((item, idx) => {
-          const { masked, tags } = protectControlCodes(item.dst);
+          const modeHint: 'rpgm' | 'adv' = hasAdvTags(item.src) || hasAdvTags(item.dst) ? 'adv' : 'rpgm';
+          const { masked, tags } = protectControlCodes(item.dst, modeHint);
           const cleanLen = masked.replace(/__TAG_\d+__/g, '').replace(/\s+/g, '').length;
           if (cleanLen >= 6 || (cleanLen >= 4 && /[♥♡]/.test(masked))) {
             polishIndices.push(idx);
@@ -903,8 +911,12 @@ export async function polishSingleWithAi(
     config.targetLang,
     config.glossary,
   );
-  const { masked: maskedSrc } = protectControlCodes(sourceText);
-  const { masked: maskedDst, tags: tagsDst } = protectControlCodes(currentTranslation);
+  const advTagTestRe =
+    /\[(?:ruby\s+[^\]]+|emb\s+[^\]]+|font\s+[^\]]+|style\s+[^\]]+|ch\s+[^\]]+|wait\b[^\]]*|endruby|resetfont|resetstyle|wt|cm|er|ct|np|lr|pcm|plc|rt|r|l|p|[A-Za-z_][A-Za-z0-9_.]*)\]|\{(?:\/?(?:b|i|u|s|w|p|nw|fast|plain|cps=[^}]*)|(?:color|size|alpha|font|outlinecolor)=[^}]*|\/(?:color|size|alpha|font|outlinecolor))\}/i;
+  const polishCodeMode: 'rpgm' | 'adv' =
+    advTagTestRe.test(sourceText) || advTagTestRe.test(currentTranslation) ? 'adv' : 'rpgm';
+  const { masked: maskedSrc } = protectControlCodes(sourceText, polishCodeMode);
+  const { masked: maskedDst, tags: tagsDst } = protectControlCodes(currentTranslation, polishCodeMode);
   const raw = await callChatCompletion({
     apiBase,
     apiKey,
@@ -925,8 +937,8 @@ export async function polishSingleWithAi(
   return polished;
 }
 
-function effectiveTextLength(text: string): number {
-  const { masked } = protectControlCodes(text);
+function effectiveTextLength(text: string, engineMode?: 'rpgm' | 'adv'): number {
+  const { masked } = protectControlCodes(text, engineMode ?? 'rpgm');
   return masked.replace(/__TAG_\d+__/g, '').replace(/\s+/g, '').length;
 }
 
@@ -937,7 +949,7 @@ export function selectR18PreviewSamples(entries: TextEntry[], count = 3): TextEn
   const seen = new Set<string>();
   const r18Sorted = entries
     .filter((e) => e.category === 'r18')
-    .sort((a, b) => effectiveTextLength(b.text) - effectiveTextLength(a.text));
+    .sort((a, b) => effectiveTextLength(b.text, b.engineMode) - effectiveTextLength(a.text, a.engineMode));
 
   const picked: TextEntry[] = [];
   for (const e of r18Sorted) {
@@ -951,7 +963,7 @@ export function selectR18PreviewSamples(entries: TextEntry[], count = 3): TextEn
   if (picked.length < count) {
     const dlgSorted = entries
       .filter((e) => e.category === 'dialogue')
-      .sort((a, b) => effectiveTextLength(b.text) - effectiveTextLength(a.text));
+      .sort((a, b) => effectiveTextLength(b.text, b.engineMode) - effectiveTextLength(a.text, a.engineMode));
     for (const e of dlgSorted) {
       if (picked.length >= count) break;
       if (!seen.has(e.text)) {
@@ -986,7 +998,7 @@ export async function previewR18Samples(
   const maskedItems: Array<{ id: number; text: string }> = [];
   const tagsMap = new Map<number, string[]>();
   samples.forEach((entry, idx) => {
-    const { masked, tags } = protectControlCodes(entry.text);
+    const { masked, tags } = protectControlCodes(entry.text, entry.engineMode ?? 'rpgm');
     maskedItems.push({ id: idx, text: masked });
     tagsMap.set(idx, tags);
   });
@@ -1066,7 +1078,8 @@ export async function previewR18Samples(
     const pItems: Array<{ id: number; text: string }> = [];
     const pTags = new Map<number, string[]>();
     outTexts.forEach((zh, idx) => {
-      const { masked, tags } = protectControlCodes(zh);
+      const modeHint = samples[idx]?.engineMode ?? 'rpgm';
+      const { masked, tags } = protectControlCodes(zh, modeHint);
       pItems.push({ id: idx, text: masked });
       pTags.set(idx, tags);
     });
@@ -1107,12 +1120,12 @@ export async function polishExistingEntries(
   progressCb?: ProgressCallback,
   stopSignal?: StopSignal,
 ): Promise<number> {
-  const targets: Array<[string, string]> = [];
+  const targets: Array<{ src: string; dst: string; mode: 'rpgm' | 'adv' }> = [];
   for (const e of entries) {
     if (e.category === 'dialogue' || e.category === 'r18') {
       const zh = cache.get(e.text, config.targetLang);
       if (zh && zh.trim()) {
-        targets.push([e.text, zh]);
+        targets.push({ src: e.text, dst: zh, mode: e.engineMode ?? 'rpgm' });
       }
     }
   }
@@ -1142,7 +1155,7 @@ export async function polishExistingEntries(
   const nextKey = () => keys[keyCursor++ % keys.length];
 
   const bsize = Math.max(1, config.batchSize);
-  const batches: Array<Array<[string, string]>> = [];
+  const batches: Array<Array<{ src: string; dst: string; mode: 'rpgm' | 'adv' }>> = [];
   for (let i = 0; i < targets.length; i += bsize) {
     batches.push(targets.slice(i, i + bsize));
   }
@@ -1157,8 +1170,8 @@ export async function polishExistingEntries(
       const batch = batches[nextIdx++];
       const itemsPayload: Array<{ id: number; text: string }> = [];
       const tagsMap = new Map<number, string[]>();
-      batch.forEach(([, zh], idx) => {
-        const { masked, tags } = protectControlCodes(zh);
+      batch.forEach((item, idx) => {
+        const { masked, tags } = protectControlCodes(item.dst, item.mode);
         itemsPayload.push({ id: idx, text: masked });
         tagsMap.set(idx, tags);
       });
@@ -1182,7 +1195,7 @@ export async function polishExistingEntries(
           batch.map((_, i) => i),
         );
         const polishedPairs: Array<[string, string]> = [];
-        batch.forEach(([src, prevZh], idx) => {
+        batch.forEach(({ src, dst: prevZh }, idx) => {
           const candidate = restoreControlCodes(idMap.get(idx) ?? '', tagsMap.get(idx) ?? []);
           const check = validateTranslation(src, candidate, config.targetLang);
           if (check.ok) {

@@ -36,11 +36,12 @@ export function renderPortalHtml(
     const hasCover = Boolean(g.has_cover);
     const coverVer = Number(g.cover_ver || 0);
 
-    const isDesktopUnity = engine === 'Unity-Mono' || engine === 'Unity-IL2CPP';
     const isWebGlUnity = engine === 'Unity-WebGL';
+    const isTyrano = engine === 'TyranoScript';
+    const isDesktopAdv = engine === 'KiriKiri' || engine === 'RenPy' || engine === 'Artemis';
 
     let saveCount = 0;
-    if (exists && g.game_dir && !isDesktopUnity && !isWebGlUnity) {
+    if (exists && g.game_dir && !isWebGlUnity && !isTyrano && !isDesktopAdv) {
       try {
         saveCount = listSaveSlots(g.game_dir).slots.length;
       } catch {
@@ -52,11 +53,13 @@ export function renderPortalHtml(
       ? `<img class="card-cover" src="/cover/${gid}?v=${coverVer}" alt="${title}" loading="lazy" referrerpolicy="no-referrer" />`
       : `<div class="card-cover placeholder">${engine}</div>`;
 
-    const metaParts = isDesktopUnity
-      ? [engine, `已譯 ${cached} 句`, 'PC 本機執行（支援 XUnity 即時翻譯）']
-      : isWebGlUnity
-        ? [engine, `已譯 ${cached} 句`, '瀏覽器 WebGL']
-        : [engine, `已譯 ${cached} 句`, `電腦存檔 ${saveCount} 筆`];
+    const metaParts = isWebGlUnity
+      ? ['Unity WebGL', '雲端瀏覽器遊玩']
+      : isTyrano
+        ? ['TyranoScript', `已譯 ${cached} 句`, 'HTML5 雲端遊玩']
+        : isDesktopAdv
+          ? [engine, `已譯 ${cached} 句`, '桌面 ADV 遊戲']
+          : [engine, `已譯 ${cached} 句`, `電腦存檔 ${saveCount} 筆`];
     if (rjCode) metaParts.unshift(rjCode);
     const metaLine = exists
       ? metaParts.join(' · ')
@@ -64,8 +67,8 @@ export function renderPortalHtml(
 
     const actionBtn = !exists
       ? '<span class="play-btn disabled">目錄無效</span>'
-      : isDesktopUnity
-        ? '<span class="play-btn disabled">限 PC 執行</span>'
+      : isDesktopAdv
+        ? '<span class="play-btn disabled">桌面本機遊玩</span>'
         : `<a class="play-btn" href="/play/${gid}/">開始遊玩</a>`;
 
     const searchData = escapeHtml(`${g.title || ''} ${g.rj_code || ''} ${g.engine || ''}`.toLowerCase());
@@ -350,7 +353,7 @@ export function renderPortalHtml(
       連線入口：${escapeHtml(opts.remoteHttpsUrl || baseUrl)}
     </div>
     <div class="search-bar">
-      <input type="search" id="portal-search" placeholder="搜尋遊戲名稱或 RJ 編號（按 / 快速搜尋）..." aria-label="搜尋遊戲" />
+      <input type="search" id="portal-search" placeholder="搜尋遊戲名稱或 RJ / VJ 編號..." aria-label="搜尋遊戲" />
     </div>
     <div id="portal-list">${cardsBlock}</div>
   </main>
@@ -452,6 +455,117 @@ export function renderPlayShellHtml(
 ): string {
   const safeGid = escapeHtml(gid);
   const safeTitle = escapeHtml(title || 'FapTool Game');
+  if (opts.engine === 'Unity-WebGL' || opts.engine === 'TyranoScript') {
+    return `<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <title>${safeTitle} · FapTool</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; overscroll-behavior: none; background: #000;
+      font-family: "Plus Jakarta Sans", "Noto Sans TC", system-ui, sans-serif;
+    }
+    #game-frame {
+      position: fixed; inset: 0; width: 100%; height: 100%;
+      border: none; background: #000; z-index: 1;
+    }
+    #unity-cloud-dock {
+      position: fixed;
+      top: calc(10px + env(safe-area-inset-top, 0px));
+      left: calc(10px + env(safe-area-inset-left, 0px));
+      z-index: 999999;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .cloud-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-height: 44px; padding: 0 14px; border-radius: 22px;
+      border: 1px solid rgba(255,255,255,0.22);
+      background: rgba(11,13,18,0.82); color: #f3f4f6;
+      font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none;
+      backdrop-filter: blur(8px);
+    }
+    .cloud-btn:hover { background: rgba(30,41,59,0.92); }
+    #cloud-toast {
+      position: fixed;
+      left: 50%;
+      bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%) translateY(10px);
+      z-index: 999999;
+      padding: 10px 16px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      color: #f8fafc;
+      font-size: 13px;
+      max-width: calc(100vw - 32px);
+      text-align: center;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 160ms ease, transform 160ms ease;
+    }
+    #cloud-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  </style>
+</head>
+<body>
+  <iframe id="game-frame" src="/game/${safeGid}/" allow="autoplay; fullscreen; gamepad" allowfullscreen></iframe>
+  <div id="unity-cloud-dock">
+    <a class="cloud-btn" href="/lan/">← 書庫</a>
+    <button type="button" class="cloud-btn" id="btn-unity-fs">全螢幕</button>
+  </div>
+  <div id="cloud-toast" role="status" aria-live="polite"></div>
+  <script>
+    (function () {
+      var btn = document.getElementById('btn-unity-fs');
+      var frame = document.getElementById('game-frame');
+      var toast = document.getElementById('cloud-toast');
+      var toastTimer = null;
+      function showToast(msg) {
+        if (!toast) return;
+        toast.textContent = msg;
+        toast.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { toast.classList.remove('show'); }, 3200);
+      }
+      function syncFsLabel() {
+        if (!btn) return;
+        btn.textContent = document.fullscreenElement ? '退出全螢幕' : '全螢幕';
+      }
+      document.addEventListener('fullscreenchange', syncFsLabel);
+      if (btn) {
+        btn.addEventListener('click', function () {
+          if (document.fullscreenElement) {
+            document.exitFullscreen().catch(function () {});
+          } else if (document.documentElement.requestFullscreen) {
+            document.documentElement.requestFullscreen().catch(function () {
+              showToast('目前瀏覽器限制全螢幕，可點選分享「加入主畫面」以全螢幕遊玩');
+            });
+          } else {
+            showToast('iOS Safari 請點選分享 →「加入主畫面」即可全螢幕遊玩');
+          }
+        });
+      }
+      if (frame) {
+        frame.addEventListener('load', function () {
+          try { frame.contentWindow && frame.contentWindow.focus(); } catch (_) {}
+        });
+      }
+    })();
+  </script>
+</body>
+</html>`;
+  }
   const initialSaves = Number(opts.initialSaveCount || 0);
   const engineLabel = escapeHtml(opts.engine || 'MV/MZ');
   return `<!DOCTYPE html>

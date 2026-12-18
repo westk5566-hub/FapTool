@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 
+import { decodeScriptBuffer, extractAdvEntries, patchAdvGame, restoreAdvGame } from './advParser';
 import { getCachePath, TranslationCache } from './cache';
 import { DEFAULT_CONFIG, loadConfig, saveConfig } from './configManager';
 import { protectControlCodes, restoreControlCodes, wrapRpgmText } from './controlCodes';
@@ -3169,336 +3170,435 @@ test('v2.9.6 LAN & External connectivity rewrite: physical NIC ranking, non-pref
   }
 });
 
-test('Unity game support: Mono/IL2CPP/WebGL detection, Rich Text protection, multi-format extract/patch/restore, and XUnity live bridge', async () => {
+test('Unity WebGL cloud-play only: WebGL detection, clean cloud play shell, and complete removal of Unity translation/BepInEx/XUnity', async () => {
   const {
-    discoverUnityGames,
-    extractUnityEntries,
-    extractUnityTerms,
-    FAPTOOL_XUNITY_DICT_FILE,
-    hasUnityBackup,
-    inspectUnityGame,
-    patchUnityGame,
-    restoreUnityGame,
+    discoverUnityWebGlGames,
+    inspectUnityWebGlGame,
+    isUnityWebGlDir,
+    isUnityWebGlEngine,
   } = await import('./unityParser');
-  const {
-    computeUnityBridgeToken,
-    configureXUnityBridge,
-    parseBepInExBeArtifactUrl,
-    readBepInExLogSummary,
-    selectBepInExIl2CppAsset,
-    selectBepInExMonoAsset,
-    selectXUnityAsset,
-    translateUnityLiveText,
-    upsertIniValues,
-    verifyUnityBridgeToken,
-  } = await import('./unityBridge');
-  const { detectEngine, findWebRoot, readGameTitle } = await import('./library');
-  const { getCachePath, TranslationCache } = await import('./cache');
-  const { protectControlCodes, restoreControlCodes } = await import('./controlCodes');
-  const { validateTranslation } = await import('./qualityGuard');
+  const { detectEngine, findWebRoot, GameLibrary, readGameTitle } = await import('./library');
+  const { renderPlayShellHtml, renderPortalHtml } = await import('./lanPortal');
+  const { protectControlCodes } = await import('./controlCodes');
 
-  // 1. Unity Rich Text & C# format placeholder protection
-  const richSrc = '<color=#ff88cc><b>{playerName}</b></color>、{0}ポイント獲得した！';
-  const { masked, tags } = protectControlCodes(richSrc);
-  assert.ok(tags.includes('<color=#ff88cc>'));
-  assert.ok(tags.includes('<b>'));
-  assert.ok(tags.includes('{playerName}'));
-  assert.ok(tags.includes('</b>'));
-  assert.ok(tags.includes('</color>'));
-  assert.ok(tags.includes('{0}'));
-  const restoredRich = restoreControlCodes(masked.replace('ポイント獲得した！', '點數獲得了！'), tags);
-  assert.equal(restoredRich, '<color=#ff88cc><b>{playerName}</b></color>、{0}點數獲得了！');
-  assert.equal(validateTranslation(richSrc, restoredRich, '繁體中文').ok, true);
-
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-unity-'));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-unity-cloud-'));
   try {
-    // 2. Build a realistic Unity-Mono x64 game fixture with StreamingAssets + BepInEx
-    const monoDir = path.join(tmpRoot, 'RJ987654_SakuraQuest');
-    const monoDataDir = path.join(monoDir, 'SakuraQuest_Data');
-    const streamDir = path.join(monoDataDir, 'StreamingAssets');
-    const xunityTextDir = path.join(monoDir, 'BepInEx', 'Translation', 'zh-TW', 'Text');
-    fs.mkdirSync(streamDir, { recursive: true });
-    fs.mkdirSync(path.join(monoDir, 'BepInEx', 'core'), { recursive: true });
-    fs.mkdirSync(path.join(monoDir, 'BepInEx', 'plugins', 'XUnity.AutoTranslator'), { recursive: true });
-    fs.mkdirSync(xunityTextDir, { recursive: true });
-
-    // Minimal valid PE x64 header for SakuraQuest.exe
-    const peBuf = Buffer.alloc(256, 0);
-    peBuf.write('MZ', 0, 'ascii');
-    peBuf.writeUInt32LE(0x80, 0x3c);
-    peBuf.write('PE\0\0', 0x80, 'ascii');
-    peBuf.writeUInt16LE(0x8664, 0x84); // x64
-    fs.writeFileSync(path.join(monoDir, 'SakuraQuest.exe'), peBuf);
-    fs.writeFileSync(
-      path.join(monoDataDir, 'globalgamemanagers'),
-      Buffer.concat([Buffer.from([0, 0, 0]), Buffer.from('2022.3.18f1', 'latin1'), Buffer.from([0, 0])]),
-    );
-    fs.writeFileSync(path.join(monoDir, 'BepInEx', 'core', 'BepInEx.dll'), 'mock');
-    fs.writeFileSync(
-      path.join(monoDir, 'BepInEx', 'plugins', 'XUnity.AutoTranslator', 'XUnity.AutoTranslator.Plugin.Core.dll'),
-      'mock',
-    );
-
-    // Static files: JSON, CSV, XML, NANI, PO, XUnity TXT
-    const jsonPath = path.join(streamDir, 'dialogue.json');
-    fs.writeFileSync(
-      jsonPath,
-      JSON.stringify(
-        {
-          id: 'ch01_001',
-          bgm: 'town_theme.ogg',
-          sprite: 'heroine_smile.png',
-          speaker: 'サクラ',
-          text: '<color=#ff6699>おはようございます、先輩！</color>',
-        },
-        null,
-        2,
-      ),
-      'utf8',
-    );
-
-    const csvPath = path.join(streamDir, 'story.csv');
-    fs.writeFileSync(
-      csvPath,
-      ['Command,Arg1,Voice,Text', 'Text,sakura,vo_01,"今日は、すごく気持ちいいね！"'].join('\r\n'),
-      'utf8',
-    );
-
-    const xmlPath = path.join(streamDir, 'ui.xml');
-    fs.writeFileSync(xmlPath, '<root><btn id="start">はじめから</btn></root>', 'utf8');
-
-    const naniPath = path.join(streamDir, 'chapter1.nani');
-    fs.writeFileSync(naniPath, '@bgm MainTheme\n# Start\n; comment\nSakura: ずっと待ってたんだよ。\n', 'utf8');
-
-    const poPath = path.join(streamDir, 'messages.po');
-    fs.writeFileSync(poPath, 'msgid "設定を開く"\nmsgstr ""\n', 'utf8');
-
-    const xtxtPath = path.join(xunityTextDir, '_AutoGeneratedTranslations.txt');
-    fs.writeFileSync(xtxtPath, '// auto\nセーブ完了\\n続けますか？=セーブ完了\\n続けますか？\n', 'utf8');
-
-    // 3. Build Unity-IL2CPP & Unity-WebGL fixtures
-    const il2cppDir = path.join(tmpRoot, 'Il2CppGame');
-    fs.mkdirSync(path.join(il2cppDir, 'Il2CppGame_Data', 'il2cpp_data'), { recursive: true });
-    fs.writeFileSync(path.join(il2cppDir, 'Il2CppGame_Data', 'globalgamemanagers'), '2021.3.21f1');
-    fs.writeFileSync(path.join(il2cppDir, 'GameAssembly.dll'), 'mock');
-
+    // 1. Unity WebGL fixture (supported for cloud play)
     const webglDir = path.join(tmpRoot, 'WebGlDemo');
     fs.mkdirSync(path.join(webglDir, 'Build'), { recursive: true });
-    fs.writeFileSync(path.join(webglDir, 'index.html'), '<html><head><title>Unity WebGL Player | StarGarden</title></head></html>');
+    fs.writeFileSync(
+      path.join(webglDir, 'index.html'),
+      '<html><head><title>Unity WebGL Player | StarGarden</title></head><body><canvas id="unity-canvas"></canvas></body></html>',
+      'utf8',
+    );
     fs.writeFileSync(path.join(webglDir, 'Build', 'StarGarden.wasm.gz'), 'mock');
 
-    // Verify detection & discovery
-    const monoInfo = inspectUnityGame(monoDir);
-    assert.ok(monoInfo);
-    assert.equal(monoInfo.engine, 'Unity-Mono');
-    assert.equal(monoInfo.arch, 'x64');
-    assert.equal(monoInfo.unityVersion, '2022.3.18f1');
-    assert.equal(monoInfo.hasBepInEx, true);
-    assert.equal(monoInfo.hasXUnity, true);
-    assert.equal(monoInfo.staticFiles.length, 6);
+    // 2. Desktop Unity IL2CPP fixture (MUST NOT be detected or treated as translatable)
+    const il2cppDir = path.join(tmpRoot, 'DesktopIl2Cpp');
+    fs.mkdirSync(path.join(il2cppDir, 'DesktopIl2Cpp_Data', 'il2cpp_data'), { recursive: true });
+    fs.writeFileSync(path.join(il2cppDir, 'GameAssembly.dll'), 'mock');
 
-    assert.equal(detectEngine(monoDir), 'Unity-Mono');
-    assert.equal(readGameTitle(monoDir), 'SakuraQuest');
-    assert.equal(detectEngine(il2cppDir), 'Unity-IL2CPP');
+    const webglInfo = inspectUnityWebGlGame(webglDir);
+    assert.ok(webglInfo);
+    assert.equal(webglInfo.engine, 'Unity-WebGL');
+    assert.equal(webglInfo.title, 'StarGarden');
+    assert.equal(isUnityWebGlDir(webglDir), true);
+    assert.equal(isUnityWebGlEngine('Unity-WebGL'), true);
+    assert.equal(isUnityWebGlEngine('MZ'), false);
+
     assert.equal(detectEngine(webglDir), 'Unity-WebGL');
     assert.equal(readGameTitle(webglDir), 'StarGarden');
     assert.equal(findWebRoot(webglDir), webglDir);
 
-    const discovered = discoverUnityGames([tmpRoot], 2);
-    assert.equal(discovered.length, 3);
+    // Desktop Unity MUST be ignored
+    assert.equal(inspectUnityWebGlGame(il2cppDir), null);
+    assert.equal(isUnityWebGlDir(il2cppDir), false);
+    assert.equal(detectEngine(il2cppDir), 'Unknown');
 
-    // 4. Verify extraction protects technical keys/columns and extracts all 6 formats
-    const entries = extractUnityEntries(monoDir);
-    const texts = entries.map((e) => e.text);
-    assert.ok(texts.includes('サクラ'));
-    assert.ok(texts.includes('<color=#ff6699>おはようございます、先輩！</color>'));
-    assert.ok(texts.includes('今日は、すごく気持ちいいね！'));
-    assert.ok(texts.includes('はじめから'));
-    assert.ok(texts.includes('ずっと待ってたんだよ。'));
-    assert.ok(texts.includes('設定を開く'));
-    assert.ok(texts.includes('セーブ完了\n続けますか？'));
-    // Technical keys & asset names must NEVER be extracted
-    assert.equal(texts.includes('ch01_001'), false);
-    assert.equal(texts.includes('town_theme.ogg'), false);
-    assert.equal(texts.includes('heroine_smile.png'), false);
-    assert.equal(texts.includes('vo_01'), false);
+    const discovered = discoverUnityWebGlGames([tmpRoot], 2);
+    assert.equal(discovered.length, 1);
+    assert.equal(discovered[0].engine, 'Unity-WebGL');
+    assert.equal(discovered[0].name, 'StarGarden');
 
-    const terms = extractUnityTerms(monoDir);
-    assert.ok(terms.includes('サクラ'));
+    // 3. Portal card & dedicated Unity WebGL cloud play shell
+    const lib = new GameLibrary(path.join(tmpRoot, 'library.json'), path.join(tmpRoot, 'covers'));
+    const entry = lib.registerGame(webglDir);
+    assert.equal(entry.engine, 'Unity-WebGL');
 
-    // 5. Patch all static formats + XUnity dictionary + verify atomic backup & restore
-    const translations: Record<string, string> = {
-      'サクラ': '櫻',
-      '<color=#ff6699>おはようございます、先輩！</color>': '<color=#ff6699>早安，學長！</color>',
-      '今日は、すごく気持ちいいね！': '今天感覺超棒的呢！',
-      'はじめから': '從頭開始',
-      'ずっと待ってたんだよ。': '我一直在等你喔。',
-      '設定を開く': '開啟設定',
-      'セーブ完了\n続けますか？': '存檔完成\n要繼續嗎？',
-    };
+    const portalHtml = renderPortalHtml(lib, 'http://192.168.1.10:3000/lan/');
+    assert.ok(portalHtml.includes('StarGarden'));
+    assert.ok(portalHtml.includes('Unity WebGL'));
+    assert.ok(portalHtml.includes(`/play/${entry.id}/`));
+    assert.equal(portalHtml.includes('XUnity'), false);
+    assert.equal(portalHtml.includes('限 PC 執行'), false);
 
-    const patchRes = patchUnityGame(monoDir, translations, { createBackup: true, targetLang: '繁體中文' });
-    assert.equal(patchRes.strings_replaced, 7);
-    assert.equal(patchRes.xunity_exported, 7);
-    assert.equal(hasUnityBackup(monoDir), true);
+    const webglShell = renderPlayShellHtml(entry.id, entry.title, { engine: 'Unity-WebGL' });
+    assert.ok(webglShell.includes(`/game/${entry.id}/`));
+    assert.ok(webglShell.includes('unity-cloud-dock'));
+    assert.equal(webglShell.includes('__r18_save_sync.js'), false);
 
-    const patchedJson = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-    assert.equal(patchedJson.id, 'ch01_001');
-    assert.equal(patchedJson.bgm, 'town_theme.ogg');
-    assert.equal(patchedJson.speaker, '櫻');
-    assert.equal(patchedJson.text, '<color=#ff6699>早安，學長！</color>');
-    assert.ok(fs.readFileSync(csvPath, 'utf8').includes('今天感覺超棒的呢！'));
-    assert.ok(fs.readFileSync(xmlPath, 'utf8').includes('>從頭開始<'));
-    assert.ok(fs.readFileSync(naniPath, 'utf8').includes('Sakura: 我一直在等你喔。'));
-    assert.ok(fs.readFileSync(poPath, 'utf8').includes('msgstr "開啟設定"'));
-    assert.ok(fs.readFileSync(xtxtPath, 'utf8').includes('セーブ完了\\n続けますか？=存檔完成\\n要繼續嗎？'));
-    assert.ok(fs.existsSync(path.join(xunityTextDir, FAPTOOL_XUNITY_DICT_FILE)));
+    const rpgShell = renderPlayShellHtml('rpg_demo', 'RPG Demo', { engine: 'MZ', initialSaveCount: 2 });
+    assert.ok(rpgShell.includes('/game/rpg_demo/'));
+    assert.equal(rpgShell.includes('unity-cloud-dock'), false);
 
-    // Re-extracting after patching MUST read from backup so original source text stays stable
-    const reExtracted = extractUnityEntries(monoDir).map((e) => e.text);
-    assert.ok(reExtracted.includes('はじめから'));
+    // 4. Verify all Unity translation / BepInEx / XUnity code & routes are completely removed
+    const repoRoot = path.resolve(process.cwd());
+    assert.equal(fs.existsSync(path.join(repoRoot, 'src', 'lib', 'unityBridge.ts')), false);
 
-    // Restore must cleanly revert all static files and remove generated _FapToolTranslations.txt
-    const restored = restoreUnityGame(monoDir);
-    assert.equal(restored.ok, true);
-    assert.equal(JSON.parse(fs.readFileSync(jsonPath, 'utf8')).speaker, 'サクラ');
-    assert.equal(fs.existsSync(path.join(xunityTextDir, FAPTOOL_XUNITY_DICT_FILE)), false);
+    const serverSrc = fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8');
+    assert.equal(serverSrc.includes('/api/unity/'), false);
+    assert.equal(serverSrc.includes('unityBridge'), false);
+    assert.equal(/xunity|bepinex/i.test(serverSrc), false);
 
-    // 6. XUnity.AutoTranslator bridge configuration + HMAC token + live translation
-    const instanceId = 'ft_unity_test_instance_123456';
-    const gameId = 'u123456789';
-    const tok = computeUnityBridgeToken(instanceId, gameId);
-    assert.equal(verifyUnityBridgeToken(instanceId, gameId, tok), true);
-    // Legacy tolerance when XUnity appends ?from=ja onto query-param token
-    assert.equal(verifyUnityBridgeToken(instanceId, gameId, `${tok}?from=ja`), true);
-    assert.equal(verifyUnityBridgeToken(instanceId, gameId, 'wrong_token'), false);
+    const htmlSrc = fs.readFileSync(path.join(repoRoot, 'web_ui', 'index.html'), 'utf8');
+    assert.equal(htmlSrc.includes('unity-bridge-panel'), false);
+    assert.equal(htmlSrc.includes('/api/unity/'), false);
+    assert.equal(/xunity|bepinex|launchUnityExe/i.test(htmlSrc), false);
 
-    const mergedIni = upsertIniValues('; existing comment\n[Custom]\nFoo=Bar\n', {
-      Service: { Endpoint: 'CustomTranslate' },
-      Custom: { Url: 'http://127.0.0.1:3000/api/unity/translate' },
-    });
-    assert.ok(mergedIni.includes('; existing comment'));
-    assert.ok(mergedIni.includes('Foo=Bar'));
-    assert.ok(mergedIni.includes('Endpoint=CustomTranslate'));
-
-    // Seed cache & configure bridge
-    const cache = new TranslationCache(getCachePath(monoDir));
-    cache.set('キャッシュ済み', '繁體中文', '已快取譯文', 'gemini-3.8-flash');
-
-    const bridgeCfg = configureXUnityBridge({
-      gameDir: monoDir,
-      gameId,
-      instanceId,
-      port: 3000,
-      targetLang: '繁體中文',
-    });
-    assert.ok(fs.existsSync(bridgeCfg.config_path));
-    assert.equal(bridgeCfg.exported_count, 1);
-    assert.equal(bridgeCfg.endpoint_url.includes('?'), false); // MUST have zero '?' so XUnity's "{0}?from=..." works
-    const iniBody = fs.readFileSync(bridgeCfg.config_path, 'utf8');
-    assert.ok(iniBody.includes('Endpoint=CustomTranslate'));
-    assert.ok(iniBody.includes('OverrideFont=Microsoft JhengHei'));
-    assert.ok(iniBody.includes('FallbackFontTextMeshPro=Microsoft JhengHei'));
-    assert.ok(iniBody.includes('EnableShortDelay=True'));
-    assert.ok(iniBody.includes('EnableUIElements=True'));
-    assert.ok(iniBody.includes('EnableBatching=False'));
-    assert.ok(iniBody.includes(`/api/unity/translate/${gameId}/${tok}`));
-    assert.equal(inspectUnityGame(monoDir)?.xunityBridgeConfigured, true);
-
-    // Verify BepInEx LogOutput.log parser
-    fs.writeFileSync(
-      path.join(monoDir, 'BepInEx', 'LogOutput.log'),
-      '[Message:   BepInEx] BepInEx 6.0.0-be.793 - NatsunoAto\n[Info   :   BepInEx] Loading [XUnity Auto Translator 5.6.4]\n[Info   :XUnity.AutoTranslator] Initialized CustomTranslate\n',
-      'utf8',
-    );
-    const logSum = readBepInExLogSummary(monoDir);
-    assert.equal(logSum.log_exists, true);
-    assert.equal(logSum.bepinex_version, '6.0.0-be.793');
-    assert.equal(logSum.xunity_loaded, true);
-    assert.equal(logSum.endpoint_ready, true);
-
-    // Live translate cache hit (zero network calls)
-    const liveHit = await translateUnityLiveText({
-      gameDir: monoDir,
-      gameId,
-      text: 'キャッシュ済み',
-      translatorConfig: {
-        apiBase: 'http://127.0.0.1:1',
-        apiKeys: ['AIzaTestKey1234567890'],
-        model: 'gemini-3.8-flash',
-        reasoningEffort: 'none',
-        targetLang: '繁體中文',
-        batchSize: 1,
-        concurrency: 1,
-        maxRetries: 1,
-        timeoutSec: 5,
-        temperature: 0.2,
-        glossary: {},
-        twoPass: false,
-        polishModel: 'gemini-4-hydrogen',
-        polishReasoningEffort: 'low',
-      },
-    });
-    assert.equal(liveHit.fromCache, true);
-    assert.equal(liveHit.translated, '已快取譯文');
-
-    // 7. BepInEx 6 IL2CPP (builds.bepinex.dev BE + multi-release GitHub v6.0.0-pre.2) & XUnity selectors
-    const beHtml = `
-      <a href="/artifacts/bepinex_be/733/BepInEx-Unity.IL2CPP-linux-x64-6.0.0-be.733+abc.zip">linux</a>
-      <a href="/artifacts/bepinex_be/733/BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.733+abc.zip">win64</a>
-      <a href="https://evil.example.com/BepInEx-Unity.IL2CPP-win-x86-6.0.0-be.733.zip">evil</a>
-    `;
-    const beWin64 = parseBepInExBeArtifactUrl(beHtml, 'x64');
-    assert.ok(beWin64);
-    assert.equal(beWin64.name, 'BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.733+abc.zip');
-    assert.equal(
-      beWin64.url,
-      'https://builds.bepinex.dev/artifacts/bepinex_be/733/BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.733+abc.zip',
-    );
-    assert.equal(parseBepInExBeArtifactUrl(beHtml, 'x86'), null); // rejects non-official host
-
-    const ghBepReleases = [
-      {
-        tag_name: 'v5.4.23.6',
-        prerelease: false,
-        assets: [
-          { name: 'BepInEx_linux_x64_5.4.23.6.zip', browser_download_url: 'https://github.com/a/1.zip' },
-          { name: 'BepInEx_win_x64_5.4.23.6.zip', browser_download_url: 'https://github.com/a/2.zip' },
-        ],
-      },
-      {
-        tag_name: 'v6.0.0-pre.2',
-        prerelease: true,
-        assets: [
-          { name: 'BepInEx-Unity.IL2CPP-linux-x64-6.0.0-pre.2.zip', browser_download_url: 'https://github.com/a/3.zip' },
-          { name: 'BepInEx-Unity.IL2CPP-win-x64-6.0.0-pre.2.zip', browser_download_url: 'https://github.com/a/4.zip' },
-          { name: 'BepInEx-Unity.IL2CPP-win-x86-6.0.0-pre.2.zip', browser_download_url: 'https://github.com/a/5.zip' },
-        ],
-      },
-    ];
-    assert.equal(selectBepInExIl2CppAsset(ghBepReleases, 'x64')?.name, 'BepInEx-Unity.IL2CPP-win-x64-6.0.0-pre.2.zip');
-    assert.equal(selectBepInExIl2CppAsset(ghBepReleases, 'x86')?.name, 'BepInEx-Unity.IL2CPP-win-x86-6.0.0-pre.2.zip');
-    assert.equal(selectBepInExMonoAsset(ghBepReleases, 'x64')?.name, 'BepInEx_win_x64_5.4.23.6.zip');
-
-    const ghXUnityReleases = [
-      {
-        tag_name: 'v5.6.4',
-        assets: [
-          { name: 'XUnity.AutoTranslator-BepInEx-5.6.4.zip', browser_download_url: 'https://github.com/b/1.zip' },
-          { name: 'XUnity.AutoTranslator-BepInEx-IL2CPP-5.6.4.zip', browser_download_url: 'https://github.com/b/2.zip' },
-        ],
-      },
-    ];
-    assert.equal(selectXUnityAsset(ghXUnityReleases, true)?.name, 'XUnity.AutoTranslator-BepInEx-IL2CPP-5.6.4.zip');
-    assert.equal(selectXUnityAsset(ghXUnityReleases, false)?.name, 'XUnity.AutoTranslator-BepInEx-5.6.4.zip');
+    // 5. Verify controlCodes remains pure RPG Maker MV/MZ
+    const rpgProtected = protectControlCodes('\\C[2]勇者\\N[1]\\C[0]');
+    assert.ok(rpgProtected.tags.includes('\\C[2]'));
+    assert.ok(rpgProtected.tags.includes('\\N[1]'));
+    const htmlNotMasked = protectControlCodes('<color=#ff88cc>{playerName}</color>');
+    assert.equal(htmlNotMasked.tags.length, 0);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
+test('ADV nukige engines (KiriKiri + XP3, TyranoScript, RenPy, Artemis): extract, protect tags, patch UTF-16LE/patch.xp3, portal, and restore', async () => {
+  const {
+    inspectXp3Archive,
+    extractXp3EntryBytes,
+    writeXp3Archive,
+    XP3_MAGIC,
+  } = await import('./xp3Archive');
+  const {
+    inspectAdvGame,
+    extractAdvEntries,
+    extractAdvTerms,
+    patchAdvGame,
+    restoreAdvGame,
+    collectAdvPatchFilesForZip,
+    decodeScriptBuffer,
+  } = await import('./advParser');
+  const { protectControlCodes, restoreControlCodes } = await import('./controlCodes');
+  const { validateTranslation } = await import('./qualityGuard');
+  const { detectEngine, findWebRoot, readGameTitle, GameLibrary } = await import('./library');
+  const { renderPlayShellHtml, renderPortalHtml } = await import('./lanPortal');
 
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-adv-engines-'));
+  try {
+    // 1. XP3 round-trip & encrypted-header guard
+    const rawXp3Path = path.join(tmpRoot, 'test_pack.xp3');
+    writeXp3Archive(rawXp3Path, [
+      {
+        name: 'scenario/scene1.ks',
+        data: Buffer.from('*start\r\n[ruby text="かんじ"]漢字[endruby]のテストです。[p]\r\n', 'utf16le'),
+      },
+    ]);
+    const parsedPack = inspectXp3Archive(rawXp3Path);
+    assert.equal(parsedPack.valid, true);
+    assert.equal(parsedPack.hasEncryptedHeader, false);
+    assert.equal(parsedPack.entries.length, 1);
+    const extracted = extractXp3EntryBytes(rawXp3Path, parsedPack.entries[0]);
+    assert.ok(extracted);
+    assert.ok(decodeScriptBuffer(extracted).text.includes('漢字[endruby]のテストです'));
 
+    // Encrypted / corrupted XP3 index offset beyond EOF should NOT crash
+    const encXp3 = path.join(tmpRoot, 'enc.xp3');
+    const badBuf = Buffer.alloc(32, 0xaa);
+    XP3_MAGIC.copy(badBuf, 0);
+    badBuf.writeBigUInt64LE(0xffffffffn, 11);
+    fs.writeFileSync(encXp3, badBuf);
+    const encInspect = inspectXp3Archive(encXp3);
+    assert.equal(encInspect.valid, false);
+    assert.equal(encInspect.hasEncryptedHeader, true);
 
+    // 2. KiriKiri (Miel / Black Lilith): loose .ks + unencrypted scenario.xp3 +Config.tjs
+    const krDir = path.join(tmpRoot, 'BlackLilithWork');
+    fs.mkdirSync(path.join(krDir, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(krDir, 'Config.tjs'), ';System.title = "黒騎士姫の調教記録";\n', 'utf8');
+    // Loose UTF-8 / UTF-16LE script with inline [ruby] and pause tags
+    fs.writeFileSync(
+      path.join(krDir, 'data', 'first.ks'),
+      '*label1\r\n[cm]\r\n[ruby text="せいし"]精子[endruby]が熱い……！[l][r]\r\n;comment ignored\r\n[link target="*yes"]はい、従います[endlink]\r\n',
+      'utf8',
+    );
+    // Packaged script inside scenario.xp3
+    writeXp3Archive(path.join(krDir, 'scenario.xp3'), [
+      {
+        name: 'epilogue.ks',
+        data: Buffer.concat([
+          Buffer.from([0xff, 0xfe]),
+          Buffer.from('「もう許して……！」[p]\r\n', 'utf16le'),
+        ]),
+      },
+    ]);
 
+    const krInspect = inspectAdvGame(krDir);
+    assert.ok(krInspect);
+    assert.equal(krInspect.engine, 'KiriKiri');
+    assert.equal(krInspect.looseScriptFiles.length, 1);
+    assert.equal(krInspect.unencryptedXp3Files.length, 1);
+    assert.equal(krInspect.xp3ScriptCount, 1);
+    assert.equal(detectEngine(krDir), 'KiriKiri');
+    assert.equal(readGameTitle(krDir), '黒騎士姫の調教記録');
+
+    const krEntries = extractAdvEntries(krDir);
+    assert.equal(krEntries.length, 3);
+    assert.equal(krEntries[0].engineMode, 'adv');
+    assert.ok(krEntries.some((e) => e.text === '[ruby text="せいし"]精子[endruby]が熱い……！'));
+    assert.ok(krEntries.some((e) => e.text === 'はい、従います'));
+    assert.ok(krEntries.some((e) => e.text === '「もう許して……！」'));
+
+    // ADV control codes + furigana must pass quality guard cleanly
+    const maskedAdv = protectControlCodes('[ruby text="せいし"]精子[endruby]が熱い……！', 'adv');
+    assert.ok(maskedAdv.tags.includes('[ruby text="せいし"]'));
+    assert.ok(maskedAdv.tags.includes('[endruby]'));
+    const restoredAdv = restoreControlCodes(maskedAdv.masked.replace('が熱い……！', '好燙……！'), maskedAdv.tags);
+    assert.equal(restoredAdv, '[ruby text="せいし"]精子[endruby]好燙……！');
+    assert.equal(validateTranslation('[ruby text="せいし"]精子[endruby]が熱い……！', restoredAdv).ok, true);
+
+    const krPatch = patchAdvGame(krDir, {
+      '[ruby text="せいし"]精子[endruby]が熱い……！': '[ruby text="せいし"]精液[endruby]好燙……！',
+      'はい、従います': '是，我服從',
+      '「もう許して……！」': '「快饒了我吧……！」',
+    });
+    assert.equal(krPatch.engine, 'KiriKiri');
+    assert.equal(krPatch.files_modified, 2);
+    assert.equal(krPatch.strings_replaced, 3);
+    assert.equal(krPatch.patch_xp3, 'patch.xp3');
+    assert.ok(fs.existsSync(path.join(krDir, 'patch.xp3')));
+
+    // Loose .ks must now have UTF-16LE FF FE BOM
+    const patchedLooseBytes = fs.readFileSync(path.join(krDir, 'data', 'first.ks'));
+    assert.equal(patchedLooseBytes[0], 0xff);
+    assert.equal(patchedLooseBytes[1], 0xfe);
+    assert.ok(decodeScriptBuffer(patchedLooseBytes).text.includes('[link target="*yes"]是，我服從[endlink]'));
+
+    // patch.xp3 must contain UTF-16LE BOM epilogue.ks
+    const patchArchive = inspectXp3Archive(path.join(krDir, 'patch.xp3'));
+    assert.equal(patchArchive.valid, true);
+    assert.equal(patchArchive.entries.length, 1);
+    const patchedXp3Entry = extractXp3EntryBytes(path.join(krDir, 'patch.xp3'), patchArchive.entries[0]);
+    assert.ok(patchedXp3Entry);
+    assert.equal(patchedXp3Entry[0], 0xff);
+    assert.equal(patchedXp3Entry[1], 0xfe);
+    assert.ok(decodeScriptBuffer(patchedXp3Entry).text.includes('「快饒了我吧……！」[p]'));
+
+    // Zip collector picks modified files + patch.xp3 and idempotent re-extraction keeps original source lines
+    const zipFiles = collectAdvPatchFilesForZip(krDir);
+    assert.ok(zipFiles.some((f) => f.relPath === 'patch.xp3'));
+    assert.ok(zipFiles.some((f) => f.relPath === 'data/first.ks'));
+    assert.equal(extractAdvEntries(krDir).length, 3);
+
+    // Restore removes patch.xp3 and restores original loose .ks
+    const krRestore = restoreAdvGame(krDir);
+    assert.equal(krRestore.ok, true);
+    assert.equal(krRestore.files_restored, 1);
+    assert.equal(krRestore.removed_archives, 1);
+    assert.equal(fs.existsSync(path.join(krDir, 'patch.xp3')), false);
+    assert.ok(fs.readFileSync(path.join(krDir, 'data', 'first.ks'), 'utf8').includes('はい、従います'));
+
+    // 3. TyranoScript (HTML5 cloud-playable ADV)
+    const tyDir = path.join(tmpRoot, 'TyranoNukige');
+    fs.mkdirSync(path.join(tyDir, 'tyrano'), { recursive: true });
+    fs.mkdirSync(path.join(tyDir, 'data', 'scenario'), { recursive: true });
+    fs.mkdirSync(path.join(tyDir, 'data', 'system'), { recursive: true });
+    fs.writeFileSync(path.join(tyDir, 'index.html'), '<html><head><title>TyranoDemo</title></head><body></body></html>', 'utf8');
+    fs.writeFileSync(path.join(tyDir, 'data', 'system', 'Config.tjs'), ';System.title = 蜜愛シスター;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(tyDir, 'data', 'scenario', 'scene1.ks'),
+      '#アリサ\n[iscript]\nwindow.secret = "not_text";\n[endscript]\n今日はよろしくお願いします。[p]\n[glink color="pink" text="部屋へ行く" target="*room"]\n',
+      'utf8',
+    );
+    assert.equal(detectEngine(tyDir), 'TyranoScript');
+    assert.equal(findWebRoot(tyDir), tyDir);
+    assert.equal(readGameTitle(tyDir), '蜜愛シスター');
+    const tyEntries = extractAdvEntries(tyDir);
+    assert.deepEqual(
+      tyEntries.map((e) => e.text),
+      ['アリサ', '今日はよろしくお願いします。', '部屋へ行く'],
+    );
+    assert.ok(extractAdvTerms(tyDir).includes('アリサ'));
+    const tyPatch = patchAdvGame(tyDir, {
+      アリサ: '愛麗莎',
+      '今日はよろしくお願いします。': '今天請多多指教。',
+      部屋へ行く: '前往房間',
+    });
+    assert.equal(tyPatch.strings_replaced, 3);
+    assert.ok(fs.readFileSync(path.join(tyDir, 'data', 'scenario', 'scene1.ks'), 'utf8').includes('#愛麗莎'));
+    assert.ok(fs.readFileSync(path.join(tyDir, 'data', 'scenario', 'scene1.ks'), 'utf8').includes('window.secret = "not_text";'));
+
+    const lib = new GameLibrary(path.join(tmpRoot, 'lib.json'), path.join(tmpRoot, 'covers'));
+    const tyLib = lib.registerGame(tyDir, { cachedCount: 3 });
+    const krLib = lib.registerGame(krDir, { cachedCount: 3 });
+    const portalHtml = renderPortalHtml(lib, 'http://192.168.1.5:3000/lan/');
+    assert.ok(portalHtml.includes(`/play/${tyLib.id}/`));
+    assert.equal(portalHtml.includes(`/play/${krLib.id}/`), false);
+    assert.ok(portalHtml.includes('桌面本機遊玩'));
+    const tyShell = renderPlayShellHtml(tyLib.id, tyLib.title, { engine: 'TyranoScript' });
+    assert.ok(tyShell.includes(`/game/${tyLib.id}/`));
+    assert.equal(tyShell.includes('vpad-layer'), false);
+
+    // 4. Ren'Py (.rpy)
+    const rpDir = path.join(tmpRoot, 'RenpyTitle');
+    fs.mkdirSync(path.join(rpDir, 'renpy'), { recursive: true });
+    fs.mkdirSync(path.join(rpDir, 'game', 'tl', 'english'), { recursive: true });
+    fs.writeFileSync(path.join(rpDir, 'game', 'tl', 'english', 'skip.rpy'), '    "Should Be Skipped"\n', 'utf8');
+    fs.writeFileSync(
+      path.join(rpDir, 'game', 'script.rpy'),
+      [
+        'define m = Character("美咲", color="#ff99aa")',
+        'label start:',
+        '    scene bg room.png',
+        '    python:',
+        '        secret = "PythonCodeSkip"',
+        '    m "{b}[player]{/b}、もっと近くに来て…♥"',
+        '    menu:',
+        '        "抱きしめる":',
+        '            jump hug',
+      ].join('\n'),
+      'utf8',
+    );
+    assert.equal(detectEngine(rpDir), 'RenPy');
+    const rpEntries = extractAdvEntries(rpDir);
+    assert.deepEqual(
+      rpEntries.map((e) => e.text),
+      ['美咲', '{b}[player]{/b}、もっと近くに来て…♥', '抱きしめる'],
+    );
+    const rpMasked = protectControlCodes('{b}[player]{/b}、もっと近くに来て…♥', 'adv');
+    assert.ok(rpMasked.tags.includes('{b}'));
+    assert.ok(rpMasked.tags.includes('[player]'));
+    assert.ok(rpMasked.tags.includes('{/b}'));
+    const rpPatch = patchAdvGame(rpDir, {
+      美咲: '美咲(中)',
+      '{b}[player]{/b}、もっと近くに来て…♥': '{b}[player]{/b}，再靠過來一點嘛…♥',
+      抱きしめる: '緊緊抱住她',
+    });
+    assert.equal(rpPatch.strings_replaced, 3);
+    assert.ok(fs.readFileSync(path.join(rpDir, 'game', 'script.rpy'), 'utf8').includes('secret = "PythonCodeSkip"'));
+    assert.ok(fs.readFileSync(path.join(rpDir, 'game', 'script.rpy'), 'utf8').includes('緊緊抱住她'));
+    assert.equal(restoreAdvGame(rpDir).ok, true);
+
+    // 5. Artemis (.ast)
+    const artDir = path.join(tmpRoot, 'ArtemisWork');
+    fs.mkdirSync(path.join(artDir, 'script'), { recursive: true });
+    fs.writeFileSync(
+      path.join(artDir, 'script', 's01.ast'),
+      [
+        'block_00001 = {',
+        '  {"bg", file="bg01.png"},',
+        '  name = {',
+        '    "紗奈",',
+        '  },',
+        '  ja = {',
+        '    {',
+        '      "「もう、我慢できないんですか？」",',
+        '    },',
+        '  },',
+        '  select = {',
+        '    { "このまま続ける" },',
+        '  },',
+        '}',
+      ].join('\n'),
+      'utf8',
+    );
+    assert.equal(detectEngine(artDir), 'Artemis');
+    const artEntries = extractAdvEntries(artDir);
+    assert.deepEqual(
+      artEntries.map((e) => e.text),
+      ['紗奈', '「もう、我慢できないんですか？」', 'このまま続ける'],
+    );
+    const artPatch = patchAdvGame(artDir, {
+      '「もう、我慢できないんですか？」': '「已經、忍不住了嗎？」',
+      このまま続ける: '就這樣繼續',
+    });
+    assert.equal(artPatch.strings_replaced, 2);
+    const patchedAst = fs.readFileSync(path.join(artDir, 'script', 's01.ast'), 'utf8');
+    assert.ok(patchedAst.includes('file="bg01.png"'));
+    assert.ok(patchedAst.includes('「已經、忍不住了嗎？」'));
+    assert.equal(restoreAdvGame(artDir).ok, true);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('v2.9.9 system-wide audit regressions: ADV parser edge cases, restore path confinement, UI CSS/JS/mobile integrity, and server safeguards', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-audit-'));
+  try {
+    // 1. Ren'Py double-backslash literal (\\n must stay literal \n, not corrupt into real newline)
+    const rpDir = path.join(tmpRoot, 'RenpyEscapeTest');
+    fs.mkdirSync(path.join(rpDir, 'renpy'), { recursive: true });
+    fs.mkdirSync(path.join(rpDir, 'game'), { recursive: true });
+    fs.writeFileSync(
+      path.join(rpDir, 'game', 'script.rpy'),
+      'label start:\n    "改行\\nと\\\\nのテスト"\n',
+      'utf8',
+    );
+    const rpEntries = extractAdvEntries(rpDir);
+    assert.equal(rpEntries.length, 1);
+    assert.equal(rpEntries[0].text, '改行\nと\\nのテスト');
+
+    // 2. KiriKiri/TyranoScript column-0 directive character guard on translated plain dialogue
+    const ksDir = path.join(tmpRoot, 'KsDirectiveGuard');
+    fs.mkdirSync(path.join(ksDir, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(ksDir, 'krkr.exe'), 'MZ', 'utf8');
+    fs.writeFileSync(
+      path.join(ksDir, 'data', 'first.ks'),
+      '普通のセリフだ[p]\n',
+      'utf8',
+    );
+    patchAdvGame(ksDir, { '普通のセリフだ': ';危險的開頭台詞' });
+    const patchedKs = decodeScriptBuffer(fs.readFileSync(path.join(ksDir, 'data', 'first.ks'))).text;
+    assert.ok(patchedKs.includes('\u3000;危險的開頭台詞[p]'), 'Leading semicolon on plain dialogue must be guarded');
+
+    // 3. restoreAdvGame must refuse path traversal entries in manifest.json
+    const outsideVictim = path.join(tmpRoot, 'outside_victim.txt');
+    fs.writeFileSync(outsideVictim, 'DO_NOT_DELETE', 'utf8');
+    const manifestPath = path.join(ksDir, 'faptool_adv_backup', 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifest.createdFiles.push('../outside_victim.txt');
+    manifest.patchedFiles.push('../outside_victim.txt');
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest), 'utf8');
+    const resRestore = restoreAdvGame(ksDir);
+    assert.equal(resRestore.ok, true);
+    assert.equal(fs.existsSync(outsideVictim), true, 'File outside game root must never be deleted by restoreAdvGame');
+
+    // 4. Web UI CSS/JS/Mobile integrity checks
+    const indexHtml = fs.readFileSync(path.join(process.cwd(), 'web_ui', 'index.html'), 'utf8');
+    const cssDefs = new Set([...indexHtml.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]));
+    const cssUses = new Set([...indexHtml.matchAll(/var\((--[a-zA-Z0-9_-]+)\)/g)].map((m) => m[1]));
+    const missingCssVars = [...cssUses].filter((u) => !cssDefs.has(u));
+    assert.deepEqual(missingCssVars, [], `Undefined CSS variables found: ${missingCssVars.join(', ')}`);
+
+    // Inline <script> syntax must compile cleanly
+    const scriptMatches = [...indexHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+    assert.ok(scriptMatches.length >= 1);
+    for (const m of scriptMatches) {
+      assert.doesNotThrow(() => new Function(m[1]), 'Inline script in web_ui/index.html must be valid JS');
+    }
+
+    // No double-quote JSON.stringify collisions in inline HTML event handlers
+    assert.equal(/on[a-z]+="[^"]*JSON\.stringify/.test(indexHtml), false);
+    assert.ok(indexHtml.includes('function jsAttr('));
+    assert.ok(indexHtml.includes('e.pointerType === "touch"'));
+    assert.equal(indexHtml.includes('class="log-box"'), false);
+
+    // 5. LAN Portal mobile cloud-play touch target & fullscreen toast check
+    const cloudShell = renderPlayShellHtml('g1', 'Demo', { engine: 'Unity-WebGL' });
+    assert.ok(cloudShell.includes('min-height: 44px'));
+    assert.ok(cloudShell.includes('id="cloud-toast"'));
+
+    // 6. Server route config sanitization & RPGM restore library sync check
+    const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+    assert.ok(serverSrc.includes('function sanitizePublicConfigPatch('));
+    assert.ok(serverSrc.includes('function validateTranslatableGameDir('));
+    assert.ok(serverSrc.includes("if (ok) {\n      LIBRARY.registerGame(gameDir, { hasBackup: false });\n    }"));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
 
 

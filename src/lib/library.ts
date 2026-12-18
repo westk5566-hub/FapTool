@@ -5,9 +5,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { detectAdvEngine, inspectAdvGame, readAdvGameTitle } from './advParser';
 import { listLanInterfaces } from './networkManager';
 import { detectRpgmEngine, findDataDir } from './rpgmParser';
-import { inspectUnityGame } from './unityParser';
+import { inspectUnityWebGlGame } from './unityParser';
 
 const RJ_CODE_RE = /([RBV]J\d{6,8})/i;
 const COVER_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
@@ -53,9 +54,13 @@ export function findWebRoot(gameDir: string): string {
   } catch {
     // fallback below
   }
-  const unity = inspectUnityGame(root);
-  if (unity && unity.engine === 'Unity-WebGL' && unity.webglIndexPath) {
-    return path.dirname(unity.webglIndexPath);
+  const advInfo = inspectAdvGame(root);
+  if (advInfo?.webRoot && fs.existsSync(path.join(advInfo.webRoot, 'index.html'))) {
+    return advInfo.webRoot;
+  }
+  const unityWebGl = inspectUnityWebGlGame(root);
+  if (unityWebGl && unityWebGl.webglIndexPath) {
+    return path.dirname(unityWebGl.webglIndexPath);
   }
   if (fs.existsSync(path.join(root, 'www', 'index.html'))) {
     return path.join(root, 'www');
@@ -69,8 +74,9 @@ export function findWebRoot(gameDir: string): string {
 export function detectEngine(gameDir: string): string {
   const detected = detectRpgmEngine(gameDir);
   if (detected !== 'Unknown') return detected;
-  const unity = inspectUnityGame(gameDir);
-  if (unity) return unity.engine;
+  const advEngine = detectAdvEngine(gameDir);
+  if (advEngine) return advEngine;
+  if (inspectUnityWebGlGame(gameDir)) return 'Unity-WebGL';
   const root = path.resolve(gameDir);
   if (fs.existsSync(path.join(root, 'www', 'index.html'))) return 'MV';
   if (fs.existsSync(path.join(root, 'index.html'))) return 'MZ';
@@ -87,11 +93,15 @@ export function readGameTitle(gameDir: string): string {
       if (title) return title;
     }
   } catch {
-    // fallback to Unity or folder name
+    // fallback to ADV, Unity WebGL, or folder name
   }
-  const unity = inspectUnityGame(root);
-  if (unity && unity.title) {
-    return unity.title;
+  if (detectAdvEngine(root)) {
+    const advTitle = readAdvGameTitle(root);
+    if (advTitle) return advTitle;
+  }
+  const unityWebGl = inspectUnityWebGlGame(root);
+  if (unityWebGl && unityWebGl.title) {
+    return unityWebGl.title;
   }
   return path.basename(root);
 }
@@ -142,7 +152,11 @@ export async function fetchDlsiteCoverBytes(
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
     Referer: 'https://www.dlsite.com/',
   };
-  const sites = code.startsWith('RJ') ? ['maniax', 'home', 'girls', 'bl'] : ['maniax', 'pro', 'home'];
+  const sites = code.startsWith('RJ')
+    ? ['maniax', 'home', 'girls', 'bl']
+    : code.startsWith('VJ')
+      ? ['pro', 'maniax', 'home']
+      : ['books', 'home', 'maniax'];
   let imgUrl = '';
 
   for (const site of sites) {

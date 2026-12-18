@@ -34,7 +34,7 @@ const UNRESTORED_TAG_RE = /__TAG_\d+__/;
 
 // Control codes & formatting tokens to strip before checking untranslated kana
 const CONTROL_CODE_STRIP_RE =
-  /\\(?:[A-Za-z]+(?:\[\d+\])?|[.$|^!><{}\\]|px\[\d+\]|py\[\d+\])|%\d+|__TAG_\d+__|<\/?[a-zA-Z][a-zA-Z0-9_-]*(?:=[^>\r\n]{1,80})?\s*\/?>|\{[A-Za-z0-9_.:,-]{1,32}\}/g;
+  /\\(?:[A-Za-z]+(?:\[\d+\])?|[.$|^!><{}\\]|px\[\d+\]|py\[\d+\])|%\d+|__TAG_\d+__|\[(?:ruby\s+[^\]]+|emb\s+[^\]]+|font\s+[^\]]+|style\s+[^\]]+|ch\s+[^\]]+|wait\b[^\]]*|endruby|resetfont|resetstyle|wt|cm|er|ct|np|lr|pcm|plc|rt|r|l|p|[A-Za-z_][A-Za-z0-9_.]*)\]|\{(?:\/?(?:b|i|u|s|w|p|nw|fast|plain|cps=[^}]*)|(?:color|size|alpha|font|outlinecolor)=[^}]*|\/(?:color|size|alpha|font|outlinecolor))\}/gi;
 
 // Core hiragana & katakana letters (excluding middle dot ・ and prolonged mark ー)
 const KANA_LETTER_RE = /[\u3041-\u3096\u30a1-\u30f6]/g;

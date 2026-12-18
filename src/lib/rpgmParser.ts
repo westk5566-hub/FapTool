@@ -42,6 +42,7 @@ export type EntryCategory = 'ui' | 'dialogue' | 'r18';
 export interface TextEntry {
   text: string;
   category: EntryCategory;
+  engineMode?: 'rpgm' | 'adv';
 }
 
 const SKIP_SCAN_DIRS = new Set([

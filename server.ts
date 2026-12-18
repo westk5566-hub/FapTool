@@ -3,7 +3,6 @@
  * Listens on 0.0.0.0:3000 as required by AI Studio runtime.
  */
 
-import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
@@ -28,7 +27,6 @@ import {
   extractRjCode,
   findWebRoot,
   GameLibrary,
-  makeGameId,
 } from './src/lib/library';
 import { DeviceRegistry } from './src/lib/deviceRegistry';
 import {
@@ -133,26 +131,22 @@ import {
   type TranslatorConfig,
 } from './src/lib/translator';
 import {
-  buildUnityCustomTranslateUrl,
-  configureXUnityBridge,
-  getUnityLiveStats,
-  installXUnityStack,
-  readBepInExLogSummary,
-  recordUnityLiveError,
-  translateUnityLiveText,
-  verifyUnityBridgeToken,
-} from './src/lib/unityBridge';
-import {
-  discoverUnityGames,
-  extractUnityEntries,
-  extractUnityTerms,
-  FAPTOOL_XUNITY_DICT_FILE,
-  hasUnityBackup,
-  inspectUnityGame,
-  isUnityEngine,
-  patchUnityGame,
-  restoreUnityGame,
+  discoverUnityWebGlGames,
+  inspectUnityWebGlGame,
+  isUnityWebGlDir,
+  isUnityWebGlEngine,
 } from './src/lib/unityParser';
+import {
+  collectAdvPatchFilesForZip,
+  discoverAdvGames,
+  extractAdvEntries,
+  extractAdvTerms,
+  hasAdvBackup,
+  inspectAdvGame,
+  isAdvEngine,
+  patchAdvGame,
+  restoreAdvGame,
+} from './src/lib/advParser';
 
 const APP_ROOT = detectAppRoot(typeof import.meta !== 'undefined' ? import.meta.url : undefined);
 const PATHS = resolveRuntimePaths({ appRoot: APP_ROOT });
@@ -209,8 +203,8 @@ const STATE: ServerState = {
   total: 0,
   logs: [
     fs.existsSync(path.join(PATHS.demoGameDir, 'data', 'System.json'))
-      ? 'FapTool 就緒。點擊「掃描」即可選擇本機 RPG Maker / Unity 遊戲或載入內建範例專案。'
-      : 'FapTool 就緒。請輸入或瀏覽選擇您的 RPG Maker MV/MZ 或 Unity 遊戲資料夾後點擊「掃描」。',
+      ? 'FapTool 就緒。點擊「掃描」即可選擇本機 RPG Maker / ADV 遊戲或載入內建範例專案。'
+      : 'FapTool 就緒。請輸入或瀏覽選擇您的 RPG Maker MV/MZ 或 ADV（KiriKiri / TyranoScript / Ren\'Py / Artemis）遊戲資料夾後點擊「掃描」。',
   ],
   failedEntries: [],
   stopSignal: null,
@@ -337,76 +331,24 @@ function getLanStatus(req?: Request) {
   };
 }
 
-function isUnityGameDir(gameDir: string): boolean {
-  if (!gameDir) return false;
-  if (detectRpgmEngine(gameDir) !== 'Unknown') return false;
-  return inspectUnityGame(gameDir) !== null;
+function isAdvTargetDir(gameDir: string): boolean {
+  return detectRpgmEngine(gameDir) === 'Unknown' && inspectAdvGame(gameDir) !== null;
 }
 
-function extractGameEntriesUnified(gameDir: string, scanJs: boolean): TextEntry[] {
-  if (isUnityGameDir(gameDir)) {
-    return extractUnityEntries(gameDir);
+function extractAnyEntries(gameDir: string, scanJs: boolean): TextEntry[] {
+  if (isAdvTargetDir(gameDir)) {
+    return extractAdvEntries(gameDir);
   }
   return extractEntries(gameDir, scanJs);
 }
 
-function hasGameBackupUnified(gameDir: string): boolean {
-  if (isUnityGameDir(gameDir)) {
-    return hasUnityBackup(gameDir);
-  }
-  return hasBackupDir(gameDir);
-}
-
-function buildUnityStatusPayload(gameDir: string, cfg: AppConfig) {
-  const info = inspectUnityGame(gameDir);
-  if (!info) return null;
-  const gameId = makeGameId(info.rootDir);
-  const formatCounts: Record<string, number> = {};
-  for (const f of info.staticFiles) {
-    formatCounts[f.format] = (formatCounts[f.format] || 0) + 1;
-  }
-  const targetLang = cfg.target_lang || '繁體中文';
-  let cachedCount = 0;
-  try {
-    const cachePath = getCachePath(info.rootDir);
-    if (fs.existsSync(cachePath)) {
-      cachedCount = Object.keys(new TranslationCache(cachePath).getAllMap(targetLang)).length;
-    }
-  } catch {
-    cachedCount = 0;
-  }
-  return {
-    game_id: gameId,
-    root_dir: info.rootDir,
-    title: info.title,
-    engine: info.engine,
-    arch: info.arch,
-    unity_version: info.unityVersion,
-    data_dir: info.dataDir,
-    exe_path: info.exePath,
-    exe_name: info.exePath ? path.basename(info.exePath) : '',
-    is_webgl: info.engine === 'Unity-WebGL',
-    has_bepinex: info.hasBepInEx,
-    has_xunity: info.hasXUnity,
-    xunity_config_path: info.xunityConfigPath,
-    xunity_bridge_configured: info.xunityBridgeConfigured,
-    static_file_count: info.staticFiles.length,
-    static_formats: formatCounts,
-    has_backup: info.hasBackup,
-    cached_count: cachedCount,
-    endpoint_url:
-      info.engine === 'Unity-WebGL'
-        ? ''
-        : buildUnityCustomTranslateUrl(ACTIVE_PORT, gameId, cfg.instance_id),
-    live_stats: getUnityLiveStats(gameId),
-    bepinex_log: info.engine === 'Unity-WebGL' ? null : readBepInExLogSummary(info.rootDir),
-  };
+function hasAnyBackup(gameDir: string): boolean {
+  return hasBackupDir(gameDir) || hasAdvBackup(gameDir);
 }
 
 function summarizeGameProgress(gameDir: string, lang: string, scanJs: boolean) {
-  const entries = extractGameEntriesUnified(gameDir, scanJs);
-  const resolvedRoot = isUnityGameDir(gameDir) ? (inspectUnityGame(gameDir)?.rootDir || gameDir) : gameDir;
-  const cachePath = getCachePath(resolvedRoot);
+  const entries = extractAnyEntries(gameDir, scanJs);
+  const cachePath = getCachePath(gameDir);
   const hasCache = fs.existsSync(cachePath);
   const cache = new TranslationCache(cachePath);
   const pollutedCleaned = hasCache ? cache.sanitizePolluted(lang) : 0;
@@ -440,13 +382,11 @@ function summarizeGameProgress(gameDir: string, lang: string, scanJs: boolean) {
 }
 
 function runTranslationTask(cfgDict: Partial<AppConfig>, entriesOverride?: TextEntry[]): void {
-  const rawDir = resolveGameDir(String(cfgDict.game_dir || ''));
-  const unityInfo = isUnityGameDir(rawDir) ? inspectUnityGame(rawDir) : null;
-  const gameDir = unityInfo ? unityInfo.rootDir : rawDir;
+  const gameDir = resolveGameDir(String(cfgDict.game_dir || ''));
   switchActiveGameIfNeeded(gameDir);
   const scanJs = Boolean(cfgDict.scan_plugins_js);
   const tCfg = buildTranslatorConfig(cfgDict);
-  const entries = entriesOverride ?? extractGameEntriesUnified(gameDir, scanJs);
+  const entries = entriesOverride ?? extractAnyEntries(gameDir, scanJs);
 
   try {
     LIBRARY.registerGame(gameDir);
@@ -494,7 +434,7 @@ function runTranslationTask(cfgDict: Partial<AppConfig>, entriesOverride?: TextE
       const summary = summarizeGameProgress(gameDir, tCfg.targetLang, scanJs);
       LIBRARY.registerGame(gameDir, {
         cachedCount: summary.translatedCount,
-        hasBackup: hasGameBackupUnified(gameDir),
+        hasBackup: hasAnyBackup(gameDir),
       });
       if (stopSignal.stopped) {
         appendLog('翻譯已暫停或中止（已完成項目已安全保存於快取）。');
@@ -548,11 +488,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   ) {
     res.setHeader('Cache-Control', 'no-store');
   }
-  if (
-    p.startsWith('/api/') &&
-    !((p === '/api/unity/translate' || p.startsWith('/api/unity/translate/')) && isDirectLocalHostRequest(req)) &&
-    !verifySameOriginMutation(req)
-  ) {
+  if (p.startsWith('/api/') && !verifySameOriginMutation(req)) {
     res.status(403).json({ error: '來源驗證失敗，已拒絕跨站操作' });
     return;
   }
@@ -682,99 +618,6 @@ app.get('/api/connect/ping', (_req: Request, res: Response) => {
     ts: Date.now(),
   });
 });
-
-// Localhost-only XUnity.AutoTranslator CustomTranslate live AI bridge (HMAC token verified; never accessible remotely)
-const handleUnityCustomTranslate = async (req: Request, res: Response): Promise<void> => {
-  if (!isDirectLocalHostRequest(req)) {
-    res.status(403).type('text/plain; charset=utf-8').send('Forbidden: localhost only');
-    return;
-  }
-  const cfg = loadConfig(CONFIG_PATH);
-  const gameId = String(
-    req.params?.gameId ||
-      req.query.game_id ||
-      (req.body as { game_id?: string } | undefined)?.game_id ||
-      '',
-  ).trim();
-  const rawToken = String(
-    req.params?.token ||
-      req.query.token ||
-      (req.body as { token?: string } | undefined)?.token ||
-      '',
-  ).trim();
-  if (!verifyUnityBridgeToken(cfg.instance_id, gameId, rawToken)) {
-    const errMsg = 'Unity 橋接驗證權杖不符，請在工作台按「同步橋接與字典」更新設定';
-    recordUnityLiveError(gameId || 'unknown', errMsg);
-    appendLog(`[Unity 橋接拒收] ${errMsg}`);
-    res.status(401).type('text/plain; charset=utf-8').send('Unauthorized bridge token');
-    return;
-  }
-
-  const rawText =
-    typeof req.query.text === 'string'
-      ? req.query.text
-      : typeof req.body === 'string'
-        ? req.body
-        : String((req.body as { text?: string } | undefined)?.text || '');
-
-  const game = LIBRARY.getGame(gameId);
-  let targetGameDir = game?.game_dir || '';
-  if (!targetGameDir && cfg.game_dir) {
-    const resolved = resolveGameDir(cfg.game_dir);
-    const uInfo = inspectUnityGame(resolved);
-    if (uInfo && makeGameId(uInfo.rootDir) === gameId) {
-      targetGameDir = uInfo.rootDir;
-    }
-  }
-  if (!targetGameDir || !fs.existsSync(targetGameDir)) {
-    const errMsg = `找不到對應遊戲目錄 (${gameId})，請重新掃描該 Unity 遊戲`;
-    recordUnityLiveError(gameId, errMsg);
-    appendLog(`[Unity 橋接錯誤] ${errMsg}`);
-    res.status(404).type('text/plain; charset=utf-8').send(rawText);
-    return;
-  }
-
-  try {
-    const prevStats = getUnityLiveStats(gameId);
-    if (prevStats.totalRequests === 0) {
-      appendLog(`[Unity 即時橋接] 已收到遊戲連線 (${path.basename(targetGameDir)})，開始即時翻譯...`);
-    }
-    const profile = loadGameProfile(targetGameDir);
-    const tCfg = buildTranslatorConfig({
-      ...cfg,
-      ...(profile.glossary_raw !== undefined ? { glossary_raw: profile.glossary_raw } : {}),
-      ...(profile.target_lang ? { target_lang: profile.target_lang } : {}),
-    });
-    if (tCfg.apiKeys.length === 0 && (!tCfg.fallbackApiKeys || tCfg.fallbackApiKeys.length === 0)) {
-      const errMsg = '尚未填寫 Gemini 或 DeepSeek API Key，無法即時翻譯 Unity 遊戲文字';
-      recordUnityLiveError(gameId, errMsg);
-      appendLog(`[Unity 即時翻譯暫停] ${errMsg}`);
-      res.status(200).type('text/plain; charset=utf-8').send(rawText);
-      return;
-    }
-    const { translated } = await translateUnityLiveText({
-      gameDir: targetGameDir,
-      gameId,
-      text: rawText,
-      translatorConfig: tCfg,
-      onLog: (m) => appendLog(m),
-    });
-    res.setHeader('Cache-Control', 'no-store');
-    res.status(200).type('text/plain; charset=utf-8').send(translated);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    recordUnityLiveError(gameId, msg);
-    appendLog(`[Unity 即時翻譯略過] ${msg}`);
-    res.status(200).type('text/plain; charset=utf-8').send(rawText);
-  }
-};
-
-// Path-based route (primary: XUnity appends "?from=...&to=...&text=..." cleanly without breaking token)
-app.get('/api/unity/translate/:gameId/:token', handleUnityCustomTranslate);
-app.post('/api/unity/translate/:gameId/:token', handleUnityCustomTranslate);
-// Legacy query-param route (also tolerates "?from=ja" appended onto token)
-app.get('/api/unity/translate', handleUnityCustomTranslate);
-app.post('/api/unity/translate', handleUnityCustomTranslate);
 
 // Single-use QR / Magic-Link Device Pairing Page (NEVER consumes token on GET so iOS/Android link previews cannot burn it)
 app.get('/pair', (req: Request, res: Response) => {
@@ -1364,8 +1207,8 @@ app.get('/api/config', (_req: Request, res: Response) => {
   });
 });
 
-app.post('/api/config', (req: Request, res: Response) => {
-  const body = { ...((req.body || {}) as Partial<AppConfig>) };
+function sanitizePublicConfigPatch(raw: unknown): Partial<AppConfig> {
+  const body = { ...((raw || {}) as Partial<AppConfig>) };
   delete body.access_pin_hash; // Only mutable via /api/auth/pin
   delete body.instance_id; // Immutable host isolation ID
   delete body.strict_device_lock; // Only mutable via /api/devices/lock or /api/auth/pin
@@ -1375,12 +1218,33 @@ app.post('/api/config', (req: Request, res: Response) => {
   delete body.update_dismissed_version; // Only mutable via /api/update/dismiss
   delete body.prompt_styles; // Managed via /api/styles/*
   if (body.remote_https_url !== undefined) {
-    try {
-      body.remote_https_url = normalizeRemoteHttpsUrl(String(body.remote_https_url || ''));
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-      return;
-    }
+    body.remote_https_url = normalizeRemoteHttpsUrl(String(body.remote_https_url || ''));
+  }
+  return body;
+}
+
+function validateTranslatableGameDir(rawDir: unknown): string {
+  const gameDir = resolveGameDir(String(rawDir || ''));
+  if (!gameDir) {
+    throw new Error('請先輸入或選擇遊戲目錄');
+  }
+  if (!fs.existsSync(gameDir) || !fs.statSync(gameDir).isDirectory()) {
+    throw new Error(`找不到遊戲目錄：${gameDir}`);
+  }
+  const engine = detectEngine(gameDir);
+  if (isUnityWebGlEngine(engine)) {
+    throw new Error('此遊戲為 Unity WebGL 作品，FapTool 僅提供雲端遊玩，請前往「遊戲書庫」直接加入並遊玩。');
+  }
+  return gameDir;
+}
+
+app.post('/api/config', (req: Request, res: Response) => {
+  let body: Partial<AppConfig>;
+  try {
+    body = sanitizePublicConfigPatch(req.body);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    return;
   }
   const gdir = resolveGameDir(String(body.game_dir || ''));
   const switched = Boolean(gdir && STATE.activeGameDir && gdir !== STATE.activeGameDir);
@@ -1560,9 +1424,16 @@ app.get('/api/fs/browse', (req: Request, res: Response) => {
       const hasMv = fs.existsSync(path.join(fullPath, 'www', 'data', 'System.json'));
       const hasMz = fs.existsSync(path.join(fullPath, 'data', 'System.json'));
       const isRpgm = hasMv || hasMz;
-      const unityInfo = !isRpgm ? inspectUnityGame(fullPath) : null;
-      const isGame = isRpgm || unityInfo !== null;
-      const engine = isRpgm ? detectRpgmEngine(fullPath) : unityInfo ? unityInfo.engine : '';
+      const advInfo = !isRpgm ? inspectAdvGame(fullPath) : null;
+      const unityWebGl = !isRpgm && !advInfo ? inspectUnityWebGlGame(fullPath) : null;
+      const isGame = isRpgm || advInfo !== null || unityWebGl !== null;
+      const engine = isRpgm
+        ? detectRpgmEngine(fullPath)
+        : advInfo
+          ? advInfo.engine
+          : unityWebGl
+            ? unityWebGl.engine
+            : '';
       if (q && !ent.name.normalize('NFKC').toLowerCase().includes(q) && !fullPath.toLowerCase().includes(q)) {
         continue;
       }
@@ -1580,12 +1451,30 @@ app.get('/api/fs/browse', (req: Request, res: Response) => {
     const scanRoots = [targetDir];
     if (fs.existsSync(DEMO_GAME_DIR)) scanRoots.push(PATHS.appRoot);
     const discoveredRpgm = discoverRpgmGames(scanRoots, 3, DEMO_GAME_DIR);
-    const discoveredUnity = discoverUnityGames([targetDir], 3);
+    const discoveredAdv = discoverAdvGames([targetDir], 3, [DEMO_GAME_DIR]);
+    const discoveredUnityWebGl = discoverUnityWebGlGames([targetDir], 3);
     const seenPaths = new Set(discoveredRpgm.map((g) => path.resolve(g.path)));
-    const discoveredAll = [
-      ...discoveredRpgm,
-      ...discoveredUnity.filter((g) => !seenPaths.has(path.resolve(g.path))),
-    ];
+    const discoveredAll: Array<{
+      name: string;
+      path: string;
+      data_dir?: string;
+      engine: string;
+      is_demo: boolean;
+    }> = [...discoveredRpgm];
+    for (const g of discoveredAdv) {
+      const rp = path.resolve(g.path);
+      if (!seenPaths.has(rp)) {
+        seenPaths.add(rp);
+        discoveredAll.push({ ...g, data_dir: g.path });
+      }
+    }
+    for (const g of discoveredUnityWebGl) {
+      const rp = path.resolve(g.path);
+      if (!seenPaths.has(rp)) {
+        seenPaths.add(rp);
+        discoveredAll.push({ ...g, data_dir: g.path });
+      }
+    }
     const detectedGames = q
       ? discoveredAll.filter(
           (g) =>
@@ -1598,9 +1487,16 @@ app.get('/api/fs/browse', (req: Request, res: Response) => {
     const curHasRpgm =
       fs.existsSync(path.join(targetDir, 'data', 'System.json')) ||
       fs.existsSync(path.join(targetDir, 'www', 'data', 'System.json'));
-    const curUnity = !curHasRpgm ? inspectUnityGame(targetDir) : null;
-    const curIsGame = curHasRpgm || curUnity !== null;
-    const curEngine = curHasRpgm ? detectRpgmEngine(targetDir) : curUnity ? curUnity.engine : '';
+    const curAdvInfo = !curHasRpgm ? inspectAdvGame(targetDir) : null;
+    const curUnityWebGl = !curHasRpgm && !curAdvInfo ? inspectUnityWebGlGame(targetDir) : null;
+    const curIsGame = curHasRpgm || curAdvInfo !== null || curUnityWebGl !== null;
+    const curEngine = curHasRpgm
+      ? detectRpgmEngine(targetDir)
+      : curAdvInfo
+        ? curAdvInfo.engine
+        : curUnityWebGl
+          ? curUnityWebGl.engine
+          : '';
 
     res.json({
       current_dir: targetDir,
@@ -2003,11 +1899,11 @@ app.get('/api/translate/status', (_req: Request, res: Response) => {
   });
 });
 
-function matchesEditorQuery(text: string, normQuery: string): boolean {
+function matchesEditorQuery(text: string, normQuery: string, mode: 'rpgm' | 'adv' = 'rpgm'): boolean {
   if (!normQuery) return true;
   const rawNorm = text.normalize('NFKC').toLowerCase();
   if (rawNorm.includes(normQuery)) return true;
-  const stripped = protectControlCodes(text)
+  const stripped = protectControlCodes(text, mode)
     .masked.replace(/__TAG_\d+__/g, '')
     .normalize('NFKC')
     .toLowerCase();
@@ -2035,17 +1931,16 @@ app.get('/api/editor/search', (req: Request, res: Response) => {
 
   const lang = String(req.query.target_lang || cfg.target_lang || '繁體中文').trim();
   const scanJs = Boolean(cfg.scan_plugins_js);
-  const isUnity = isUnityGameDir(gameDir);
-  const resolvedRoot = isUnity ? (inspectUnityGame(gameDir)?.rootDir || gameDir) : gameDir;
-  const cachePath = getCachePath(resolvedRoot);
+  const cachePath = getCachePath(gameDir);
   const cache = new TranslationCache(cachePath);
   if (fs.existsSync(cachePath)) {
     cache.sanitizePolluted(lang);
   }
 
+  const editorCodeMode: 'rpgm' | 'adv' = isAdvTargetDir(gameDir) ? 'adv' : 'rpgm';
   let entries: TextEntry[] = [];
   try {
-    entries = extractGameEntriesUnified(resolvedRoot, scanJs);
+    entries = extractAnyEntries(gameDir, scanJs);
   } catch {
     entries = [];
   }
@@ -2110,46 +2005,12 @@ app.get('/api/editor/search', (req: Request, res: Response) => {
     }
   }
 
-  // For Unity games, also expose live XUnity-translated entries stored in cache so users can edit/polish them
-  if (isUnity) {
-    for (const r of cache.search(lang, '', 5000, false)) {
-      if (seenSrc.has(r.src)) continue;
-      seenSrc.add(r.src);
-      if (r.model === '__FAILED__') {
-        failedCount++;
-        untranslatedCount++;
-        allRows.push({
-          src: r.src,
-          dst: r.src,
-          model: '__FAILED__',
-          category: 'dialogue',
-          status: 'failed',
-          is_failed: true,
-          is_untranslated: true,
-          fail_reason: r.failReason || '翻譯失敗或遭防汙染攔截',
-        });
-      } else {
-        translatedCount++;
-        allRows.push({
-          src: r.src,
-          dst: r.dst,
-          model: r.model,
-          category: 'dialogue',
-          status: 'translated',
-          is_failed: false,
-          is_untranslated: false,
-          fail_reason: '',
-        });
-      }
-    }
-  }
-
   const filtered = allRows.filter((r) => {
     if (filter === 'untranslated' && !r.is_untranslated) return false;
     if (filter === 'failed' && !r.is_failed) return false;
     if (filter === 'translated' && r.is_untranslated) return false;
     if (q) {
-      return matchesEditorQuery(r.src, q) || matchesEditorQuery(r.dst, q);
+      return matchesEditorQuery(r.src, q, editorCodeMode) || matchesEditorQuery(r.dst, q, editorCodeMode);
     }
     return true;
   });
@@ -2179,34 +2040,9 @@ app.get('/api/export_patch_zip', async (req: Request, res: Response) => {
 
     const zip = new JSZip();
 
-    if (isUnityGameDir(gameDir)) {
-      const info = inspectUnityGame(gameDir);
-      if (!info) {
-        res.status(400).json({ error: '找不到 Unity 遊戲目錄' });
-        return;
-      }
-      for (const f of info.staticFiles) {
-        if (fs.existsSync(f.absPath) && fs.statSync(f.absPath).isFile()) {
-          zip.file(f.relPath, fs.readFileSync(f.absPath));
-        }
-      }
-      if (info.xunityConfigPath && fs.existsSync(info.xunityConfigPath)) {
-        const rel = path.relative(info.rootDir, info.xunityConfigPath).replace(/\\/g, '/');
-        zip.file(rel, fs.readFileSync(info.xunityConfigPath));
-      }
-      if (info.xunityTranslationDir && fs.existsSync(info.xunityTranslationDir)) {
-        const walkDicts = (cur: string, depth: number) => {
-          if (depth > 4) return;
-          for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
-            const full = path.join(cur, ent.name);
-            if (ent.isDirectory()) walkDicts(full, depth + 1);
-            else if (ent.isFile() && ent.name === FAPTOOL_XUNITY_DICT_FILE) {
-              const rel = path.relative(info.rootDir, full).replace(/\\/g, '/');
-              zip.file(rel, fs.readFileSync(full));
-            }
-          }
-        };
-        walkDicts(info.xunityTranslationDir, 0);
+    if (isAdvTargetDir(gameDir)) {
+      for (const pf of collectAdvPatchFilesForZip(gameDir)) {
+        zip.file(pf.relPath, fs.readFileSync(pf.filePath));
       }
     } else {
       const dataDir = findDataDir(gameDir);
@@ -2277,15 +2113,20 @@ app.get('/api/export_json', (req: Request, res: Response) => {
 app.post('/api/scan', (req: Request, res: Response) => {
   try {
     const body = (req.body || {}) as Partial<AppConfig>;
-    const rawGameDir = resolveGameDir(String(body.game_dir || ''));
-    if (!rawGameDir) {
+    const gameDir = resolveGameDir(String(body.game_dir || ''));
+    if (!gameDir) {
       res.status(400).json({ error: '請先輸入遊戲目錄路徑，或點擊「載入範例」' });
       return;
     }
 
-    const isUnity = isUnityGameDir(rawGameDir);
-    const unityInfo = isUnity ? inspectUnityGame(rawGameDir) : null;
-    const gameDir = unityInfo ? unityInfo.rootDir : rawGameDir;
+    const rpgmEngine = detectRpgmEngine(gameDir);
+    const advInfo = rpgmEngine === 'Unknown' ? inspectAdvGame(gameDir) : null;
+    if (rpgmEngine === 'Unknown' && !advInfo && isUnityWebGlDir(gameDir)) {
+      res.status(400).json({
+        error: 'Unity 遊戲不支援翻譯功能；此為 Unity WebGL 遊戲，請切換至「遊戲書庫」加入後即可透過雲端／區網瀏覽器遊玩。',
+      });
+      return;
+    }
 
     const gameChanged = switchActiveGameIfNeeded(gameDir);
     const profile = loadGameProfile(gameDir);
@@ -2297,24 +2138,20 @@ app.post('/api/scan', (req: Request, res: Response) => {
           ? false
           : (body.scan_plugins_js ?? false),
     );
-    const dataDir = unityInfo ? unityInfo.dataDir : findDataDir(gameDir);
-    const engine = unityInfo ? unityInfo.engine : detectRpgmEngine(gameDir);
+    const dataDir = advInfo ? advInfo.webRoot || advInfo.rootDir : findDataDir(gameDir);
+    const engine = advInfo ? advInfo.engine : rpgmEngine;
     const summary = summarizeGameProgress(gameDir, lang, scanJs);
 
     const r18Cnt = summary.entries.filter((e) => e.category === 'r18').length;
     const dlgCnt = summary.entries.filter((e) => e.category === 'dialogue').length;
     const uiCnt = summary.entries.filter((e) => e.category === 'ui').length;
     const totalChars = summary.entries.reduce((sum, e) => sum + e.text.length, 0);
-    const hasBak = hasGameBackupUnified(gameDir);
-    const cachedTotalForLib = isUnity ? Math.max(summary.translatedCount, summary.cache.countValid(lang)) : summary.translatedCount;
+    const hasBak = hasAnyBackup(gameDir);
 
     LIBRARY.registerGame(gameDir, {
-      cachedCount: cachedTotalForLib,
+      cachedCount: summary.translatedCount,
       hasBackup: hasBak,
     });
-
-    const cfg = loadConfig(CONFIG_PATH);
-    const unityPayload = unityInfo ? buildUnityStatusPayload(gameDir, cfg) : null;
 
     // Always return clean per-game profile defaults on game switch so previous game's glossary never bleeds over
     const isolatedProfile: Partial<AppConfig> = {
@@ -2326,22 +2163,34 @@ app.post('/api/scan', (req: Request, res: Response) => {
 
     const cleanedNote =
       summary.pollutedCleaned > 0 ? ` | 已攔截隔離 ${summary.pollutedCleaned} 句汙染快取` : '';
-    const unityNote = unityInfo
-      ? summary.entries.length === 0 && unityInfo.engine !== 'Unity-WebGL'
-        ? ' | 文本打包於資產檔內，建議啟用 XUnity 即時 AI 翻譯橋接'
-        : ` | 靜態文本檔 ${unityInfo.staticFiles.length} 個`
-      : '';
+    const encWarn =
+      advInfo && advInfo.encryptedXp3Files.length > 0
+        ? ` | 注意：偵測到加密/保護封包 (${advInfo.encryptedXp3Files.map((p) => path.basename(p)).join(', ')})`
+        : '';
     appendLog(
       `掃描完成 [${engine}]：${path.basename(gameDir)} | 總計 ${summary.entries.length} 句 (${totalChars.toLocaleString()} 字) | ` +
-        `已譯 ${cachedTotalForLib} / 未譯 ${summary.untranslatedCount} (含失敗 ${summary.failedCount})${cleanedNote}${unityNote}`,
+        `已譯 ${summary.translatedCount} / 未譯 ${summary.untranslatedCount} (含失敗 ${summary.failedCount})${cleanedNote}${encWarn}`,
     );
 
     res.json({
       data_dir: dataDir,
       game_dir: gameDir,
       engine,
-      is_unity: Boolean(unityInfo),
-      unity: unityPayload,
+      is_adv: Boolean(advInfo),
+      ...(advInfo
+        ? {
+            adv_info: {
+              engine: advInfo.engine,
+              loose_script_count: advInfo.looseScriptFiles.length,
+              xp3_count: advInfo.xp3Files.length,
+              unencrypted_xp3_files: advInfo.unencryptedXp3Files.map((p) => path.basename(p)),
+              encrypted_xp3_files: advInfo.encryptedXp3Files.map((p) => path.basename(p)),
+              xp3_script_count: advInfo.xp3ScriptCount,
+              unpacked_rpy_required: Boolean(advInfo.unpackedRpyRequired),
+              patch_xp3_exists: advInfo.patchXp3Exists,
+            },
+          }
+        : {}),
       game_changed: gameChanged,
       total: summary.entries.length,
       ui_count: uiCnt,
@@ -2349,7 +2198,7 @@ app.post('/api/scan', (req: Request, res: Response) => {
       r18_count: r18Cnt,
       total_chars: totalChars,
       has_cache_db: summary.hasCache,
-      cached_count: cachedTotalForLib,
+      cached_count: summary.translatedCount,
       untranslated_count: summary.untranslatedCount,
       failed_in_db: summary.failedCount,
       polluted_cleaned: summary.pollutedCleaned,
@@ -2363,16 +2212,19 @@ app.post('/api/scan', (req: Request, res: Response) => {
 
 app.post('/api/estimate', (req: Request, res: Response) => {
   try {
-    const body = (req.body || {}) as Partial<AppConfig>;
-    const rawDir = resolveGameDir(String(body.game_dir || ''));
-    const gameDir = isUnityGameDir(rawDir) ? (inspectUnityGame(rawDir)?.rootDir || rawDir) : rawDir;
+    const body = sanitizePublicConfigPatch(req.body);
+    const gameDir = validateTranslatableGameDir(body.game_dir);
     switchActiveGameIfNeeded(gameDir);
     saveConfig(CONFIG_PATH, body);
-    const entries = extractGameEntriesUnified(gameDir, Boolean(body.scan_plugins_js));
+    const entries = extractAnyEntries(gameDir, Boolean(body.scan_plugins_js));
     const tCfg = buildTranslatorConfig(body);
     const cache = new TranslationCache(getCachePath(gameDir));
-    const est = estimateCostAndTime(entries, cache, tCfg);
-    res.json(est);
+    try {
+      const est = estimateCostAndTime(entries, cache, tCfg);
+      res.json(est);
+    } finally {
+      cache.close();
+    }
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
@@ -2380,12 +2232,11 @@ app.post('/api/estimate', (req: Request, res: Response) => {
 
 app.post('/api/preview_r18', async (req: Request, res: Response) => {
   try {
-    const body = (req.body || {}) as Partial<AppConfig>;
-    const rawDir = resolveGameDir(String(body.game_dir || ''));
-    const gameDir = isUnityGameDir(rawDir) ? (inspectUnityGame(rawDir)?.rootDir || rawDir) : rawDir;
+    const body = sanitizePublicConfigPatch(req.body);
+    const gameDir = validateTranslatableGameDir(body.game_dir);
     switchActiveGameIfNeeded(gameDir);
     saveConfig(CONFIG_PATH, body);
-    const entries = extractGameEntriesUnified(gameDir, false);
+    const entries = extractAnyEntries(gameDir, Boolean(body.scan_plugins_js));
     const tCfg = buildTranslatorConfig(body);
     if (tCfg.apiKeys.length === 0 && (!tCfg.fallbackApiKeys || tCfg.fallbackApiKeys.length === 0)) {
       res.status(400).json({ error: '請先輸入有效的 Gemini API Key 或 DeepSeek 備援 API Key' });
@@ -2404,10 +2255,8 @@ app.post('/api/translate/start', (req: Request, res: Response) => {
       res.status(409).json({ error: '翻譯正在執行中' });
       return;
     }
-    const body = (req.body || {}) as Partial<AppConfig>;
-    const rawDir = resolveGameDir(String(body.game_dir || ''));
-    const unityInfo = isUnityGameDir(rawDir) ? inspectUnityGame(rawDir) : null;
-    const gameDir = unityInfo ? unityInfo.rootDir : rawDir;
+    const body = sanitizePublicConfigPatch(req.body);
+    const gameDir = validateTranslatableGameDir(body.game_dir);
     switchActiveGameIfNeeded(gameDir);
     saveConfig(CONFIG_PATH, body);
     const tCfg = buildTranslatorConfig(body);
@@ -2415,19 +2264,7 @@ app.post('/api/translate/start', (req: Request, res: Response) => {
       res.status(400).json({ error: '請先輸入有效的 Gemini API Key 或 DeepSeek 備援 API Key' });
       return;
     }
-    if (unityInfo) {
-      const entries = extractUnityEntries(gameDir);
-      if (entries.length === 0) {
-        res.status(400).json({
-          error:
-            unityInfo.engine === 'Unity-WebGL'
-              ? '此 Unity WebGL 遊戲未偵測到外部靜態文字檔（文本可能編譯於 .wasm / .data 資產內）。'
-              : '此 Unity 遊戲的文本皆封裝於二進位資產檔（.assets / .dll）內，無需離線掃描寫回；請直接使用上方「Unity 即時翻譯橋接」一鍵安裝並設定 XUnity，啟動遊戲即可邊玩邊即時翻譯！',
-        });
-        return;
-      }
-    }
-    runTranslationTask({ ...body, game_dir: gameDir });
+    runTranslationTask(body);
     res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
@@ -2440,9 +2277,8 @@ app.post('/api/translate/retry_failed', (req: Request, res: Response) => {
       res.status(409).json({ error: '翻譯正在執行中' });
       return;
     }
-    const body = (req.body || {}) as Partial<AppConfig>;
-    const rawDir = resolveGameDir(String(body.game_dir || ''));
-    const gameDir = isUnityGameDir(rawDir) ? (inspectUnityGame(rawDir)?.rootDir || rawDir) : rawDir;
+    const body = sanitizePublicConfigPatch(req.body);
+    const gameDir = validateTranslatableGameDir(body.game_dir);
     switchActiveGameIfNeeded(gameDir);
     const lang = String(body.target_lang || '繁體中文').trim();
     const scanJs = Boolean(body.scan_plugins_js);
@@ -2456,13 +2292,14 @@ app.post('/api/translate/retry_failed', (req: Request, res: Response) => {
     // Gather ALL untranslated & failed sentences strictly for THIS game
     const { entries, cache } = summarizeGameProgress(gameDir, lang, scanJs);
     const missingEntries = entries.filter((e) => cache.get(e.text, lang) === null);
+    cache.close();
     if (missingEntries.length === 0) {
       res.status(400).json({ error: '此遊戲目前沒有未翻譯或失敗的句子' });
       return;
     }
 
     saveConfig(CONFIG_PATH, body);
-    runTranslationTask({ ...body, game_dir: gameDir }, missingEntries);
+    runTranslationTask(body, missingEntries);
     res.json({ ok: true, retrying: missingEntries.length });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
@@ -2483,9 +2320,8 @@ app.post('/api/translate/polish_existing', (req: Request, res: Response) => {
       res.status(409).json({ error: '翻譯正在執行中' });
       return;
     }
-    const body = (req.body || {}) as Partial<AppConfig>;
-    const rawDir = resolveGameDir(String(body.game_dir || ''));
-    const gameDir = isUnityGameDir(rawDir) ? (inspectUnityGame(rawDir)?.rootDir || rawDir) : rawDir;
+    const body = sanitizePublicConfigPatch(req.body);
+    const gameDir = validateTranslatableGameDir(body.game_dir);
     switchActiveGameIfNeeded(gameDir);
     saveConfig(CONFIG_PATH, body);
     const tCfg = buildTranslatorConfig(body);
@@ -2493,7 +2329,7 @@ app.post('/api/translate/polish_existing', (req: Request, res: Response) => {
       res.status(400).json({ error: '請先輸入有效的 Gemini API Key 或 DeepSeek 備援 API Key' });
       return;
     }
-    const entries = extractGameEntriesUnified(gameDir, false);
+    const entries = extractAnyEntries(gameDir, Boolean(body.scan_plugins_js));
     STATE.running = true;
     STATE.done = 0;
     STATE.total = entries.length;
@@ -2519,6 +2355,7 @@ app.post('/api/translate/polish_existing', (req: Request, res: Response) => {
       } catch (err) {
         appendLog(`批量潤色錯誤：${String(err)}`);
       } finally {
+        cache.close();
         STATE.running = false;
       }
     })();
@@ -2535,8 +2372,8 @@ app.post('/api/translate/retranslate_all', (req: Request, res: Response) => {
       res.status(409).json({ error: '翻譯正在執行中' });
       return;
     }
-    const body = (req.body || {}) as Partial<AppConfig>;
-    const gameDir = resolveGameDir(String(body.game_dir || ''));
+    const body = sanitizePublicConfigPatch(req.body);
+    const gameDir = validateTranslatableGameDir(body.game_dir);
     switchActiveGameIfNeeded(gameDir);
     saveConfig(CONFIG_PATH, body);
     const tCfg = buildTranslatorConfig(body);
@@ -2547,8 +2384,12 @@ app.post('/api/translate/retranslate_all', (req: Request, res: Response) => {
     const cachePath = getCachePath(gameDir);
     if (fs.existsSync(cachePath)) {
       const cache = new TranslationCache(cachePath);
-      const cleared = cache.clearLanguage(tCfg.targetLang);
-      appendLog(`已清空本遊戲 ${cleared} 筆舊快取，準備全部重新翻譯...`);
+      try {
+        const cleared = cache.clearLanguage(tCfg.targetLang);
+        appendLog(`已清空本遊戲 ${cleared} 筆舊快取，準備全部重新翻譯...`);
+      } finally {
+        cache.close();
+      }
     }
     runTranslationTask(body);
     res.json({ ok: true });
@@ -2563,10 +2404,8 @@ app.post('/api/patch', async (req: Request, res: Response) => {
       res.status(409).json({ error: '翻譯或潤色正在執行中，請等待完成或先點擊「暫停」後再寫回遊戲' });
       return;
     }
-    const body = (req.body || {}) as Partial<AppConfig>;
-    const rawDir = resolveGameDir(String(body.game_dir || ''));
-    const isUnity = isUnityGameDir(rawDir);
-    const gameDir = isUnity ? (inspectUnityGame(rawDir)?.rootDir || rawDir) : rawDir;
+    const body = sanitizePublicConfigPatch(req.body);
+    const gameDir = validateTranslatableGameDir(body.game_dir);
     switchActiveGameIfNeeded(gameDir);
     saveConfig(CONFIG_PATH, body);
     const lang = String(body.target_lang || '繁體中文').trim();
@@ -2576,37 +2415,38 @@ app.post('/api/patch', async (req: Request, res: Response) => {
     const scanJs = Boolean(body.scan_plugins_js);
 
     const cache = new TranslationCache(getCachePath(gameDir));
-    const pollutedBlocked = cache.sanitizePolluted(lang);
-    const mapping = cache.getAllMap(lang);
+    let pollutedBlocked = 0;
+    let mapping: Record<string, string> = {};
+    try {
+      pollutedBlocked = cache.sanitizePolluted(lang);
+      mapping = cache.getAllMap(lang);
+    } finally {
+      cache.close();
+    }
     if (Object.keys(mapping).length === 0) {
       res.status(400).json({ error: '本遊戲快取中尚無有效翻譯資料' });
       return;
     }
 
-    if (isUnity) {
-      const uStats = patchUnityGame(gameDir, mapping, {
-        createBackup: true,
-        targetLang: lang,
-      });
-      const summary = summarizeGameProgress(gameDir, lang, false);
-      const cachedTotal = Math.max(summary.translatedCount, cache.countValid(lang));
+    if (isAdvTargetDir(gameDir)) {
+      const advStats = patchAdvGame(gameDir, mapping, { createBackup: true });
+      const summary = summarizeGameProgress(gameDir, lang, scanJs);
       LIBRARY.registerGame(gameDir, {
-        cachedCount: cachedTotal,
-        hasBackup: hasUnityBackup(gameDir),
+        cachedCount: summary.translatedCount,
+        hasBackup: true,
       });
       appendLog(
-        `Unity 寫回完成：修改 ${uStats.files_modified} 個檔案，靜態替換 ${uStats.strings_replaced} 處` +
-          (uStats.xunity_exported > 0 ? `，同步 XUnity 字典 ${uStats.xunity_exported} 筆` : '') +
-          (pollutedBlocked > 0 ? `（已攔截 ${pollutedBlocked} 句汙染內容）` : ''),
+        `ADV 寫回完成 [${advStats.engine}]：修改 ${advStats.files_modified} 個劇本檔，替換 ${advStats.strings_replaced} 處字串` +
+          (advStats.patch_xp3 ? `（已生成 ${advStats.patch_xp3}，UTF-16LE BOM 編碼）` : '') +
+          (pollutedBlocked > 0 ? `（已攔截 ${pollutedBlocked} 句汙染內容）` : '') +
+          (summary.untranslatedCount > 0 ? `；尚有 ${summary.untranslatedCount} 句未譯` : ''),
       );
       res.json({
-        is_unity: true,
-        stats: {
-          files_modified: uStats.files_modified,
-          strings_replaced: uStats.strings_replaced,
-        },
-        xunity_exported: uStats.xunity_exported,
-        xunity_dict_path: uStats.xunity_dict_path,
+        stats: advStats,
+        is_adv: true,
+        font: {},
+        qol: {},
+        menu_hook: {},
         polluted_blocked: pollutedBlocked,
         untranslated_remaining: summary.untranslatedCount,
       });
@@ -2695,18 +2535,22 @@ app.post('/api/restore', (req: Request, res: Response) => {
       return;
     }
     const body = (req.body || {}) as Partial<AppConfig>;
-    const rawDir = resolveGameDir(String(body.game_dir || ''));
-    const isUnity = isUnityGameDir(rawDir);
-    const gameDir = isUnity ? (inspectUnityGame(rawDir)?.rootDir || rawDir) : rawDir;
+    const gameDir = validateTranslatableGameDir(body.game_dir);
     switchActiveGameIfNeeded(gameDir);
 
-    if (isUnity) {
-      const r = restoreUnityGame(gameDir);
-      appendLog(`Unity 還原備份完成 (還原檔案=${r.files_restored} 個)`);
+    if (isAdvTargetDir(gameDir) || hasAdvBackup(gameDir)) {
+      const advRes = restoreAdvGame(gameDir);
+      if (advRes.ok) {
+        LIBRARY.registerGame(gameDir, { hasBackup: false });
+      }
+      appendLog(
+        `ADV 還原備份完成 (成功=${advRes.ok}, 還原劇本=${advRes.files_restored} 個, 移除補丁封包=${advRes.removed_archives} 個)`,
+      );
       res.json({
-        ok: r.ok,
-        is_unity: true,
-        files_restored: r.files_restored,
+        ok: advRes.ok,
+        is_adv: true,
+        files_restored: advRes.files_restored,
+        removed_archives: advRes.removed_archives,
         fonts_restored: 0,
         qol_restored: false,
         menu_hook_restored: false,
@@ -2718,6 +2562,9 @@ app.post('/api/restore', (req: Request, res: Response) => {
     const fontCnt = restoreTcFont(gameDir);
     const qolRestored = restoreQolPlugin(gameDir);
     const menuHookRestored = restoreMenuHookPlugin(gameDir);
+    if (ok) {
+      LIBRARY.registerGame(gameDir, { hasBackup: false });
+    }
     appendLog(
       `還原備份完成 (JSON=${ok}, 字型還原=${fontCnt} 個, 外掛還原=${qolRestored || menuHookRestored})`,
     );
@@ -2732,196 +2579,6 @@ app.post('/api/restore', (req: Request, res: Response) => {
   }
 });
 
-// ---- Unity Bridge, One-Click XUnity Installer & Desktop Launcher APIs ----
-app.get('/api/unity/status', (req: Request, res: Response) => {
-  const cfg = loadConfig(CONFIG_PATH);
-  const rawDir = resolveGameDir(String(req.query.game_dir || cfg.game_dir || ''));
-  if (!rawDir || !isUnityGameDir(rawDir)) {
-    res.json({ is_unity: false, unity: null });
-    return;
-  }
-  res.json({
-    is_unity: true,
-    unity: buildUnityStatusPayload(rawDir, cfg),
-  });
-});
-
-app.post('/api/unity/configure_xunity', (req: Request, res: Response) => {
-  try {
-    const cfg = loadConfig(CONFIG_PATH);
-    const rawDir = resolveGameDir(String(req.body?.game_dir || cfg.game_dir || ''));
-    const info = inspectUnityGame(rawDir);
-    if (!info) {
-      res.status(400).json({ error: '找不到 Unity 遊戲目錄，請先掃描 Unity 遊戲' });
-      return;
-    }
-    const targetLang = String(req.body?.target_lang || cfg.target_lang || '繁體中文').trim();
-    const entry = LIBRARY.registerGame(info.rootDir);
-    const bridge = configureXUnityBridge({
-      gameDir: info.rootDir,
-      gameId: entry.id,
-      instanceId: cfg.instance_id,
-      port: ACTIVE_PORT,
-      targetLang,
-    });
-    appendLog(
-      `已設定 Unity 即時翻譯橋接 (${path.basename(bridge.config_path)})，並同步 ${bridge.exported_count} 筆快取字典。`,
-    );
-    res.json({
-      ok: true,
-      bridge,
-      unity: buildUnityStatusPayload(info.rootDir, cfg),
-    });
-  } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-  }
-});
-
-app.post('/api/unity/install_xunity', async (req: Request, res: Response) => {
-  try {
-    const cfg = loadConfig(CONFIG_PATH);
-    const rawDir = resolveGameDir(String(req.body?.game_dir || cfg.game_dir || ''));
-    const info = inspectUnityGame(rawDir);
-    if (!info) {
-      res.status(400).json({ error: '找不到 Unity 遊戲目錄，請先掃描 Unity 遊戲' });
-      return;
-    }
-    const targetLang = String(req.body?.target_lang || cfg.target_lang || '繁體中文').trim();
-    const force = Boolean(req.body?.force);
-    const entry = LIBRARY.registerGame(info.rootDir);
-    appendLog(
-      `正在從官方來源${force ? '重新下載並覆寫安裝' : '下載並安裝'} BepInEx + XUnity.AutoTranslator (${info.engine} / ${info.arch})...`,
-    );
-    const result = await installXUnityStack({
-      gameDir: info.rootDir,
-      gameId: entry.id,
-      instanceId: cfg.instance_id,
-      port: ACTIVE_PORT,
-      targetLang,
-      force,
-    });
-    appendLog(`Unity 翻譯元件安裝與橋接完成：${result.notes.join('；')}`);
-    res.json({
-      ok: true,
-      result,
-      unity: buildUnityStatusPayload(info.rootDir, cfg),
-    });
-  } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-  }
-});
-
-app.post('/api/unity/test_bridge', async (req: Request, res: Response) => {
-  try {
-    const cfg = loadConfig(CONFIG_PATH);
-    const rawDir = resolveGameDir(String(req.body?.game_dir || cfg.game_dir || ''));
-    const info = inspectUnityGame(rawDir);
-    if (!info) {
-      res.status(400).json({ error: '找不到 Unity 遊戲目錄，請先掃描 Unity 遊戲' });
-      return;
-    }
-    if (info.engine === 'Unity-WebGL') {
-      res.status(400).json({ error: 'Unity WebGL 網頁版不需要 XUnity 即時橋接測試' });
-      return;
-    }
-    const targetLang = String(req.body?.target_lang || cfg.target_lang || '繁體中文').trim();
-    const entry = LIBRARY.registerGame(info.rootDir);
-    // Ensure AutoTranslatorConfig.ini has the latest path-based URL before testing
-    const bridge = configureXUnityBridge({
-      gameDir: info.rootDir,
-      gameId: entry.id,
-      instanceId: cfg.instance_id,
-      port: ACTIVE_PORT,
-      targetLang,
-    });
-    const sample = 'はじめから';
-    const simulatedXUnityUrl = `${bridge.endpoint_url}?from=ja&to=${encodeURIComponent(bridge.lang_code)}&text=${encodeURIComponent(sample)}`;
-    const t0 = Date.now();
-    const probeResp = await fetch(simulatedXUnityUrl, {
-      method: 'GET',
-      signal: AbortSignal.timeout(40_000),
-    });
-    const translated = await probeResp.text();
-    const latencyMs = Date.now() - t0;
-    const unity = buildUnityStatusPayload(info.rootDir, cfg);
-    if (!probeResp.ok) {
-      res.status(400).json({
-        error: `橋接測試回傳 HTTP ${probeResp.status}：${translated}`,
-        unity,
-      });
-      return;
-    }
-    const translatedOk = Boolean(translated.trim() && translated.trim() !== sample);
-    res.json({
-      ok: translatedOk,
-      sample_source: sample,
-      sample_translated: translated,
-      latency_ms: latencyMs,
-      endpoint_url: bridge.endpoint_url,
-      warning: translatedOk
-        ? ''
-        : unity?.live_stats?.lastError || '橋接連線正常但未產生中文譯文，請確認上方 Gemini / DeepSeek API Key 與模型設定是否有效。',
-      unity,
-    });
-  } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-  }
-});
-
-app.post('/api/unity/launch_exe', (req: Request, res: Response) => {
-  if (!isDirectLocalHostRequest(req)) {
-    res.status(403).json({ error: '僅限在主機電腦本機直接啟動桌面版 Unity 遊戲程式' });
-    return;
-  }
-  try {
-    const cfg = loadConfig(CONFIG_PATH);
-    const gid = String(req.body?.game_id || '').trim();
-    const fromLib = gid ? LIBRARY.getGame(gid) : null;
-    const rawDir = resolveGameDir(String(req.body?.game_dir || fromLib?.game_dir || cfg.game_dir || ''));
-    const info = inspectUnityGame(rawDir);
-    if (!info || !info.exePath || !fs.existsSync(info.exePath)) {
-      res.status(400).json({ error: '找不到此 Unity 遊戲的可執行檔 (.exe)' });
-      return;
-    }
-    const resolvedRoot = path.resolve(info.rootDir);
-    const resolvedExe = path.resolve(info.exePath);
-    if (!resolvedExe.startsWith(resolvedRoot + path.sep) || !resolvedExe.toLowerCase().endsWith('.exe')) {
-      res.status(403).json({ error: '執行檔路徑安全驗證失敗' });
-      return;
-    }
-    // Always refresh AutoTranslatorConfig.ini right before launch so port & path-based URL are guaranteed up-to-date
-    if (info.hasBepInEx || info.hasXUnity) {
-      try {
-        const entry = LIBRARY.registerGame(info.rootDir);
-        configureXUnityBridge({
-          gameDir: info.rootDir,
-          gameId: entry.id,
-          instanceId: cfg.instance_id,
-          port: ACTIVE_PORT,
-          targetLang: cfg.target_lang || '繁體中文',
-        });
-      } catch {
-        // non-fatal; still allow launching the game
-      }
-    }
-    const child = spawn(resolvedExe, [], {
-      cwd: resolvedRoot,
-      detached: true,
-      stdio: 'ignore',
-      shell: false,
-    });
-    child.unref();
-    appendLog(`已於本機啟動 Unity 遊戲：${path.basename(resolvedExe)}（已自動同步最新橋接設定）`);
-    res.json({
-      ok: true,
-      launched: path.basename(resolvedExe),
-      unity: buildUnityStatusPayload(info.rootDir, cfg),
-    });
-  } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-  }
-});
-
 app.post('/api/launch_game', (req: Request, res: Response) => {
   const body = (req.body || {}) as { game_dir?: string };
   const rawDir = resolveGameDir(String(body.game_dir || ''));
@@ -2929,26 +2586,23 @@ app.post('/api/launch_game', (req: Request, res: Response) => {
     res.status(404).json({ error: `找不到遊戲目錄：${rawDir || '(空白)'}` });
     return;
   }
-  const unity = isUnityGameDir(rawDir) ? inspectUnityGame(rawDir) : null;
-  if (unity && unity.engine !== 'Unity-WebGL') {
-    const entry = LIBRARY.registerGame(unity.rootDir);
-    res.json({
-      ok: true,
-      is_desktop_unity: true,
-      game_id: entry.id,
-      exe_name: unity.exePath ? path.basename(unity.exePath) : '',
+  const detectedEngine = detectEngine(rawDir);
+  if (isAdvEngine(detectedEngine) && detectedEngine !== 'TyranoScript') {
+    res.status(400).json({
+      error: `此作品為 ${detectedEngine} 桌面 ADV 遊戲，無法在網頁瀏覽器直接執行；FapTool 已支援掃描／翻譯／寫回，請於電腦端點擊遊戲主程式遊玩。`,
     });
     return;
   }
+  const unityWebGl = detectRpgmEngine(rawDir) === 'Unknown' ? inspectUnityWebGlGame(rawDir) : null;
   try {
     findWebRoot(rawDir);
   } catch {
     res.status(400).json({
-      error: '此資料夾找不到 RPG Maker 或 Unity WebGL 的 index.html，請確認已選擇遊戲主目錄',
+      error: '此資料夾找不到 RPG Maker、TyranoScript 或 Unity WebGL 的 index.html，請確認已選擇遊戲主目錄',
     });
     return;
   }
-  const entry = LIBRARY.registerGame(unity ? unity.rootDir : rawDir);
+  const entry = LIBRARY.registerGame(unityWebGl ? unityWebGl.rootDir : rawDir);
   STATE.lanEnabled = true;
   res.json({
     ok: true,
@@ -2972,7 +2626,11 @@ app.post('/api/editor/save', (req: Request, res: Response) => {
       return;
     }
     const cache = new TranslationCache(getCachePath(gameDir));
-    cache.set(src, lang, dst, 'manual_edit');
+    try {
+      cache.set(src, lang, dst, 'manual_edit');
+    } finally {
+      cache.close();
+    }
     res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
@@ -2982,22 +2640,34 @@ app.post('/api/editor/save', (req: Request, res: Response) => {
 app.post('/api/editor/ai_polish', async (req: Request, res: Response) => {
   try {
     const cfg = loadConfig(CONFIG_PATH);
+    const src = String(req.body?.src || '');
+    const dst = String(req.body?.dst || '');
+    if (!src.trim()) {
+      res.status(400).json({ error: '請先從清單選取要潤色的原文句子' });
+      return;
+    }
     const activeStyleId =
       typeof req.body?.active_style_id === 'string' && req.body.active_style_id.trim()
         ? req.body.active_style_id.trim()
         : cfg.active_style_id;
-    const tCfg = buildTranslatorConfig({ ...cfg, active_style_id: activeStyleId });
+    const targetLang =
+      typeof req.body?.target_lang === 'string' && req.body.target_lang.trim()
+        ? req.body.target_lang.trim()
+        : cfg.target_lang;
+    const tCfg = buildTranslatorConfig({ ...cfg, active_style_id: activeStyleId, target_lang: targetLang });
     if (tCfg.apiKeys.length === 0 && (!tCfg.fallbackApiKeys || tCfg.fallbackApiKeys.length === 0)) {
       res.status(400).json({ error: '請先輸入有效的 Gemini API Key 或 DeepSeek 備援 API Key' });
       return;
     }
-    const src = String(req.body?.src || '');
-    const dst = String(req.body?.dst || '');
     const polished = await polishSingleWithAi(src, dst, tCfg);
     const gameDir = resolveGameDir(String(req.body?.game_dir || cfg.game_dir || ''));
     if (gameDir) {
       const cache = new TranslationCache(getCachePath(gameDir));
-      cache.set(src, tCfg.targetLang, polished, 'ai_polish');
+      try {
+        cache.set(src, tCfg.targetLang, polished, 'ai_polish');
+      } finally {
+        cache.close();
+      }
     }
     res.json({ polished, style_id: tCfg.styleId, style_name: tCfg.styleName });
   } catch (err) {
@@ -3007,10 +2677,8 @@ app.post('/api/editor/ai_polish', async (req: Request, res: Response) => {
 
 app.post('/api/glossary/auto_generate', async (req: Request, res: Response) => {
   try {
-    const body = (req.body || {}) as Partial<AppConfig>;
-    const rawDir = resolveGameDir(String(body.game_dir || ''));
-    const isUnity = isUnityGameDir(rawDir);
-    const gameDir = isUnity ? (inspectUnityGame(rawDir)?.rootDir || rawDir) : rawDir;
+    const body = sanitizePublicConfigPatch(req.body);
+    const gameDir = validateTranslatableGameDir(body.game_dir);
     switchActiveGameIfNeeded(gameDir);
     saveConfig(CONFIG_PATH, body);
     const tCfg = buildTranslatorConfig(body);
@@ -3018,7 +2686,9 @@ app.post('/api/glossary/auto_generate', async (req: Request, res: Response) => {
       res.status(400).json({ error: '請先輸入有效的 Gemini API Key 或 DeepSeek 備援 API Key' });
       return;
     }
-    const terms = isUnity ? extractUnityTerms(gameDir, 300) : extractDatabaseTerms(gameDir, 300);
+    const terms = isAdvTargetDir(gameDir)
+      ? extractAdvTerms(gameDir, 300)
+      : extractDatabaseTerms(gameDir, 300);
     if (terms.length === 0) {
       res.json({ glossary: '' });
       return;
@@ -3041,41 +2711,51 @@ app.post('/api/library/add', (req: Request, res: Response) => {
       return;
     }
     let hasSupportedStructure = false;
+    let isUnityWebGl = false;
     let gameDir = rawDir;
     try {
       findDataDir(rawDir);
       hasSupportedStructure = true;
     } catch {
-      const unity = inspectUnityGame(rawDir);
-      if (unity) {
+      const advInfo = inspectAdvGame(rawDir);
+      if (advInfo) {
         hasSupportedStructure = true;
-        gameDir = unity.rootDir;
+        gameDir = advInfo.rootDir;
       } else {
-        try {
-          findWebRoot(rawDir);
+        const unityWebGl = inspectUnityWebGlGame(rawDir);
+        if (unityWebGl) {
           hasSupportedStructure = true;
-        } catch {
-          hasSupportedStructure = false;
+          isUnityWebGl = true;
+          gameDir = unityWebGl.rootDir;
+        } else {
+          try {
+            findWebRoot(rawDir);
+            hasSupportedStructure = true;
+          } catch {
+            hasSupportedStructure = false;
+          }
         }
       }
     }
     if (!hasSupportedStructure) {
       res.status(400).json({
-        error: '此資料夾找不到 RPG Maker 或 Unity 遊戲結構（缺少 data/、*_Data/ 或 index.html），請選擇遊戲根目錄',
+        error: '此資料夾找不到 RPG Maker、ADV（KiriKiri / TyranoScript / Ren\'Py / Artemis）或 Unity WebGL 遊戲結構，請選擇遊戲根目錄',
       });
       return;
     }
     let cachedCnt = 0;
-    const cachePath = getCachePath(gameDir);
-    if (fs.existsSync(cachePath)) {
-      const cfg = loadConfig(CONFIG_PATH);
-      const lang = String(cfg.target_lang || '繁體中文').trim();
-      const cache = new TranslationCache(cachePath);
-      cachedCnt = cache.countValid(lang);
+    if (!isUnityWebGl) {
+      const cachePath = getCachePath(gameDir);
+      if (fs.existsSync(cachePath)) {
+        const cfg = loadConfig(CONFIG_PATH);
+        const lang = String(cfg.target_lang || '繁體中文').trim();
+        const cache = new TranslationCache(cachePath);
+        cachedCnt = cache.countValid(lang);
+      }
     }
     const entry = LIBRARY.registerGame(gameDir, {
       cachedCount: cachedCnt,
-      hasBackup: hasGameBackupUnified(gameDir),
+      hasBackup: isUnityWebGl ? false : hasAnyBackup(gameDir),
     });
     res.json({ game: entry, games: LIBRARY.listGames() });
   } catch (err) {
@@ -3196,11 +2876,27 @@ app.get(['/play/:gid', '/play/:gid/'], requireMobileAuth('redirect'), requireLan
     res.status(404).send('Game not found in library');
     return;
   }
+  const renderNoticePage = (statusCode: number, title: string, detail: string) => {
+    const esc = (s: string) =>
+      String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    res.status(statusCode).setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>${esc(title)} · FapTool</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0b0d12;color:#f3f4f6;font-family:"Plus Jakarta Sans","Noto Sans TC",system-ui,sans-serif}.card{max-width:460px;width:100%;background:#131720;border:1px solid #232938;border-radius:14px;padding:24px;text-align:center}h1{margin:0 0 10px;font-size:18px}p{margin:0 0 20px;color:#9ca3af;font-size:14px;line-height:1.65}a{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 18px;border-radius:10px;background:#e11d48;color:#fff;text-decoration:none;font-weight:600;font-size:14px}</style></head><body><div class="card"><h1>${esc(title)}</h1><p>${esc(detail)}</p><a href="/lan/">← 返回遠端遊戲書庫</a></div></body></html>`);
+  };
+  if (!fs.existsSync(game.game_dir)) {
+    renderNoticePage(404, '找不到遊戲目錄', `「${game.title}」的本機遊戲資料夾已移動或刪除，請先回到電腦端工作台重新加入正確路徑。`);
+    return;
+  }
+  if (isAdvEngine(game.engine) && game.engine !== 'TyranoScript') {
+    renderNoticePage(400, '此作品為桌面本機 ADV 遊戲', `「${game.title}」為 ${game.engine} 桌面 ADV 遊戲，無法於網頁瀏覽器直接串流執行；請於電腦端開啟遊戲主程式遊玩。`);
+    return;
+  }
   let initialSaveCount = 0;
-  try {
-    initialSaveCount = listSaveSlots(game.game_dir).slots.length;
-  } catch {
-    initialSaveCount = 0;
+  if (!isUnityWebGlEngine(game.engine) && !isAdvEngine(game.engine)) {
+    try {
+      initialSaveCount = listSaveSlots(game.game_dir).slots.length;
+    } catch {
+      initialSaveCount = 0;
+    }
   }
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.send(
@@ -3301,11 +2997,12 @@ app.use('/game/:gid', requireMobileAuth('json'), requireLanEnabled('json'), (req
   }
 
   const gameEngine = detectEngine(game.game_dir);
-  const isUnityWebGl = isUnityEngine(gameEngine);
+  const isUnityWebGl = isUnityWebGlEngine(gameEngine);
+  const isCloudHtml5 = isUnityWebGl || gameEngine === 'TyranoScript';
 
   if (path.basename(target).toLowerCase() === 'index.html' && path.dirname(target) === normalizedRoot) {
     let htmlText = fs.readFileSync(target, 'utf8');
-    if (!isUnityWebGl) {
+    if (!isCloudHtml5) {
       const syncTag = '<script src="__r18_save_sync.js"></script>';
       const qolTag = '<script src="__r18_qol_auto.js" defer></script>';
       if (!htmlText.includes('__r18_save_sync.js')) {
