@@ -3592,7 +3592,9 @@ test('v2.9.9 system-wide audit regressions: ADV parser edge cases, restore path 
     assert.ok(cloudShell.includes('id="cloud-toast"'));
 
     // 6. Server route config sanitization & RPGM restore library sync check
-    const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+    const serverSrc = fs
+      .readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8')
+      .replace(/\r\n/g, '\n');
     assert.ok(serverSrc.includes('function sanitizePublicConfigPatch('));
     assert.ok(serverSrc.includes('function validateTranslatableGameDir('));
     assert.ok(serverSrc.includes("if (ok) {\n      LIBRARY.registerGame(gameDir, { hasBackup: false });\n    }"));
