@@ -1,16 +1,17 @@
-# FapTool v2.9 — RPG Maker MV/MZ & Unity 翻譯工作台與遠端串流平台
+# FapTool v2.10 — RPG Maker MV/MZ、ADV 拔作翻譯工作台與雲端串流平台
 
-專為 **RPG Maker MV / MZ** 與 **Unity（Mono / IL2CPP / WebGL）** 設計的在地化翻譯、多風格提示詞工作台、雙欄校對、安全外掛安裝、**XUnity 即時 AI 翻譯橋接**與 **HTTPS 跨裝置遠端遊玩** 工具（Node.js + TypeScript + Express，**Windows 免安裝隨身版 + 私人雙軌自動更新**）。
+專為 **RPG Maker MV / MZ**、**ADV 視覺小說／拔作引擎（KiriKiri / XP3、TyranoScript、Ren'Py、Artemis）** 設計的在地化翻譯、多風格提示詞工作台、雙欄校對、安全外掛安裝，並支援 **Unity WebGL / RPG Maker / TyranoScript 跨裝置 HTTPS 雲端遠端遊玩**（Node.js + TypeScript + Express，**Windows 免安裝隨身版 + 私人雙軌自動更新**）。
 
 完整功能說明與操作手冊請參閱：[`FEATURES_AND_GUIDE.md`](./FEATURES_AND_GUIDE.md)
 
 ## 從 GitHub 直接下載使用（Windows 免安裝版）
 
-1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.9.9-win-x64-portable.zip`**。
+1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.10.0-win-x64-portable.zip`**。
 2. 解壓縮至任意資料夾（例如 `D:\Tools\FapTool\`），直接雙擊 **`FapTool.exe`** 啟動。
 3. 系統匣常駐圖示與獨立工作台視窗會自動開啟，所有個人設定與金鑰皆存放於同目錄 `./data/` 內，不寫入系統登錄檔。
 
 ## 核心亮點
+- **ADV 拔作引擎支援、全系統穩定性修復與電腦／手機介面全面升級（v2.10.0）**：新增支援 **KiriKiri（含 `.xp3` 封包解包與自動打包 `patch.xp3` + UTF-16LE 繁體編碼，相容 Miel／Lilith 等常見拔作）、TyranoScript（含雲端網頁直玩）、Ren'Py（`.rpy`）與 Artemis（`.ast`）**完整提取、控制碼保護、翻譯、寫回與一鍵還原；精簡 Unity 功能為純 **Unity WebGL 雲端遊玩**並移除舊版 BepInEx／XUnity 翻譯模組；通盤修正後端設定保護、目錄與空原文檢查、RPG Maker 還原書庫狀態同步、DLsite `VJ`/`BJ` 封面站點順序、Ren'Py 跳脫與 KiriKiri 行首指令字元防護、Windows CI 換行符號測試相容性；全面優化電腦端與手機端介面（修復更新中心／步驟卡片底色變數、裝置改名 Enter 快捷、含單引號路徑按鈕、手機觸控懸浮提示卡住、44px 觸控按鈕與 iOS 全螢幕提示）。
 - **Unity XUnity 即時翻譯橋接修復與診斷升級（v2.9.9）**：修復 XUnity `CustomTranslate` 在設定網址後硬接 `?from=...&to=...&text=...` 導致原含 `?game_id=&token=` 的橋接網址被拼出雙問號而全數遭 401 拒收的問題，改採無問號路徑式橋接端點並同時相容舊設定；新增 TextMeshPro 繁體備援字型、UIElements／FairyGUI 支援、`EnableShortDelay=True` 加速與啟動遊戲前自動刷新最新設定；於 Unity 面板加入即時請求與快取計數、BepInEx 執行日誌診斷、「重裝／升級 XUnity」（強制升級最新 BE 版）與「測試即時翻譯」一鍵驗證。
 - **Unity IL2CPP 一鍵安裝修復（v2.9.8）**：修復 Unity IL2CPP（x64／x86）遊戲點擊一鍵安裝 BepInEx 6 時找不到安裝檔的問題；現已優先向官方 `builds.bepinex.dev` 取得最新 Bleeding Edge 建置，並於該站暫時無回應時自動備援跨多筆發行版本抓取 GitHub 官方 `BepInEx-Unity.IL2CPP-win-x64/x86` 預發行檔，再自動安裝 IL2CPP 版 XUnity.AutoTranslator 並寫入本機橋接設定。
 - **全面支援 Unity 遊戲（v2.9.7）**：完整保留既有 RPG Maker MV/MZ 與全部外掛功能，並新增 **Unity-Mono、Unity-IL2CPP 桌面版與 Unity-WebGL 網頁版**自動辨識（含 x64/x86 架構與 Unity 版本偵測）；支援非破壞式提取、翻譯、備份、寫回與還原外部文字檔（JSON、CSV/TSV、XML、PO、NaniNovel、XUnity 辭典），內建 Unity Rich Text（`<color>`、`<b>`、`<sprite>`）與 C# `{0}`/`{name}` 佔位符保護；桌面版 Unity 內建專屬控制列，可**一鍵安裝官方 BepInEx + XUnity.AutoTranslator**、自動寫入本機 HMAC 驗證即時 AI 翻譯橋接（直接套用 FapTool 快取、風格庫、術語表與 Gemini／DeepSeek 備援）並直接啟動 `.exe`，WebGL 版亦支援 `gzip`/`br`/`wasm` 正確標頭與遠端串流遊玩。
