@@ -1173,6 +1173,7 @@ export function renderPlayShellHtml(
     var errTitleEl = document.getElementById("game-error-title");
     var errDetailEl = document.getElementById("game-error-detail");
     var lastErrorReport = "";
+    var errorHistory = [];
 
     function showGameErrorDiagnostic(msg) {
       if (!errBanner || !errTitleEl || !errDetailEl) return;
@@ -1187,8 +1188,14 @@ export function renderPlayShellHtml(
       lines.push(name + (text ? ": " + text : ""));
       if (loc) lines.push("來源位置: " + loc);
       if (stack) lines.push(stack);
-      lastErrorReport = lines.join("\\n");
-      errTitleEl.textContent = "遊戲啟動／腳本錯誤：" + name + (text ? " (" + text.slice(0, 64) + ")" : "");
+      var entryReport = lines.join("\\n");
+      if (errorHistory.length === 0) {
+        errorHistory.push(entryReport);
+        errTitleEl.textContent = "遊戲啟動／腳本錯誤：" + name + (text ? " (" + text.slice(0, 64) + ")" : "");
+      } else if (errorHistory.length < 4 && errorHistory.indexOf(entryReport) === -1) {
+        errorHistory.push(entryReport);
+      }
+      lastErrorReport = errorHistory.join("\\n\\n--- 後續連帶錯誤 ---\\n");
       errDetailEl.textContent = lastErrorReport;
       errBanner.classList.add("open");
     }
@@ -1211,6 +1218,8 @@ export function renderPlayShellHtml(
     var reloadGameBtn = document.getElementById("btn-reload-game");
     if (reloadGameBtn) {
       reloadGameBtn.addEventListener("click", function () {
+        errorHistory = [];
+        lastErrorReport = "";
         if (errBanner) errBanner.classList.remove("open");
         frame.src = frame.src;
       });
@@ -1218,6 +1227,8 @@ export function renderPlayShellHtml(
     var closeErrBtn = document.getElementById("btn-close-game-err");
     if (closeErrBtn) {
       closeErrBtn.addEventListener("click", function () {
+        errorHistory = [];
+        lastErrorReport = "";
         if (errBanner) errBanner.classList.remove("open");
         focusGameFrame();
       });

@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
 
-export const APP_VERSION = '2.10.0';
+export const APP_VERSION = '2.10.1';
 export const RUNTIME_VERSION = '2';
 
 export type UpdateTrack = 'none' | 'core' | 'full';

@@ -1577,11 +1577,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.10.0 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.10.1 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.10.0');
-  assert.equal(APP_VERSION, '2.10.0');
+  assert.equal(pkg.version, '2.10.1');
+  assert.equal(APP_VERSION, '2.10.1');
   assert.equal(RUNTIME_VERSION, '2');
 
   const html = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
@@ -3602,5 +3602,138 @@ test('v2.9.9 system-wide audit regressions: ADV parser edge cases, restore path 
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('MV $plugins is not defined prevention: missing/Shift-JIS/UTF-16LE/corrupted plugins.js, route ordering, client guard & root error preservation', async () => {
+  const vm = await import('node:vm');
+  const {
+    decodeTextBufferSmart,
+    healPluginsJsIfNeeded,
+    renderServablePluginsJs,
+  } = await import('./pluginsConfig');
+  const { renderSaveSyncBridgeJs } = await import('./saveSync');
+  const { renderPlayShellHtml } = await import('./lanPortal');
+
+  const runPluginsJsInVm = (code: string): unknown[] => {
+    const sandbox: Record<string, unknown> = { console: { warn() {}, error() {} } };
+    vm.runInNewContext(code, sandbox, { timeout: 500 });
+    assert.ok(Array.isArray(sandbox.$plugins), 'Served plugins.js must define global Array $plugins');
+    return JSON.parse(JSON.stringify(sandbox.$plugins)) as unknown[];
+  };
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-plugins-defined-'));
+  try {
+    // 1. Missing js/plugins.js with js/plugins.js.bak present -> heals & serves original plugins
+    const jsDir1 = path.join(tmpRoot, 'case1', 'js');
+    fs.mkdirSync(jsDir1, { recursive: true });
+    fs.writeFileSync(
+      path.join(jsDir1, 'plugins.js.bak'),
+      'var $plugins = [{"name":"OriginalPlugin","status":true,"description":"ok","parameters":{"a":"1"}}];\n',
+      'utf8',
+    );
+    const served1 = renderServablePluginsJs(jsDir1);
+    const arr1 = runPluginsJsInVm(served1) as Array<{ name: string }>;
+    assert.equal(arr1.length, 1);
+    assert.equal(arr1[0].name, 'OriginalPlugin');
+    assert.equal(fs.existsSync(path.join(jsDir1, 'plugins.js')), true);
+
+    // 2. Missing both js/plugins.js and js/plugins.js.bak -> serves valid empty $plugins = []
+    const jsDir2 = path.join(tmpRoot, 'case2', 'js');
+    fs.mkdirSync(jsDir2, { recursive: true });
+    const arr2 = runPluginsJsInVm(renderServablePluginsJs(jsDir2));
+    assert.deepEqual(arr2, []);
+
+    // 3. Shift-JIS encoded js/plugins.js with 0x5C trail-byte kanji (表 = 95 5C, 能 = 94 5C)
+    //    Serving this raw as UTF-8 causes SyntaxError before $plugins is assigned!
+    const jsDir3 = path.join(tmpRoot, 'case3', 'js');
+    fs.mkdirSync(jsDir3, { recursive: true });
+    const sjisBuf = Buffer.concat([
+      Buffer.from('var $plugins = [{"name":"SjisPlugin","status":true,"description":"', 'ascii'),
+      Buffer.from([0x95, 0x5c, 0x94, 0x5c]), // "表能" in Shift-JIS (both end in 0x5C backslash!)
+      Buffer.from('","parameters":{"k":"', 'ascii'),
+      Buffer.from([0x95, 0x5c]), // "表" right before closing quote
+      Buffer.from('"}}];\n', 'ascii'),
+    ]);
+    fs.writeFileSync(path.join(jsDir3, 'plugins.js'), sjisBuf);
+    const served3 = renderServablePluginsJs(jsDir3);
+    const arr3 = runPluginsJsInVm(served3) as Array<{ name: string; description: string; parameters: { k: string } }>;
+    assert.equal(arr3.length, 1);
+    assert.equal(arr3[0].name, 'SjisPlugin');
+    assert.equal(arr3[0].description, '表能');
+    assert.equal(arr3[0].parameters.k, '表');
+
+    // 4. UTF-16LE (with BOM and BOM-less) js/plugins.js
+    const jsDir4 = path.join(tmpRoot, 'case4', 'js');
+    fs.mkdirSync(jsDir4, { recursive: true });
+    const utf16Text = 'var $plugins = [{"name":"Utf16Plugin","status":true,"description":"日本語","parameters":{}}];\n';
+    fs.writeFileSync(
+      path.join(jsDir4, 'plugins.js'),
+      Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(utf16Text, 'utf16le')]),
+    );
+    const arr4 = runPluginsJsInVm(renderServablePluginsJs(jsDir4)) as Array<{ name: string; description: string }>;
+    assert.equal(arr4[0].name, 'Utf16Plugin');
+    assert.equal(arr4[0].description, '日本語');
+    assert.equal(decodeTextBufferSmart(Buffer.from('var $plugins = [];', 'utf16le')), 'var $plugins = [];');
+
+    // 5. Corrupted/truncated js/plugins.js with valid .bak -> heals and serves valid $plugins
+    const jsDir5 = path.join(tmpRoot, 'case5', 'js');
+    fs.mkdirSync(jsDir5, { recursive: true });
+    fs.writeFileSync(path.join(jsDir5, 'plugins.js'), 'var $plugins = [{"name":"Broken', 'utf8');
+    fs.writeFileSync(
+      path.join(jsDir5, 'plugins.js.bak'),
+      'var $plugins = [{"name":"HealedPlugin","status":true,"description":"","parameters":{}}];\n',
+      'utf8',
+    );
+    assert.equal(healPluginsJsIfNeeded(jsDir5), true);
+    const arr5 = runPluginsJsInVm(renderServablePluginsJs(jsDir5)) as Array<{ name: string }>;
+    assert.equal(arr5[0].name, 'HealedPlugin');
+
+    // 6. Syntax-error js/plugins.js with NO .bak -> safe fallback var $plugins = []
+    const jsDir6 = path.join(tmpRoot, 'case6', 'js');
+    fs.mkdirSync(jsDir6, { recursive: true });
+    fs.writeFileSync(path.join(jsDir6, 'plugins.js'), 'var $plugins = [{ broken syntax !!!', 'utf8');
+    const arr6 = runPluginsJsInVm(renderServablePluginsJs(jsDir6));
+    assert.deepEqual(arr6, []);
+
+    // 7. Custom dynamic plugins.js using `const $plugins` / browser-only error -> wrapped safely
+    const jsDir7 = path.join(tmpRoot, 'case7', 'js');
+    fs.mkdirSync(jsDir7, { recursive: true });
+    fs.writeFileSync(
+      path.join(jsDir7, 'plugins.js'),
+      'const $plugins = unknownBrowserOnlyApi();\n',
+      'utf8',
+    );
+    const arr7 = runPluginsJsInVm(renderServablePluginsJs(jsDir7));
+    assert.deepEqual(arr7, []);
+
+    // 8. Server route checks: plugins.js handled BEFORE 404 check & AFTER 403 confinement, plus MV index.html safeguard
+    const serverSrc = fs
+      .readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8')
+      .replace(/\r\n/g, '\n');
+    const idx403 = serverSrc.indexOf("res.status(403).send('Forbidden');");
+    const idxPluginsRoute = serverSrc.indexOf("if (relRaw.toLowerCase() === 'js/plugins.js')");
+    const idx404 = serverSrc.indexOf("if (!fs.existsSync(target) || !fs.statSync(target).isFile())", idx403);
+    assert.ok(idx403 > 0 && idxPluginsRoute > idx403 && idx404 > idxPluginsRoute, 'js/plugins.js route must run after 403 confinement and before 404 check');
+    assert.ok(serverSrc.includes('renderServablePluginsJs(jsDir)'));
+    assert.ok(serverSrc.includes('<script type="text/javascript" src="js/plugins.js"></script>'));
+
+    // 9. Client saveSync guard & LAN portal root-cause error preservation compile cleanly
+    const syncJs = renderSaveSyncBridgeJs('testgid', 'MV', 'inst1');
+    assert.doesNotThrow(() => new Function(syncJs), 'saveSync bridge JS must be syntactically valid');
+    assert.ok(syncJs.includes('function ensurePluginsDefinedSync('));
+    assert.ok(syncJs.includes('hasPluginsScriptTag'));
+
+    const playHtml = renderPlayShellHtml('testgid', 'DemoMV', { engine: 'MV' });
+    const playScripts = [...playHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+    assert.ok(playScripts.length >= 1);
+    for (const m of playScripts) {
+      assert.doesNotThrow(() => new Function(m[1]), 'Inline script in play shell must be valid JS');
+    }
+    assert.ok(playHtml.includes('var errorHistory = [];'));
+    assert.ok(playHtml.includes('後續連帶錯誤'));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 
 

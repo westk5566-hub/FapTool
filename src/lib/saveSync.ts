@@ -840,6 +840,67 @@ export function renderSaveSyncBridgeJs(
   // Hydrate immediately before RPG Maker scripts execute
   pullBundleSync();
 
+  // Defense-in-depth for RPG Maker MV/MZ: if js/plugins.js fails to load over the network,
+  // throws before assigning $plugins, or is missing from a cached index.html, recover $plugins
+  // synchronously before js/main.js calls PluginManager.setup($plugins).
+  function ensurePluginsDefinedSync(reason) {
+    if (typeof window.$plugins !== "undefined" && Array.isArray(window.$plugins)) return true;
+    try {
+      var xhr = new XMLHttpRequest();
+      xhr.open("GET", "js/plugins.js?_ft_retry=" + Date.now(), false);
+      xhr.send(null);
+      if (xhr.status >= 200 && xhr.status < 300 && xhr.responseText) {
+        (0, eval)(xhr.responseText);
+      }
+    } catch (_) {}
+    if (typeof window.$plugins === "undefined" || !Array.isArray(window.$plugins)) {
+      try { console.warn("[FapTool] fallback $plugins = [] (" + String(reason || "guard") + ")"); } catch (_) {}
+      window.$plugins = [];
+    }
+    return true;
+  }
+
+  function hasPluginsScriptTag() {
+    try {
+      var scripts = document.getElementsByTagName("script");
+      for (var i = 0; i < scripts.length; i++) {
+        var s = String(scripts[i].getAttribute("src") || scripts[i].src || "");
+        if (/(?:^|\\/)js\\/plugins\\.js(?:\\?|#|$)/i.test(s)) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("error", function (ev) {
+      try {
+        var el = ev && ev.target;
+        if (!el || el.tagName !== "SCRIPT") return;
+        var s = String(el.getAttribute("src") || el.src || "");
+        if (/(?:^|\\/)js\\/plugins\\.js(?:\\?|#|$)/i.test(s)) {
+          ensurePluginsDefinedSync("script-error");
+        }
+      } catch (_) {}
+    }, true);
+
+    document.addEventListener("load", function (ev) {
+      try {
+        var el = ev && ev.target;
+        if (!el || el.tagName !== "SCRIPT") return;
+        var s = String(el.getAttribute("src") || el.src || "");
+        if (/(?:^|\\/)js\\/plugins\\.js(?:\\?|#|$)/i.test(s)) {
+          if (typeof window.$plugins === "undefined" || !Array.isArray(window.$plugins)) {
+            ensurePluginsDefinedSync("post-load-missing");
+          }
+        } else if (/(?:^|\\/)js\\/rpg_windows\\.js(?:\\?|#|$)/i.test(s)) {
+          if (!hasPluginsScriptTag() && typeof window.$plugins === "undefined") {
+            ensurePluginsDefinedSync("missing-script-tag");
+          }
+        }
+      } catch (_) {}
+    }, true);
+  }
+
   // Attach hooks as soon as PluginManager / StorageManager / SceneManager / Graphics are defined.
   // Capture-phase "load" fires synchronously right after rmmz_managers.js / rpg_managers.js runs,
   // BEFORE js/main.js script.onload calls PluginManager.setup($plugins).

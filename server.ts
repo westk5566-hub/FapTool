@@ -61,9 +61,9 @@ import {
   writeSaveSlot,
 } from './src/lib/saveSync';
 import {
+  decodeTextBufferSmart,
   healMutatedPluginFileIfNeeded,
-  healPluginsJsIfNeeded,
-  renderHydratedPluginsJs,
+  renderServablePluginsJs,
 } from './src/lib/pluginsConfig';
 import {
   buildRoleModelCatalogs,
@@ -2960,31 +2960,16 @@ app.use('/game/:gid', requireMobileAuth('json'), requireLanEnabled('json'), (req
     res.status(403).send('Forbidden');
     return;
   }
-  if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
-    res.status(404).send('File not found');
+  if (relRaw.toLowerCase() === 'js/plugins.js') {
+    const jsDir = path.dirname(target);
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(renderServablePluginsJs(jsDir));
     return;
   }
 
-  if (relRaw.toLowerCase() === 'js/plugins.js') {
-    const jsDir = path.dirname(target);
-    try {
-      healPluginsJsIfNeeded(jsDir);
-    } catch {
-      // Non-fatal: continue serving plugins.js
-    }
-    try {
-      const hydrated = renderHydratedPluginsJs(jsDir);
-      if (hydrated) {
-        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-store');
-        res.send(hydrated);
-        return;
-      }
-    } catch {
-      // Non-fatal: fall back to serving plugins.js directly
-    }
-    res.setHeader('Cache-Control', 'no-store');
-    res.sendFile(target);
+  if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+    res.status(404).send('File not found');
     return;
   }
 
@@ -3001,8 +2986,27 @@ app.use('/game/:gid', requireMobileAuth('json'), requireLanEnabled('json'), (req
   const isCloudHtml5 = isUnityWebGl || gameEngine === 'TyranoScript';
 
   if (path.basename(target).toLowerCase() === 'index.html' && path.dirname(target) === normalizedRoot) {
-    let htmlText = fs.readFileSync(target, 'utf8');
+    let htmlText = decodeTextBufferSmart(fs.readFileSync(target));
     if (!isCloudHtml5) {
+      // Ensure js/plugins.js is never async/defer (which causes js/main.js to run before $plugins is defined)
+      htmlText = htmlText.replace(
+        /<script\b([^>]*\bsrc\s*=\s*["'][^"']*js\/plugins\.js[^"']*["'][^>]*)>/gi,
+        (_m, attrs: string) =>
+          `<script${attrs.replace(/\s+(?:async|defer)(?:=(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')}>`,
+      );
+      const hasPluginsScript = /<script\b[^>]*\bsrc\s*=\s*["'][^"']*js\/plugins\.js[^"']*["'][^>]*>/i.test(htmlText);
+      const isMvHtml = gameEngine === 'MV' || /js\/rpg_managers\.js/i.test(htmlText);
+      if (
+        isMvHtml &&
+        !hasPluginsScript &&
+        /<script\b[^>]*\bsrc\s*=\s*["'][^"']*js\/main\.js[^"']*["'][^>]*>/i.test(htmlText)
+      ) {
+        htmlText = htmlText.replace(
+          /<script\b[^>]*\bsrc\s*=\s*["'][^"']*js\/main\.js[^"']*["'][^>]*>/i,
+          (m) => `<script type="text/javascript" src="js/plugins.js"></script>\n        ${m}`,
+        );
+      }
+
       const syncTag = '<script src="__r18_save_sync.js"></script>';
       const qolTag = '<script src="__r18_qol_auto.js" defer></script>';
       if (!htmlText.includes('__r18_save_sync.js')) {
@@ -3019,7 +3023,7 @@ app.use('/game/:gid', requireMobileAuth('json'), requireLanEnabled('json'), (req
       }
     }
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', 'no-store');
     res.send(htmlText);
     return;
   }

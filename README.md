@@ -6,11 +6,12 @@
 
 ## 從 GitHub 直接下載使用（Windows 免安裝版）
 
-1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.10.0-win-x64-portable.zip`**。
+1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.10.1-win-x64-portable.zip`**。
 2. 解壓縮至任意資料夾（例如 `D:\Tools\FapTool\`），直接雙擊 **`FapTool.exe`** 啟動。
 3. 系統匣常駐圖示與獨立工作台視窗會自動開啟，所有個人設定與金鑰皆存放於同目錄 `./data/` 內，不寫入系統登錄檔。
 
 ## 核心亮點
+- **RPG Maker MV 開局 `$plugins is not defined` 徹底修復（v2.10.1）**：伺服器於提供 `js/plugins.js` 時一律自動處理 Shift-JIS（含 `0x5C` 跳脫字元）／UTF-16LE 編碼、缺少或損毀檔案（含自 `plugins.js.bak` 自動復原與安全保底）並於 404 判斷前優先回應合法 UTF-8 外掛清單；確保 MV `index.html` 必於 `js/main.js` 前同步載入 `js/plugins.js`、於瀏覽器端加入載入失敗同步重試防護，並修正錯誤診斷條保留第一筆根因錯誤而不被連帶錯誤覆蓋。
 - **ADV 拔作引擎支援、全系統穩定性修復與電腦／手機介面全面升級（v2.10.0）**：新增支援 **KiriKiri（含 `.xp3` 封包解包與自動打包 `patch.xp3` + UTF-16LE 繁體編碼，相容 Miel／Lilith 等常見拔作）、TyranoScript（含雲端網頁直玩）、Ren'Py（`.rpy`）與 Artemis（`.ast`）**完整提取、控制碼保護、翻譯、寫回與一鍵還原；精簡 Unity 功能為純 **Unity WebGL 雲端遊玩**並移除舊版 BepInEx／XUnity 翻譯模組；通盤修正後端設定保護、目錄與空原文檢查、RPG Maker 還原書庫狀態同步、DLsite `VJ`/`BJ` 封面站點順序、Ren'Py 跳脫與 KiriKiri 行首指令字元防護、Windows CI 換行符號測試相容性；全面優化電腦端與手機端介面（修復更新中心／步驟卡片底色變數、裝置改名 Enter 快捷、含單引號路徑按鈕、手機觸控懸浮提示卡住、44px 觸控按鈕與 iOS 全螢幕提示）。
 - **Unity XUnity 即時翻譯橋接修復與診斷升級（v2.9.9）**：修復 XUnity `CustomTranslate` 在設定網址後硬接 `?from=...&to=...&text=...` 導致原含 `?game_id=&token=` 的橋接網址被拼出雙問號而全數遭 401 拒收的問題，改採無問號路徑式橋接端點並同時相容舊設定；新增 TextMeshPro 繁體備援字型、UIElements／FairyGUI 支援、`EnableShortDelay=True` 加速與啟動遊戲前自動刷新最新設定；於 Unity 面板加入即時請求與快取計數、BepInEx 執行日誌診斷、「重裝／升級 XUnity」（強制升級最新 BE 版）與「測試即時翻譯」一鍵驗證。
 - **Unity IL2CPP 一鍵安裝修復（v2.9.8）**：修復 Unity IL2CPP（x64／x86）遊戲點擊一鍵安裝 BepInEx 6 時找不到安裝檔的問題；現已優先向官方 `builds.bepinex.dev` 取得最新 Bleeding Edge 建置，並於該站暫時無回應時自動備援跨多筆發行版本抓取 GitHub 官方 `BepInEx-Unity.IL2CPP-win-x64/x86` 預發行檔，再自動安裝 IL2CPP 版 XUnity.AutoTranslator 並寫入本機橋接設定。
