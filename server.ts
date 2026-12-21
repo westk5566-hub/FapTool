@@ -171,6 +171,10 @@ import {
   launchGameWithLocaleEmulator,
   LOCALE_LAUNCHER_BAT_NAME,
 } from './src/lib/localeFixer';
+import {
+  detectWolfUnpackTool,
+  unpackWolfGameArchives,
+} from './src/lib/wolfUnpacker';
 
 const APP_ROOT = detectAppRoot(typeof import.meta !== 'undefined' ? import.meta.url : undefined);
 const PATHS = resolveRuntimePaths({ appRoot: APP_ROOT });
@@ -2211,9 +2215,9 @@ app.get('/api/export_json', (req: Request, res: Response) => {
   res.send(JSON.stringify(mapping, null, 2));
 });
 
-app.post('/api/scan', (req: Request, res: Response) => {
+app.post('/api/scan', async (req: Request, res: Response) => {
   try {
-    const body = (req.body || {}) as Partial<AppConfig>;
+    const body = (req.body || {}) as Partial<AppConfig> & { auto_unpack_wolf?: boolean };
     const gameDir = resolveGameDir(String(body.game_dir || ''));
     if (!gameDir) {
       res.status(400).json({ error: '請先輸入遊戲目錄路徑，或點擊「載入範例」' });
@@ -2221,13 +2225,41 @@ app.post('/api/scan', (req: Request, res: Response) => {
     }
 
     const rpgmEngine = detectRpgmEngine(gameDir);
-    const wolfInfo = rpgmEngine === 'Unknown' ? inspectWolfGame(gameDir) : null;
+    let wolfInfo = rpgmEngine === 'Unknown' ? inspectWolfGame(gameDir) : null;
     const advInfo = rpgmEngine === 'Unknown' && !wolfInfo ? inspectAdvGame(gameDir) : null;
     if (rpgmEngine === 'Unknown' && !wolfInfo && !advInfo && isUnityWebGlDir(gameDir)) {
       res.status(400).json({
         error: 'Unity 遊戲不支援翻譯功能；此為 Unity WebGL 遊戲，請切換至「遊戲書庫」加入後即可透過雲端／區網瀏覽器遊玩。',
       });
       return;
+    }
+
+    let wolfAutoUnpacked = false;
+    let wolfUnpackTool = '';
+    let wolfArchivedBackups: string[] = [];
+    let wolfUnpackError = '';
+    if (
+      wolfInfo &&
+      wolfInfo.unpackedDataRequired &&
+      body.auto_unpack_wolf !== false &&
+      process.platform === 'win32'
+    ) {
+      try {
+        appendLog(
+          `偵測到未解包 WOLF RPG 封包 (${wolfInfo.wolfArchives.map((p) => path.basename(p)).join(', ')})，正在自動解包至 Data/...`,
+        );
+        const unpackRes = await unpackWolfGameArchives(gameDir, TOOLS_DIR, {
+          backupArchives: true,
+          onLog: appendLog,
+        });
+        wolfAutoUnpacked = Boolean(unpackRes.ok && !unpackRes.already_unpacked);
+        wolfUnpackTool = unpackRes.tool_used || '';
+        wolfArchivedBackups = unpackRes.archived_backups || [];
+        wolfInfo = inspectWolfGame(gameDir) || wolfInfo;
+      } catch (uErr) {
+        wolfUnpackError = uErr instanceof Error ? uErr.message : String(uErr);
+        appendLog(`WOLF RPG 自動解包未完成：${wolfUnpackError}`);
+      }
     }
 
     const gameChanged = switchActiveGameIfNeeded(gameDir);
@@ -2316,6 +2348,11 @@ app.post('/api/scan', (req: Request, res: Response) => {
               unpacked_data_required: wolfInfo.unpackedDataRequired,
               detected_encoding: wolfInfo.detectedEncoding,
               version_hint: wolfInfo.wolfVersionHint,
+              auto_unpacked: wolfAutoUnpacked,
+              unpack_tool: wolfUnpackTool,
+              archived_backups: wolfArchivedBackups,
+              unpack_error: wolfUnpackError,
+              unpack_tool_status: detectWolfUnpackTool(TOOLS_DIR),
             },
           }
         : {}),
@@ -2806,6 +2843,45 @@ app.post('/api/locale/launch', async (req: Request, res: Response) => {
     const launched = await launchGameWithLocaleEmulator(rawDir, TOOLS_DIR, { autoInstall: true });
     appendLog(`已透過日本區碼 (ja-JP / CP932) 啟動遊戲：${launched.exe_name}`);
     res.json(launched);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// ---- WOLF RPG Automatic Data.wolf Unpacker APIs (Localhost Owner Only) ----
+app.get('/api/wolf/unpack_status', (_req: Request, res: Response) => {
+  res.json(detectWolfUnpackTool(TOOLS_DIR));
+});
+
+app.post('/api/wolf/unpack', async (req: Request, res: Response) => {
+  if (!isLocalAdmin(req)) {
+    res.status(403).json({ error: '僅限本機電腦執行 WOLF RPG 封包解包，遠端裝置無法執行' });
+    return;
+  }
+  if (STATE.running) {
+    res.status(409).json({ error: '翻譯或潤色正在執行中，請先暫停後再解包封包' });
+    return;
+  }
+  try {
+    const body = (req.body || {}) as {
+      game_dir?: string;
+      backup_archives?: boolean;
+      archive_backup_only?: boolean;
+    };
+    const rawDir = resolveGameDir(String(body.game_dir || ''));
+    if (!rawDir || !fs.existsSync(rawDir) || !fs.statSync(rawDir).isDirectory()) {
+      res.status(404).json({ error: `找不到遊戲目錄：${rawDir || '(空白)'}` });
+      return;
+    }
+    const result = await unpackWolfGameArchives(rawDir, TOOLS_DIR, {
+      backupArchives: body.backup_archives !== false,
+      archiveBackupOnly: Boolean(body.archive_backup_only),
+      onLog: appendLog,
+    });
+    res.json({
+      ...result,
+      tool_status: detectWolfUnpackTool(TOOLS_DIR),
+    });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }

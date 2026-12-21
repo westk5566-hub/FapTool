@@ -1583,11 +1583,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.10.2 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.10.3 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.10.2');
-  assert.equal(APP_VERSION, '2.10.2');
+  assert.equal(pkg.version, '2.10.3');
+  assert.equal(APP_VERSION, '2.10.3');
   assert.equal(RUNTIME_VERSION, '2');
 
   const html = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
@@ -4265,6 +4265,229 @@ test('remote play-only security firewall: strict route allowlist, host/proxy tru
   assert.ok(idxFirewall < idxPinRoute && idxFirewall < idxConfigRoute, 'Firewall must execute before admin routes');
   assert.ok(idxInternalGuard > 0, 'Game asset route must enforce isSensitiveGameInternalPath');
 });
+
+test('WOLF RPG automatic Data.wolf unpacker: UberWolfCli + WolfDec fallback, PE/host validation, layout normalization, archive backup & full restore', async () => {
+  const {
+    detectWolfUnpackTool,
+    installWolfUnpackTool,
+    normalizeUnpackedWolfLayout,
+    unpackWolfGameArchives,
+  } = await import('./wolfUnpacker');
+  const {
+    WOLF_BACKUP_DIR_NAME,
+    encodeWolfStringBytes,
+    extractWolfEntries,
+    inspectWolfGame,
+    patchWolfGame,
+    restoreWolfGame,
+  } = await import('./wolfParser');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-wolf-unpack-'));
+  try {
+    const toolsDir = path.join(tmpRoot, 'tools');
+    fs.mkdirSync(toolsDir, { recursive: true });
+
+    // 1. Untrusted download host MUST be rejected
+    const badHostFetch = (async (url: string | URL) => {
+      const s = String(url);
+      if (s.includes('api.github.com')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v0.6.4',
+            assets: [{ name: 'UberWolfCli.exe', browser_download_url: 'https://evil.example.com/UberWolfCli.exe' }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('should not fetch', { status: 500 });
+    }) as typeof fetch;
+    await assert.rejects(
+      () => installWolfUnpackTool(toolsDir, 'UberWolfCli', badHostFetch),
+      /拒絕非官方 GitHub 下載來源/,
+    );
+
+    // 2. Non-PE (corrupt HTML) download MUST be rejected
+    const badPeFetch = (async (url: string | URL) => {
+      const s = String(url);
+      if (s.includes('api.github.com')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v0.6.4',
+            assets: [
+              {
+                name: 'UberWolfCli.exe',
+                browser_download_url: 'https://github.com/Sinflower/UberWolf/releases/download/v0.6.4/UberWolfCli.exe',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('<html>404</html>', { status: 200 });
+    }) as typeof fetch;
+    await assert.rejects(
+      () => installWolfUnpackTool(toolsDir, 'UberWolfCli', badPeFetch),
+      /非有效 Windows 執行檔/,
+    );
+
+    // 3. Valid PE download succeeds and is detected by detectWolfUnpackTool
+    const fakePeBuf = Buffer.alloc(32 * 1024, 0x90);
+    fakePeBuf[0] = 0x4d; // 'M'
+    fakePeBuf[1] = 0x5a; // 'Z'
+    const goodFetch = (async (url: string | URL) => {
+      const s = String(url);
+      if (s.includes('/UberWolf/releases/latest')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v0.6.4',
+            assets: [
+              {
+                name: 'UberWolfCli.exe',
+                browser_download_url: 'https://github.com/Sinflower/UberWolf/releases/download/v0.6.4/UberWolfCli.exe',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (s.includes('/WolfDec/releases/latest')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v0.3.3',
+            assets: [
+              {
+                name: 'WolfDec.exe',
+                browser_download_url: 'https://github.com/Sinflower/WolfDec/releases/download/v0.3.3/WolfDec.exe',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(fakePeBuf, { status: 200 });
+    }) as typeof fetch;
+
+    const inst = await installWolfUnpackTool(toolsDir, 'UberWolfCli', goodFetch);
+    assert.equal(inst.ok, true);
+    assert.equal(inst.version, 'v0.6.4');
+    assert.equal(fs.existsSync(inst.tool_path), true);
+
+    const detected = detectWolfUnpackTool(toolsDir, 'win32');
+    assert.equal(detected.installed, true);
+    assert.equal(detected.tool, 'UberWolfCli');
+
+    // Helper to build a minimal valid WOLF Map000.mps
+    const makeWolfStr = (text: string): Buffer => {
+      const body = encodeWolfStringBytes(text, 'utf8');
+      const lenBuf = Buffer.allocUnsafe(4);
+      lenBuf.writeUInt32LE(body.length + 1, 0);
+      return Buffer.concat([lenBuf, body, Buffer.from([0x00])]);
+    };
+    const makeWolfCmd = (intArgs: number[], strArgs: string[]): Buffer => {
+      const numInt = Buffer.from([intArgs.length]);
+      const ints = Buffer.allocUnsafe(intArgs.length * 4);
+      intArgs.forEach((v, idx) => ints.writeInt32LE(v, idx * 4));
+      return Buffer.concat([numInt, ints, Buffer.from([0x00, strArgs.length]), ...strArgs.map(makeWolfStr), Buffer.from([0x00])]);
+    };
+    const validMapBuf = Buffer.concat([
+      Buffer.from('WOLFM\0\0\0', 'ascii'),
+      makeWolfCmd([101], ['自動解包テスト成功！']),
+    ]);
+
+    // 4. Primary UberWolfCli auto-unpack + nested Data/Data/ layout normalization + archive backup + patch + restore
+    const gameDir1 = path.join(tmpRoot, 'PackedWolf1');
+    fs.mkdirSync(gameDir1, { recursive: true });
+    fs.writeFileSync(path.join(gameDir1, 'Game.exe'), fakePeBuf);
+    const origWolfBytes = Buffer.from('DX\x08\x00SYNTHETIC_WOLF_ARCHIVE_BYTES_12345');
+    fs.writeFileSync(path.join(gameDir1, 'Data.wolf'), origWolfBytes);
+
+    assert.equal(inspectWolfGame(gameDir1)?.unpackedDataRequired, true);
+
+    const res1 = await unpackWolfGameArchives(gameDir1, toolsDir, {
+      platform: 'win32',
+      fetchFn: goodFetch,
+      execToolFn: async (exePath, args, cwd) => {
+        assert.ok(path.basename(exePath).toLowerCase() === 'uberwolfcli.exe');
+        assert.ok(args.includes('-o') && args.includes('-u') && args.includes('-x'));
+        // Simulate nested Data/Data/MapData output to verify normalizeUnpackedWolfLayout
+        const nestedMapDir = path.join(cwd, 'Data', 'Data', 'MapData');
+        fs.mkdirSync(nestedMapDir, { recursive: true });
+        fs.writeFileSync(path.join(nestedMapDir, 'Map000.mps'), validMapBuf);
+        return { stdout: 'Protection key: PROKEY99\nDone.', stderr: '', exitCode: 0 };
+      },
+    });
+    assert.equal(res1.ok, true);
+    assert.equal(res1.tool_used, 'UberWolfCli');
+    assert.equal(res1.protection_key, 'PROKEY99');
+    assert.equal(res1.map_count, 1);
+    assert.ok(res1.normalized_moves >= 1);
+    assert.deepEqual(res1.archived_backups, ['Data.wolf']);
+    // Original Data.wolf moved safely into faptool_wolf_backup/archives/Data.wolf
+    assert.equal(fs.existsSync(path.join(gameDir1, 'Data.wolf')), false);
+    assert.equal(fs.existsSync(path.join(gameDir1, WOLF_BACKUP_DIR_NAME, 'archives', 'Data.wolf')), true);
+    assert.equal(inspectWolfGame(gameDir1)?.unpackedDataRequired, false);
+
+    // Extract & patch translated text, then restoreWolfGame MUST restore BOTH Map000.mps AND original Data.wolf!
+    const entries = extractWolfEntries(gameDir1);
+    assert.ok(entries.some((e) => e.text === '自動解包テスト成功！'));
+    const pStats = patchWolfGame(gameDir1, { '自動解包テスト成功！': '自動解包測試成功！' }, { createBackup: true });
+    assert.equal(pStats.files_modified, 1);
+
+    const restored = restoreWolfGame(gameDir1);
+    assert.equal(restored.ok, true);
+    assert.equal(fs.existsSync(path.join(gameDir1, 'Data.wolf')), true, 'Data.wolf must be restored to game root');
+    assert.equal(fs.readFileSync(path.join(gameDir1, 'Data.wolf')).equals(origWolfBytes), true);
+    assert.equal(fs.readFileSync(path.join(gameDir1, 'Data', 'MapData', 'Map000.mps')).equals(validMapBuf), true);
+
+    // 5. Fallback to WolfDec when UberWolfCli fails + root-level MapData/ normalization
+    const gameDir2 = path.join(tmpRoot, 'PackedWolf2');
+    fs.mkdirSync(gameDir2, { recursive: true });
+    fs.writeFileSync(path.join(gameDir2, 'Data.wolf'), origWolfBytes);
+
+    const res2 = await unpackWolfGameArchives(gameDir2, toolsDir, {
+      platform: 'win32',
+      fetchFn: goodFetch,
+      execToolFn: async (exePath, _args, cwd) => {
+        if (path.basename(exePath).toLowerCase() === 'uberwolfcli.exe') {
+          return { stdout: '', stderr: 'simulated failure', exitCode: 1 };
+        }
+        // WolfDec fallback extracts root-level MapData/ -> normalizeUnpackedWolfLayout moves to Data/MapData/
+        const rootMapDir = path.join(cwd, 'MapData');
+        fs.mkdirSync(rootMapDir, { recursive: true });
+        fs.writeFileSync(path.join(rootMapDir, 'Map000.mps'), validMapBuf);
+        return { stdout: 'extracted', stderr: '', exitCode: 0 };
+      },
+    });
+    assert.equal(res2.ok, true);
+    assert.equal(res2.tool_used, 'WolfDec');
+    assert.equal(res2.map_count, 1);
+    assert.equal(fs.existsSync(path.join(gameDir2, 'Data', 'MapData', 'Map000.mps')), true);
+    assert.equal(normalizeUnpackedWolfLayout(gameDir2), 0);
+
+    // 6. Remote Play-Only Firewall strictly denies /api/wolf/unpack & /api/wolf/unpack_status
+    assert.equal(classifyRemotePlayOnlyRequest('POST', '/api/wolf/unpack'), 'deny_json');
+    assert.equal(classifyRemotePlayOnlyRequest('GET', '/api/wolf/unpack_status'), 'deny_json');
+
+    // 7. Server & UI wiring + inline script syntax check
+    const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+    assert.ok(serverSrc.includes("app.post('/api/wolf/unpack'"));
+    assert.ok(serverSrc.includes("app.get('/api/wolf/unpack_status'"));
+    assert.ok(serverSrc.includes('unpackWolfGameArchives('));
+
+    const uiHtml = fs.readFileSync(path.join(process.cwd(), 'web_ui', 'index.html'), 'utf8');
+    assert.ok(uiHtml.includes('async function unpackWolfGame('));
+    assert.ok(uiHtml.includes('id="btn-wolf-unpack"'));
+    assert.ok(!/on[a-z]+\s*=\s*"[^"]*JSON\.stringify\(/i.test(uiHtml));
+    const scriptMatches = [...uiHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+    assert.ok(scriptMatches.length >= 1);
+    for (const m of scriptMatches) {
+      assert.doesNotThrow(() => new Function(m[1]), 'Inline <script> in web_ui/index.html must compile cleanly');
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 
 
 

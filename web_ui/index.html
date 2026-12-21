@@ -3271,7 +3271,7 @@ function openUsageGuideModal(chapterIdx = 0) {
   const ch = USAGE_GUIDE_CHAPTERS[safeIdx];
   const ver = (typeof UPDATE_STATE !== "undefined" && UPDATE_STATE && UPDATE_STATE.current_version)
     ? `v${UPDATE_STATE.current_version}`
-    : "v2.10.2";
+    : "v2.10.3";
 
   const navHtml = USAGE_GUIDE_CHAPTERS.map((c, idx) => `
     <button type="button" class="guide-tab ${idx === safeIdx ? "active" : ""}" data-guide-idx="${idx}" onclick="openUsageGuideModal(${idx})">${escapeHtml(c.tab)}</button>
@@ -3517,24 +3517,42 @@ async function scanGame() {
       if (d.is_wolf && d.wolf_info) {
         const wi = d.wolf_info;
         const archives = wi.wolf_archives || [];
+        const utStatus = wi.unpack_tool_status || {};
         advBanner.style.display = "block";
         if (wi.unpacked_data_required && d.total === 0) {
           advBanner.style.borderColor = "rgba(245, 158, 11, 0.55)";
+          const errLine = wi.unpack_error
+            ? `<div style="color:#fca5a5;margin-top:4px">自動解包回報：${escapeHtml(wi.unpack_error)}</div>`
+            : "";
+          const toolHint = utStatus.installed
+            ? `已就緒解包工具 <code>${escapeHtml(utStatus.tool)}</code>`
+            : `將自動下載官方 <strong>UberWolfCli</strong>（含 WolfDec 備援）`;
           advBanner.innerHTML =
-            `<div style="color:#fbbf24;font-weight:600;margin-bottom:3px">偵測到未解包的 WOLF RPG 封包（${escapeHtml(archives.join(", "))}）</div>` +
-            `<div>目前目錄尚未解出 <code>Data/BasicData/*.dat</code> 與 <code>Data/MapData/*.mps</code>。請先使用 <strong>WolfDec</strong> 或 <strong>DXExtract</strong> 將 <code>Data.wolf</code> 解包至遊戲目錄內的 <code>Data/</code> 資料夾後再點擊「掃描」，即可自動翻譯、保護控制碼並寫回繁體中文。</div>` +
+            `<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">` +
+            `<div style="color:#fbbf24;font-weight:600">偵測到未解包的 WOLF RPG 封包（${escapeHtml(archives.join(", "))}）</div>` +
+            `<button type="button" class="btn btn-sm btn-primary" id="btn-wolf-unpack" onclick='unpackWolfGame(${jsAttr(d.game_dir)}, false)' data-tip="自動下載 UberWolfCli / WolfDec 並將 Data.wolf 解包至 Data/、備份原封包後自動重新掃描">一鍵自動解包並掃描</button>` +
+            `</div>` +
+            `<div>點擊右側按鈕即可自動完成：${toolHint}，將 <code>Data.wolf</code> 解包至遊戲目錄內的 <code>Data/</code>、安全備份原封包至 <code>faptool_wolf_backup/archives/</code>，並自動重新掃描可翻譯文本。</div>` +
+            errLine +
             renderLocaleSection(d.locale_info, d.game_dir);
         } else {
           advBanner.style.borderColor = "var(--border-strong)";
           const encDesc = wi.detected_encoding === "utf8"
             ? "WOLF v3（UTF-8 原生繁體直寫）"
             : "WOLF v2（ANSI 架構，寫回自動轉換 Big5 CP950 繁體編碼）";
+          const autoUnpackedNote = wi.auto_unpacked
+            ? `<div style="color:#34d399;margin-top:4px">已自動使用 <strong>${escapeHtml(wi.unpack_tool || "UberWolfCli")}</strong> 完成 <code>Data.wolf</code> 解包至 <code>Data/</code>${(wi.archived_backups || []).length ? `，並已安全備份原封包（${escapeHtml((wi.archived_backups || []).join(", "))}）至 <code>faptool_wolf_backup/archives/</code>` : ""}。</div>`
+            : "";
           const archiveNote = archives.length > 0
-            ? `<div style="color:#fbbf24;margin-top:4px">提醒：偵測到封包 ${escapeHtml(archives.join(", "))}；若遊戲執行時仍優先讀取舊封包，寫回後請暫時將 <code>Data.wolf</code> 更名為 <code>Data.wolf.bak</code> 讓引擎改讀 <code>Data/</code>。</div>`
+            ? `<div style="color:#fbbf24;margin-top:6px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">` +
+              `<span>提醒：偵測到原始封包 ${escapeHtml(archives.join(", "))} 仍在目錄中；為避免遊戲優先讀取舊封包，建議一鍵將其移至備份資料夾讓引擎改讀 <code>Data/</code>（還原備份時會自動移回）。</span>` +
+              `<button type="button" class="btn btn-sm" id="btn-wolf-unpack" onclick='unpackWolfGame(${jsAttr(d.game_dir)}, true)'>自動備份封包並改讀 Data/</button>` +
+              `</div>`
             : "";
           advBanner.innerHTML =
             `<div style="color:#93c5fd;font-weight:600;margin-bottom:2px">WOLF RPG Editor 引擎模式（${escapeHtml(encDesc)}）</div>` +
             `<div>已掃描地圖 <strong>${wi.map_count}</strong> 個、資料庫 <strong>${wi.db_count}</strong> 個${wi.has_common_event ? "、共用事件 <code>CommonEvent.dat</code>" : ""} · 自動保護 <code>\\cself[...]</code>／<code>\\cdb[...]</code>／<code>\\r[漢字,振假名]</code> 控制碼，寫回時自動備份原檔至 <code>faptool_wolf_backup</code>。</div>` +
+            autoUnpackedNote +
             archiveNote +
             renderLocaleSection(d.locale_info, d.game_dir);
         }
@@ -3777,6 +3795,45 @@ async function launchWithLocale(gameDir) {
     showToast(`已免轉區啟動：${res.exe_name || "遊戲"}`, "ok");
   } catch (e) {
     showNotice(e.message, "免轉區啟動失敗");
+  }
+}
+
+async function unpackWolfGame(gameDir, archiveBackupOnly = false) {
+  const targetDir = (gameDir || (document.getElementById("game_dir") ? document.getElementById("game_dir").value : "") || "").trim();
+  if (!targetDir) return showToast("請先選擇遊戲目錄", "err");
+  const btn = document.getElementById("btn-wolf-unpack");
+  const prevText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = archiveBackupOnly ? "備份封包中..." : "自動解包中...";
+  }
+  try {
+    showToast(
+      archiveBackupOnly
+        ? "正在安全備份原始 .wolf 封包..."
+        : "正在自動下載／啟動解包工具並解包 Data.wolf，請稍候...",
+      "info",
+    );
+    const res = await api("/api/wolf/unpack", "POST", {
+      game_dir: targetDir,
+      backup_archives: true,
+      archive_backup_only: Boolean(archiveBackupOnly),
+    });
+    const backed = (res.archived_backups || []).length;
+    showToast(
+      archiveBackupOnly
+        ? `已安全備份 ${backed} 個原始封包，遊戲將直接讀取 Data/`
+        : `解包完成（${res.tool_used || "UberWolfCli"}）：地圖 ${res.map_count || 0} 個、資料庫 ${res.db_count || 0} 個`,
+      "ok",
+    );
+    await scanGame();
+  } catch (e) {
+    showNotice(e.message, archiveBackupOnly ? "備份封包失敗" : "自動解包 Data.wolf 失敗");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText || "一鍵自動解包並掃描";
+    }
   }
 }
 
@@ -5763,7 +5820,7 @@ function renderUpdateModal() {
       <div class="meta-line" style="line-height:1.65;display:block">
         1. <strong>軌道 1（快速核心更新，約 2 MB）</strong>：平日只改翻譯／介面／後端時，下載 <code>faptool-core-v*.zip</code> 並原子替換 <code>app/</code>，約 3 秒自動重啟，異常自動回滾 <code>app.bak</code>。<br/>
         2. <strong>軌道 2（完整隨身版更新）</strong>：升級 <code>FapTool.exe</code>、<code>node.exe</code> 或 <code>cloudflared.exe</code> 時自動切換，完整保留 <code>./data/</code> 與 <code>portable.flag</code>。<br/>
-        3. <strong>推送新版本</strong>：在您的私人 GitHub 倉庫推送變更或標籤（如 <code>git tag v2.10.2 &amp;&amp; git push origin v2.10.2</code>），雲端即自動產出雙軌檔案與 <code>update-manifest.json</code>。
+        3. <strong>推送新版本</strong>：在您的私人 GitHub 倉庫推送變更或標籤（如 <code>git tag v2.10.3 &amp;&amp; git push origin v2.10.3</code>），雲端即自動產出雙軌檔案與 <code>update-manifest.json</code>。
       </div>
     </div>
   `;

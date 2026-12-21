@@ -65,6 +65,7 @@ export interface WolfBackupManifest {
   version: number;
   createdFiles: string[];
   patchedFiles: string[];
+  archivedWolfFiles?: string[];
 }
 
 export interface WolfInspection {
@@ -301,6 +302,7 @@ function readWolfBackupManifest(rootDir: string): WolfBackupManifest | null {
         version: Number(raw.version || 1),
         createdFiles: Array.isArray(raw.createdFiles) ? raw.createdFiles.map(String) : [],
         patchedFiles: Array.isArray(raw.patchedFiles) ? raw.patchedFiles.map(String) : [],
+        archivedWolfFiles: Array.isArray(raw.archivedWolfFiles) ? raw.archivedWolfFiles.map(String) : [],
       };
     }
   } catch {
@@ -1060,7 +1062,7 @@ export function patchWolfGame(
     throw new Error(`找不到支援的 WOLF RPG Editor 遊戲目錄：${gameDir}`);
   }
   if (info.unpackedDataRequired) {
-    throw new Error('此 WOLF RPG 遊戲尚未解包 Data.wolf，請先使用 WolfDec / DXExtract 解包至 Data/ 後再寫回');
+    throw new Error('此 WOLF RPG 遊戲尚未解包 Data.wolf，請先點擊「掃描」或「一鍵自動解包」完成解包後再寫回');
   }
 
   const createBackup = options.createBackup !== false;
@@ -1164,6 +1166,19 @@ export function restoreWolfGame(gameDir: string): {
     if (fs.existsSync(createdPath) && fs.statSync(createdPath).isFile()) {
       fs.unlinkSync(createdPath);
       removedFiles++;
+    }
+  }
+
+  // Restore any original .wolf archive files moved aside during automatic unpacking
+  const bakArchivesDir = path.join(root, WOLF_BACKUP_DIR_NAME, 'archives');
+  for (const rel of manifest.archivedWolfFiles || []) {
+    const srcArchive = path.resolve(bakArchivesDir, rel);
+    const dstArchive = path.resolve(root, rel);
+    if (!isInside(bakArchivesDir, srcArchive) || !isInside(root, dstArchive)) continue;
+    if (fs.existsSync(srcArchive) && fs.statSync(srcArchive).isFile()) {
+      fs.mkdirSync(path.dirname(dstArchive), { recursive: true });
+      fs.renameSync(srcArchive, dstArchive);
+      filesRestored++;
     }
   }
 
