@@ -82,14 +82,20 @@ import {
   writeSaveSlot,
 } from './saveSync';
 import {
+  classifyRemotePlayOnlyRequest,
   clearSessionCookie,
   createSessionToken,
   generateQrSvg,
   getPinFingerprint,
   hashAccessPin,
   isDirectLocalHostRequest,
+  isLocalAdminRequest,
+  isSensitiveGameInternalPath,
   normalizeRemoteHttpsUrl,
+  renderPairConfirmHtml,
   renderPinUnlockHtml,
+  resolveAiStudioPreviewHost,
+  sanitizeRemoteNextPath,
   setSessionCookie,
   verifyAccessPin,
   verifySessionToken,
@@ -1577,11 +1583,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.10.1 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.10.2 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.10.1');
-  assert.equal(APP_VERSION, '2.10.1');
+  assert.equal(pkg.version, '2.10.2');
+  assert.equal(APP_VERSION, '2.10.2');
   assert.equal(RUNTIME_VERSION, '2');
 
   const html = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
@@ -3377,11 +3383,12 @@ test('ADV nukige engines (KiriKiri + XP3, TyranoScript, RenPy, Artemis): extract
     assert.equal(patchedLooseBytes[1], 0xfe);
     assert.ok(decodeScriptBuffer(patchedLooseBytes).text.includes('[link target="*yes"]是，我服從[endlink]'));
 
-    // patch.xp3 must contain UTF-16LE BOM epilogue.ks
+    // patch.xp3 must contain UTF-16LE BOM epilogue.ks (and auto-injected Override.tjs)
     const patchArchive = inspectXp3Archive(path.join(krDir, 'patch.xp3'));
     assert.equal(patchArchive.valid, true);
-    assert.equal(patchArchive.entries.length, 1);
-    const patchedXp3Entry = extractXp3EntryBytes(path.join(krDir, 'patch.xp3'), patchArchive.entries[0]);
+    const epilogueEntry = patchArchive.entries.find((e) => e.name.toLowerCase().endsWith('epilogue.ks'));
+    assert.ok(epilogueEntry, 'patch.xp3 must contain translated epilogue.ks');
+    const patchedXp3Entry = extractXp3EntryBytes(path.join(krDir, 'patch.xp3'), epilogueEntry);
     assert.ok(patchedXp3Entry);
     assert.equal(patchedXp3Entry[0], 0xff);
     assert.equal(patchedXp3Entry[1], 0xfe);
@@ -3397,7 +3404,7 @@ test('ADV nukige engines (KiriKiri + XP3, TyranoScript, RenPy, Artemis): extract
     const krRestore = restoreAdvGame(krDir);
     assert.equal(krRestore.ok, true);
     assert.equal(krRestore.files_restored, 1);
-    assert.equal(krRestore.removed_archives, 1);
+    assert.ok(krRestore.removed_archives >= 1);
     assert.equal(fs.existsSync(path.join(krDir, 'patch.xp3')), false);
     assert.ok(fs.readFileSync(path.join(krDir, 'data', 'first.ks'), 'utf8').includes('はい、従います'));
 
@@ -3734,6 +3741,532 @@ test('MV $plugins is not defined prevention: missing/Shift-JIS/UTF-16LE/corrupte
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('Commercial ADV (Lilith/Miel) locale fixer & WOLF RPG Editor (v2 ANSI/Big5 + v3 UTF-8) full pipeline', async () => {
+  const {
+    buildKiriKiriTcFontOverrideTjs,
+    patchTjsLocaleChecks,
+    findPrimaryGameExe,
+    buildLocaleEmulatorConfigXml,
+    buildLocaleLauncherBat,
+    detectMojibakeFilenames,
+    LOCALE_LAUNCHER_BAT_NAME,
+  } = await import('./localeFixer');
+  const {
+    writeXp3Archive,
+    inspectXp3Archive,
+    extractXp3EntryBytes,
+  } = await import('./xp3Archive');
+  const {
+    extractAdvEntries,
+    patchAdvGame,
+    restoreAdvGame,
+  } = await import('./advParser');
+  const {
+    encodeWolfStringBytes,
+    decodeWolfStringBytes,
+    inspectWolfGame,
+    extractWolfEntries,
+    extractWolfTerms,
+    patchWolfGame,
+    restoreWolfGame,
+    hasWolfBackup,
+    collectWolfPatchFilesForZip,
+    readWolfGameTitle,
+  } = await import('./wolfParser');
+  const { protectControlCodes, restoreControlCodes } = await import('./controlCodes');
+  const { detectEngine, readGameTitle } = await import('./library');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-locale-wolf-'));
+  try {
+    // ---- Part A: localeFixer unit checks ----
+    const overrideTjs = buildKiriKiriTcFontOverrideTjs();
+    assert.ok(overrideTjs.includes('Microsoft JhengHei'));
+    assert.ok(overrideTjs.includes('typeof kag !== "undefined"'));
+    assert.ok(overrideTjs.includes('try {'));
+
+    const tjsRaw = [
+      'if (System.getUserDefaultLCID() != 0x0411) {',
+      '  System.inform("日本語版Windowsでのみ動作します。");',
+      '  System.exit();',
+      '}',
+      'var acp = System.getACP();',
+      'var loc = System.getLocaleName();',
+      'var reg = System.readRegValue("HKEY_LOCAL_MACHINE\\\\SYSTEM\\\\CurrentControlSet\\\\Control\\\\Nls\\\\Language\\\\Default");',
+    ].join('\n');
+    const tjsPatched = patchTjsLocaleChecks(tjsRaw);
+    assert.ok(tjsPatched.replacements >= 4);
+    assert.ok(tjsPatched.patched.includes('0x0411'));
+    assert.ok(tjsPatched.patched.includes('932'));
+    assert.ok(tjsPatched.patched.includes('"ja_JP"'));
+    assert.ok(tjsPatched.patched.includes('"0411"'));
+    assert.ok(!tjsPatched.patched.includes('System.getUserDefaultLCID()'));
+
+    const leXml = buildLocaleEmulatorConfigXml('LilithGame.exe');
+    assert.ok(leXml.includes('<Location>ja-JP</Location>'));
+    assert.ok(leXml.includes('<RedirectRegistry>true</RedirectRegistry>'));
+    assert.ok(leXml.includes('<HookUILanguageAPI>true</HookUILanguageAPI>'));
+
+    const bat = buildLocaleLauncherBat('LilithGame.exe', 'C:\\Tools\\LE\\LEProc.exe');
+    assert.ok(bat.includes('LilithGame.exe'));
+    assert.ok(bat.includes('LEProc.exe'));
+
+    // ---- Part B: Commercial KiriKiri (Lilith/Miel) end-to-end locale fix + restore ----
+    const krDir = path.join(tmpRoot, 'LilithDemo');
+    fs.mkdirSync(krDir, { recursive: true });
+    fs.writeFileSync(path.join(krDir, 'unins000.exe'), Buffer.alloc(128));
+    fs.writeFileSync(path.join(krDir, 'config.exe'), Buffer.alloc(128));
+    fs.writeFileSync(path.join(krDir, 'LilithGame.exe'), Buffer.alloc(4096));
+    // Also create Big5 & CP1252 mojibake filenames to test detection
+    fs.writeFileSync(path.join(krDir, '僀儐乽.txt'), 'test', 'utf8');
+    fs.writeFileSync(path.join(krDir, 'É_É~ü[.txt'), 'test', 'utf8');
+    assert.equal(path.basename(findPrimaryGameExe(krDir) || ''), 'LilithGame.exe');
+    const detectedMoji = detectMojibakeFilenames(krDir);
+    assert.ok(detectedMoji.includes('僀儐乽.txt'));
+    assert.ok(detectedMoji.includes('É_É~ü[.txt'));
+
+    const ksRaw = '*start\n@cm\n対魔忍の任務を開始します。[l][r]\n';
+    writeXp3Archive(path.join(krDir, 'data.xp3'), [
+      { name: 'scenario/scene01.ks', data: Buffer.from(ksRaw, 'utf8') },
+      { name: 'startup.tjs', data: Buffer.from(tjsRaw, 'utf8') },
+    ]);
+
+    const krEntries = extractAdvEntries(krDir);
+    assert.ok(krEntries.some((e) => e.text.includes('対魔忍の任務を開始します。')));
+    const krMap: Record<string, string> = {};
+    for (const e of krEntries) {
+      krMap[e.text] = e.text.replace('対魔忍の任務を開始します。', '對魔忍任務現在開始。');
+    }
+
+    const krStats = patchAdvGame(krDir, krMap, { createBackup: true, applyLocaleFix: true });
+    assert.equal(krStats.engine, 'KiriKiri');
+    assert.equal(krStats.locale_fixed, true);
+    assert.equal(krStats.override_tjs_applied, true);
+    assert.ok((krStats.tjs_locale_guards_patched ?? 0) >= 1);
+    assert.equal(krStats.locale_launcher, LOCALE_LAUNCHER_BAT_NAME);
+    assert.equal(krStats.le_config, 'LilithGame.exe.le.config');
+
+    // Verify patch.xp3 contents (UTF-16LE BOM script + patched startup.tjs + Override.tjs)
+    const patchXp3Path = path.join(krDir, 'patch.xp3');
+    assert.equal(fs.existsSync(patchXp3Path), true);
+    const patchedXp3 = inspectXp3Archive(patchXp3Path);
+    assert.equal(patchedXp3.valid, true);
+    const patchedNames = patchedXp3.entries.map((e) => e.name.toLowerCase());
+    assert.ok(patchedNames.includes('scenario/scene01.ks'));
+    assert.ok(patchedNames.includes('startup.tjs'));
+    assert.ok(patchedNames.includes('override.tjs'));
+
+    const sceneMeta = patchedXp3.entries.find((e) => e.name.toLowerCase() === 'scenario/scene01.ks')!;
+    const sceneBytes = extractXp3EntryBytes(patchXp3Path, sceneMeta)!;
+    assert.equal(sceneBytes[0], 0xff);
+    assert.equal(sceneBytes[1], 0xfe);
+    assert.ok(sceneBytes.subarray(2).toString('utf16le').includes('對魔忍任務現在開始。'));
+
+    const startupMeta = patchedXp3.entries.find((e) => e.name.toLowerCase() === 'startup.tjs')!;
+    const startupBytes = extractXp3EntryBytes(patchXp3Path, startupMeta)!;
+    assert.ok(!startupBytes.subarray(2).toString('utf16le').includes('System.getUserDefaultLCID()'));
+
+    // Verify Windows locale support files exist on disk
+    assert.equal(fs.existsSync(path.join(krDir, 'LilithGame.exe.le.config')), true);
+    assert.equal(fs.existsSync(path.join(krDir, LOCALE_LAUNCHER_BAT_NAME)), true);
+
+    // Restore must clean up patch.xp3, Override.tjs, .le.config, and .bat completely!
+    const krRestore = restoreAdvGame(krDir);
+    assert.equal(krRestore.ok, true);
+    assert.equal(fs.existsSync(patchXp3Path), false);
+    assert.equal(fs.existsSync(path.join(krDir, 'Override.tjs')), false);
+    assert.equal(fs.existsSync(path.join(krDir, 'LilithGame.exe.le.config')), false);
+    assert.equal(fs.existsSync(path.join(krDir, LOCALE_LAUNCHER_BAT_NAME)), false);
+
+    // ---- Part C: WOLF RPG Editor helpers & control codes ----
+    const wolfProtected = protectControlCodes(
+      '\\cself[0]の\\r[魔法,まほう]！\\cdb[0:1:2]ダメージ\\E\\-',
+      'wolf',
+    );
+    assert.ok(wolfProtected.tags.length >= 4);
+    assert.equal(
+      restoreControlCodes(wolfProtected.masked, wolfProtected.tags),
+      '\\cself[0]の\\r[魔法,まほう]！\\cdb[0:1:2]ダメージ\\E\\-',
+    );
+
+    // Zero-dependency Big5 encoder round-trip check
+    const big5Buf = encodeWolfStringBytes('繁體中文測試！—「對魔忍」', 'big5');
+    const big5Decoded = new TextDecoder('big5').decode(big5Buf);
+    assert.ok(big5Decoded.includes('繁體中文測試'));
+    assert.ok(big5Decoded.includes('對魔忍'));
+
+    // Helper builders for synthetic WOLF RPG binary files
+    const makeWolfStr = (text: string, enc: 'utf8' | 'shift_jis'): Buffer => {
+      const body = encodeWolfStringBytes(text, enc);
+      const lenBuf = Buffer.allocUnsafe(4);
+      lenBuf.writeUInt32LE(body.length + 1, 0);
+      return Buffer.concat([lenBuf, body, Buffer.from([0x00])]);
+    };
+    const makeWolfCmd = (intArgs: number[], strArgs: string[], enc: 'utf8' | 'shift_jis'): Buffer => {
+      const numInt = Buffer.from([intArgs.length]);
+      const ints = Buffer.allocUnsafe(intArgs.length * 4);
+      intArgs.forEach((v, idx) => ints.writeInt32LE(v, idx * 4));
+      const indentAndStrCnt = Buffer.from([0x00, strArgs.length]);
+      const strs = strArgs.map((s) => makeWolfStr(s, enc));
+      const moveFlag = Buffer.from([0x00]);
+      return Buffer.concat([numInt, ints, indentAndStrCnt, ...strs, moveFlag]);
+    };
+    const makeWolfDb = (enc: 'utf8' | 'shift_jis'): Buffer => {
+      const magic = Buffer.from([0x00, 0x57, 0x00, 0x00, 0x4f, 0x4c, 0x00, 0x46, 0x4d, 0x00, 0xc1]);
+      const typeCount = Buffer.allocUnsafe(4);
+      typeCount.writeUInt32LE(1, 0);
+      const typeHdr = Buffer.allocUnsafe(9);
+      typeHdr[0] = 0xfe;
+      typeHdr.writeUInt32LE(0, 1);
+      typeHdr.writeUInt32LE(3, 5); // 1 int field + 2 string fields (name + icon path)
+      const fieldTypes = Buffer.allocUnsafe(12);
+      fieldTypes.writeUInt32LE(1000, 0); // int field
+      fieldTypes.writeUInt32LE(2000, 4); // string field 0 (name)
+      fieldTypes.writeUInt32LE(2001, 8); // string field 1 (asset path -> must be skipped!)
+      const rowCount = Buffer.allocUnsafe(4);
+      rowCount.writeUInt32LE(1, 0);
+      const rowInt = Buffer.allocUnsafe(4);
+      rowInt.writeInt32LE(100, 0);
+      const trail = Buffer.from([0xc1]);
+      return Buffer.concat([
+        magic,
+        typeCount,
+        typeHdr,
+        fieldTypes,
+        rowCount,
+        rowInt,
+        makeWolfStr('聖女の薬草', enc),
+        makeWolfStr('Picture/item_herb.png', enc),
+        trail,
+      ]);
+    };
+    const makeWolfGameDat = (title: string, enc: 'utf8' | 'shift_jis'): Buffer => {
+      const magic = Buffer.from([0x00, 0x57, 0x00, 0x00, 0x4f, 0x4c, 0x00, 0x46, 0x47, 0x00]);
+      const padding = Buffer.alloc(16, 0);
+      return Buffer.concat([magic, padding, makeWolfStr(title, enc), Buffer.alloc(16, 0)]);
+    };
+
+    // ---- Part D: WOLF RPG v2 (Shift-JIS -> Big5 TC) & v3 (UTF-8 -> UTF-8) end-to-end ----
+    for (const variant of ['v2-sjis', 'v3-utf8'] as const) {
+      const srcEnc = variant === 'v2-sjis' ? 'shift_jis' : 'utf8';
+      const expectedOutEnc = variant === 'v2-sjis' ? 'big5' : 'utf8';
+      const wolfDir = path.join(tmpRoot, `WolfGame_${variant}`);
+      const basicDir = path.join(wolfDir, 'Data', 'BasicData');
+      const mapDir = path.join(wolfDir, 'Data', 'MapData');
+      fs.mkdirSync(basicDir, { recursive: true });
+      fs.mkdirSync(mapDir, { recursive: true });
+      fs.writeFileSync(path.join(wolfDir, 'Game.exe'), Buffer.alloc(2048));
+
+      const mapBuf = Buffer.concat([
+        Buffer.from('WOLFM\0\0\0', 'ascii'),
+        makeWolfCmd([101], ['\\cself[0]「ここは迷宮の入口だ！」'], srcEnc),
+        makeWolfCmd([102, 0x02], ['奥へ進む', '街へ戻る'], srcEnc),
+        makeWolfCmd([122, 1000000, 0x00], ['勇者の剣'], srcEnc), // literal string -> extract
+        makeWolfCmd([122, 1000001, 0x00], ['Picture/bg01.png'], srcEnc), // asset path -> skip
+        makeWolfCmd([150, 1 << 4, 0, 0, 0, 0], ['クエスト達成'], srcEnc), // text picture -> extract
+        makeWolfCmd([150, 0, 0, 0, 0, 0], ['Picture/cg_01.png'], srcEnc), // image picture -> skip
+      ]);
+      const origMapPath = path.join(mapDir, 'Map000.mps');
+      fs.writeFileSync(origMapPath, mapBuf);
+      fs.writeFileSync(path.join(basicDir, 'DataBase.dat'), makeWolfDb(srcEnc));
+      fs.writeFileSync(path.join(basicDir, 'Game.dat'), makeWolfGameDat('ウディタ冒険記', srcEnc));
+
+      assert.equal(detectEngine(wolfDir), 'WolfRPG');
+      assert.equal(readWolfGameTitle(wolfDir), 'ウディタ冒険記');
+      assert.equal(readGameTitle(wolfDir), 'ウディタ冒険記');
+
+      const insp = inspectWolfGame(wolfDir);
+      assert.ok(insp);
+      assert.equal(insp.detectedEncoding, srcEnc);
+      assert.equal(insp.unpackedDataRequired, false);
+
+      const entries = extractWolfEntries(wolfDir);
+      assert.ok(entries.every((e) => e.engineMode === 'wolf'));
+      const texts = entries.map((e) => e.text);
+      assert.ok(texts.includes('\\cself[0]「ここは迷宮の入口だ！」'));
+      assert.ok(texts.includes('奥へ進む'));
+      assert.ok(texts.includes('街へ戻る'));
+      assert.ok(texts.includes('勇者の剣'));
+      assert.ok(texts.includes('クエスト達成'));
+      assert.ok(texts.includes('聖女の薬草'));
+      assert.ok(texts.includes('ウディタ冒険記'));
+      assert.ok(!texts.some((t) => t.includes('Picture/')), 'Asset paths must never be extracted');
+
+      const terms = extractWolfTerms(wolfDir);
+      assert.ok(terms.includes('聖女の薬草'));
+
+      const wolfMap: Record<string, string> = {
+        '\\cself[0]「ここは迷宮の入口だ！」': '\\cself[0]「這裡是迷宮的入口！」',
+        '奥へ進む': '往深處前進',
+        '街へ戻る': '返回城鎮',
+        '勇者の剣': '勇者之劍',
+        'クエスト達成': '任務完成',
+        '聖女の薬草': '聖女藥草',
+        'ウディタ冒険記': 'WOLF 冒險記',
+      };
+
+      const pStats = patchWolfGame(wolfDir, wolfMap, { createBackup: true, targetLang: '繁體中文' });
+      assert.equal(pStats.encoding_used, expectedOutEnc);
+      assert.ok(pStats.files_modified >= 3);
+      assert.ok(pStats.strings_replaced >= 7);
+      assert.equal(hasWolfBackup(wolfDir), true);
+      assert.equal(fs.existsSync(path.join(wolfDir, 'Game.exe.le.config')), true);
+      assert.equal(fs.existsSync(path.join(wolfDir, LOCALE_LAUNCHER_BAT_NAME)), true);
+
+      // Verify patched binary actually contains expected encoding bytes
+      const patchedMapBuf = fs.readFileSync(origMapPath);
+      const expectedNeedle = encodeWolfStringBytes('往深處前進', expectedOutEnc);
+      assert.ok(patchedMapBuf.includes(expectedNeedle), `Patched Map000.mps must contain ${expectedOutEnc} bytes`);
+      // For v3 UTF-8, re-decoding verifies lossless round-trip
+      if (variant === 'v3-utf8') {
+        assert.equal(decodeWolfStringBytes(expectedNeedle).text, '往深處前進');
+      }
+
+      // Patch ZIP collector must gather patched Data files + locale launcher
+      const zipFiles = collectWolfPatchFilesForZip(wolfDir);
+      assert.ok(zipFiles.some((f) => f.relPath.endsWith('Map000.mps')));
+      assert.ok(zipFiles.some((f) => f.relPath === LOCALE_LAUNCHER_BAT_NAME));
+
+      // Restore must restore byte-for-byte original binary files & remove locale files!
+      const rRes = restoreWolfGame(wolfDir);
+      assert.equal(rRes.ok, true);
+      assert.equal(hasWolfBackup(wolfDir), false);
+      assert.equal(fs.readFileSync(origMapPath).equals(mapBuf), true, 'Map000.mps must restore byte-for-byte');
+      assert.equal(fs.existsSync(path.join(wolfDir, LOCALE_LAUNCHER_BAT_NAME)), false);
+      assert.equal(fs.existsSync(path.join(wolfDir, 'Game.exe.le.config')), false);
+    }
+
+    // ---- Part E: Packed Data.wolf archive detection ----
+    const packedWolfDir = path.join(tmpRoot, 'PackedWolf');
+    fs.mkdirSync(packedWolfDir, { recursive: true });
+    fs.writeFileSync(path.join(packedWolfDir, 'Game.exe'), Buffer.alloc(1024));
+    fs.writeFileSync(path.join(packedWolfDir, 'Data.wolf'), Buffer.from('DX\0\0dummy'));
+    const packedInsp = inspectWolfGame(packedWolfDir);
+    assert.ok(packedInsp);
+    assert.equal(packedInsp.unpackedDataRequired, true);
+    assert.equal(detectEngine(packedWolfDir), 'WolfRPG');
+
+    // ---- Part F: Server & UI integration checks ----
+    const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+    assert.ok(serverSrc.includes("app.get('/api/locale/status'"));
+    assert.ok(serverSrc.includes("app.post('/api/locale/setup'"));
+    assert.ok(serverSrc.includes("app.post('/api/locale/launch'"));
+    assert.ok(serverSrc.includes('inspectWolfGame('));
+
+    const uiHtml = fs.readFileSync(path.join(process.cwd(), 'web_ui', 'index.html'), 'utf8');
+    assert.ok(uiHtml.includes('function launchWithLocale('));
+    assert.ok(uiHtml.includes('function setupLocaleEmulator('));
+    assert.ok(uiHtml.includes('WOLF RPG Editor'));
+    assert.ok(!/on[a-z]+\s*=\s*"[^"]*JSON\.stringify\(/i.test(uiHtml));
+    const scriptMatches = [...uiHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+    assert.ok(scriptMatches.length >= 1);
+    for (const m of scriptMatches) {
+      assert.doesNotThrow(() => new Function(m[1]), 'Inline <script> in web_ui/index.html must compile cleanly');
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('remote play-only security firewall: strict route allowlist, host/proxy trust boundaries, UI lockdown, and internal file boundary', () => {
+  // 1. AI Studio preview host resolution ONLY activates in workspace mode with valid HTTPS ais-(dev|pre)-*.run.app
+  assert.equal(
+    resolveAiStudioPreviewHost('workspace', 'https://ais-dev-abc123.us-west1.run.app'),
+    'ais-dev-abc123.us-west1.run.app',
+  );
+  assert.equal(
+    resolveAiStudioPreviewHost('workspace', 'https://ais-pre-xyz789.asia-east1.run.app/'),
+    'ais-pre-xyz789.asia-east1.run.app',
+  );
+  assert.equal(resolveAiStudioPreviewHost('windows_installed', 'https://ais-dev-abc123.us-west1.run.app'), '');
+  assert.equal(resolveAiStudioPreviewHost('portable', 'https://ais-dev-abc123.us-west1.run.app'), '');
+  assert.equal(resolveAiStudioPreviewHost('workspace', 'http://ais-dev-abc123.us-west1.run.app'), '');
+  assert.equal(resolveAiStudioPreviewHost('workspace', 'https://evil.trycloudflare.com'), '');
+  assert.equal(resolveAiStudioPreviewHost('workspace', undefined), '');
+
+  // 2. Local admin vs remote caller classification
+  const mkReq = (headers: Record<string, string>, remoteAddress: string) =>
+    ({ headers, socket: { remoteAddress }, ip: remoteAddress } as any);
+
+  assert.equal(isLocalAdminRequest(mkReq({ host: '127.0.0.1:3000' }, '127.0.0.1')), true);
+  assert.equal(isLocalAdminRequest(mkReq({ host: 'localhost:3000' }, '::1')), true);
+  // LAN client (even with spoofed localhost Host header) MUST be treated as remote
+  assert.equal(isLocalAdminRequest(mkReq({ host: '192.168.1.50:3000' }, '192.168.1.88')), false);
+  assert.equal(isLocalAdminRequest(mkReq({ host: '127.0.0.1:3000' }, '192.168.1.88')), false);
+  // Local loopback with ANY proxy / tunnel header MUST be treated as remote
+  assert.equal(
+    isLocalAdminRequest(mkReq({ host: '127.0.0.1:3000', 'x-forwarded-for': '203.0.113.10' }, '127.0.0.1')),
+    false,
+  );
+  assert.equal(
+    isLocalAdminRequest(mkReq({ host: '127.0.0.1:3000', 'x-real-ip': '203.0.113.10' }, '127.0.0.1')),
+    false,
+  );
+  assert.equal(
+    isLocalAdminRequest(
+      mkReq({ host: 'abc.trycloudflare.com', 'cf-ray': '12345', 'cf-connecting-ip': '198.51.100.7' }, '127.0.0.1'),
+    ),
+    false,
+  );
+  // AI Studio workspace preview host works ONLY when configured AND without Cloudflare Tunnel headers
+  assert.equal(
+    isLocalAdminRequest(
+      mkReq({ host: 'ais-dev-abc123.us-west1.run.app', 'x-forwarded-for': '10.0.0.1' }, '10.0.0.2'),
+      { aiStudioPreviewHost: 'ais-dev-abc123.us-west1.run.app' },
+    ),
+    true,
+  );
+  assert.equal(
+    isLocalAdminRequest(
+      mkReq({ host: 'ais-dev-abc123.us-west1.run.app', 'cf-ray': '12345' }, '10.0.0.2'),
+      { aiStudioPreviewHost: 'ais-dev-abc123.us-west1.run.app' },
+    ),
+    false,
+  );
+  assert.equal(
+    isLocalAdminRequest(
+      mkReq({ host: 'ais-dev-abc123.us-west1.run.app', 'x-forwarded-for': '10.0.0.1' }, '10.0.0.2'),
+      { aiStudioPreviewHost: '' },
+    ),
+    false,
+  );
+
+  // 3. Remote Play-Only Route Classifier: allowed playback + auth + saves routes
+  const allowedCases: Array<[string, string]> = [
+    ['GET', '/lan'],
+    ['GET', '/lan/'],
+    ['HEAD', '/lan/'],
+    ['GET', '/play/abc123'],
+    ['GET', '/play/abc123/'],
+    ['GET', '/game/abc123/'],
+    ['GET', '/game/abc123/index.html'],
+    ['GET', '/game/abc123/img/pictures/%E7%AB%8B%E3%81%A1%E7%B5%B5.png'],
+    ['GET', '/cover/abc123'],
+    ['GET', '/api/saves/abc123'],
+    ['GET', '/api/saves/abc123/bundle'],
+    ['GET', '/api/saves/abc123/file1.rmmzsave'],
+    ['PUT', '/api/saves/abc123/file1.rmmzsave'],
+    ['DELETE', '/api/saves/abc123/file1.rmmzsave'],
+    ['GET', '/api/connect/ping'],
+    ['GET', '/api/auth/status'],
+    ['POST', '/api/auth/login'],
+    ['POST', '/api/auth/logout'],
+    ['POST', '/api/devices/pair_redeem'],
+    ['POST', '/api/devices/pair_redeem_qr'],
+    ['GET', '/unlock'],
+    ['GET', '/pair'],
+    ['GET', '/manifest.webmanifest'],
+    ['GET', '/sw.js'],
+    ['GET', '/icons/icon.svg'],
+  ];
+  for (const [m, p] of allowedCases) {
+    assert.equal(classifyRemotePlayOnlyRequest(m, p), 'allow', `${m} ${p} must be allowed for remote play`);
+  }
+
+  // 4. Non-portal pages must redirect to /lan/
+  const redirectCases = ['/', '/index.html', '/workbench', '/settings', '/translator'];
+  for (const p of redirectCases) {
+    assert.equal(classifyRemotePlayOnlyRequest('GET', p), 'redirect_portal', `GET ${p} must redirect to /lan/`);
+  }
+
+  // 5. All admin/config/filesystem/translation/library/device APIs and bypass tricks must return deny_json (403)
+  const deniedCases: Array<[string, string]> = [
+    ['GET', '/api/config'],
+    ['POST', '/api/config'],
+    ['GET', '/api/fs/browse'],
+    ['GET', '/api/library'],
+    ['POST', '/api/library/add'],
+    ['POST', '/api/library/remove'],
+    ['POST', '/api/auth/pin'],
+    ['POST', '/api/auth/local_recover'],
+    ['GET', '/api/devices'],
+    ['POST', '/api/devices/lock'],
+    ['POST', '/api/devices/pair_token'],
+    ['POST', '/api/devices/revoke'],
+    ['POST', '/api/scan'],
+    ['POST', '/api/translate/start'],
+    ['POST', '/api/patch'],
+    ['POST', '/api/restore'],
+    ['POST', '/api/update/apply'],
+    ['POST', '/api/tunnel/start'],
+    ['POST', '/api/locale/launch'],
+    ['GET', '/api/export_patch_zip'],
+    ['GET', '/api/editor/search'],
+    ['GET', '/%61pi/config'],
+    ['GET', '/API/CONFIG'],
+    ['GET', '/api/saves/abc/../../config'],
+    ['GET', '/game/abc/../../secret.txt'],
+    ['GET', '/api/config%00'],
+    ['POST', '/lan/'],
+    ['PUT', '/api/config'],
+    ['DELETE', '/api/library/abc'],
+  ];
+  for (const [m, p] of deniedCases) {
+    assert.equal(classifyRemotePlayOnlyRequest(m, p), 'deny_json', `${m} ${p} must be strictly denied`);
+  }
+
+  // 6. Redirect sanitization for remote unlock/pair flows
+  assert.equal(sanitizeRemoteNextPath('/', true), '/lan/');
+  assert.equal(sanitizeRemoteNextPath('/index.html', true), '/lan/');
+  assert.equal(sanitizeRemoteNextPath('//evil.com/lan/', true), '/lan/');
+  assert.equal(sanitizeRemoteNextPath('/api/config', true), '/lan/');
+  assert.equal(sanitizeRemoteNextPath('/lan/', true), '/lan/');
+  assert.equal(sanitizeRemoteNextPath('/play/game_123/', true), '/play/game_123/');
+  assert.equal(sanitizeRemoteNextPath('/', false), '/');
+
+  // 7. Sensitive internal FapTool files inside RPG Maker MZ webRoot must be blocked
+  assert.equal(isSensitiveGameInternalPath('translations_cache.json'), true);
+  assert.equal(isSensitiveGameInternalPath('faptool_profile.json'), true);
+  assert.equal(isSensitiveGameInternalPath('glossary.txt'), true);
+  assert.equal(isSensitiveGameInternalPath('data_backup/System.json'), true);
+  assert.equal(isSensitiveGameInternalPath('www_backup/data/Actors.json'), true);
+  assert.equal(isSensitiveGameInternalPath('Game.exe.le.config'), true);
+  assert.equal(isSensitiveGameInternalPath('FapTool_免轉區啟動.bat'), true);
+  assert.equal(isSensitiveGameInternalPath('data/System.json'), false);
+  assert.equal(isSensitiveGameInternalPath('js/main.js'), false);
+  assert.equal(isSensitiveGameInternalPath('img/pictures/cg01.png'), false);
+
+  // 8. Portal HTML & Unlock/Pair HTML hide Workbench entry points for remote clients
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-remote-lock-'));
+  try {
+    const lib = new GameLibrary(path.join(tmpRoot, 'library.json'));
+    const remotePortalHtml = renderPortalHtml(lib, 'http://192.168.1.50:3000/lan/', {
+      pinProtected: true,
+      remoteOnly: true,
+    });
+    assert.equal(remotePortalHtml.includes('href="/"'), false, 'Remote portal must never link back to Workbench (/)');
+    assert.equal(remotePortalHtml.includes('>工作台<'), false, 'Remote portal must hide Workbench button');
+    assert.equal(remotePortalHtml.includes('僅限遊玩'), true, 'Remote portal should display play-only badge');
+    assert.equal(remotePortalHtml.includes('遠端安全遊玩模式'), true);
+
+    const localPortalHtml = renderPortalHtml(lib, 'http://127.0.0.1:3000/lan/', {
+      pinProtected: false,
+      remoteOnly: false,
+    });
+    assert.equal(localPortalHtml.includes('href="/"'), true, 'Local portal retains Workbench link');
+
+    const remoteUnlockHtml = renderPinUnlockHtml('/', { isDirectLocalHost: false });
+    assert.equal(remoteUnlockHtml.includes('var nextUrl = "/lan/";'), true);
+    assert.equal(remoteUnlockHtml.includes('window.location.assign("/lan/")'), true);
+
+    const remotePairHtml = renderPairConfirmHtml('TOK123', '/', { valid: true, isRemote: true });
+    assert.equal(remotePairHtml.includes('var nextUrl = "/lan/";'), true);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  // 9. Server middleware ordering check: firewall mounts BEFORE any admin/auth route
+  const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+  const idxFirewall = serverSrc.indexOf('classifyRemotePlayOnlyRequest(');
+  const idxPinRoute = serverSrc.indexOf("app.post('/api/auth/pin'");
+  const idxConfigRoute = serverSrc.indexOf("app.get('/api/config'");
+  const idxInternalGuard = serverSrc.indexOf('isSensitiveGameInternalPath(');
+  assert.ok(idxFirewall > 0, 'Remote Play-Only firewall middleware must exist in server.ts');
+  assert.ok(idxFirewall < idxPinRoute && idxFirewall < idxConfigRoute, 'Firewall must execute before admin routes');
+  assert.ok(idxInternalGuard > 0, 'Game asset route must enforce isSensitiveGameInternalPath');
+});
+
+
 
 
 

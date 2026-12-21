@@ -19,7 +19,7 @@ import {
   saveConfig,
   saveGameProfile,
 } from './src/lib/configManager';
-import { protectControlCodes } from './src/lib/controlCodes';
+import { type ControlCodeMode, protectControlCodes } from './src/lib/controlCodes';
 import { applyTcFont, ensureNotoSansTc, restoreTcFont } from './src/lib/fontManager';
 import { renderPlayShellHtml, renderPortalHtml } from './src/lib/lanPortal';
 import {
@@ -30,17 +30,22 @@ import {
 } from './src/lib/library';
 import { DeviceRegistry } from './src/lib/deviceRegistry';
 import {
+  classifyRemotePlayOnlyRequest,
   clearSessionCookie,
   generateQrSvg,
   hashAccessPin,
   isAccessGateActive,
   isDirectLocalHostRequest,
+  isLocalAdminRequest,
   isPinLockActive,
   isRequestAuthenticated,
+  isSensitiveGameInternalPath,
   normalizeRemoteHttpsUrl,
   renderPairConfirmHtml,
   renderPinUnlockHtml,
+  resolveAiStudioPreviewHost,
   resolveAuthenticatedDevice,
+  sanitizeRemoteNextPath,
   setSessionCookie,
   verifyAccessPin,
   verifySameOriginMutation,
@@ -147,6 +152,25 @@ import {
   patchAdvGame,
   restoreAdvGame,
 } from './src/lib/advParser';
+import {
+  collectWolfPatchFilesForZip,
+  discoverWolfGames,
+  extractWolfEntries,
+  extractWolfTerms,
+  hasWolfBackup,
+  inspectWolfGame,
+  isWolfEngine,
+  patchWolfGame,
+  restoreWolfGame,
+} from './src/lib/wolfParser';
+import {
+  detectLocaleEmulator,
+  detectMojibakeFilenames,
+  findPrimaryGameExe,
+  installLocaleEmulator,
+  launchGameWithLocaleEmulator,
+  LOCALE_LAUNCHER_BAT_NAME,
+} from './src/lib/localeFixer';
 
 const APP_ROOT = detectAppRoot(typeof import.meta !== 'undefined' ? import.meta.url : undefined);
 const PATHS = resolveRuntimePaths({ appRoot: APP_ROOT });
@@ -158,6 +182,7 @@ const HOST = (process.env.HOST || '0.0.0.0').trim() || '0.0.0.0';
 
 const CONFIG_PATH = PATHS.configPath;
 const ASSETS_DIR = PATHS.assetsDir;
+const TOOLS_DIR = path.join(PATHS.dataDir, 'tools');
 const WEB_UI_DIR = PATHS.webUiDir;
 const LIBRARY = new GameLibrary(PATHS.libraryPath, PATHS.coversDir);
 const DEVICES = new DeviceRegistry(PATHS.devicesPath);
@@ -204,7 +229,7 @@ const STATE: ServerState = {
   logs: [
     fs.existsSync(path.join(PATHS.demoGameDir, 'data', 'System.json'))
       ? 'FapTool 就緒。點擊「掃描」即可選擇本機 RPG Maker / ADV 遊戲或載入內建範例專案。'
-      : 'FapTool 就緒。請輸入或瀏覽選擇您的 RPG Maker MV/MZ 或 ADV（KiriKiri / TyranoScript / Ren\'Py / Artemis）遊戲資料夾後點擊「掃描」。',
+      : 'FapTool 就緒。請輸入或瀏覽選擇您的 RPG Maker MV/MZ、WOLF RPG 或 ADV（KiriKiri / TyranoScript / Ren\'Py / Artemis）遊戲資料夾後點擊「掃描」。',
   ],
   failedEntries: [],
   stopSignal: null,
@@ -331,11 +356,18 @@ function getLanStatus(req?: Request) {
   };
 }
 
+function isWolfTargetDir(gameDir: string): boolean {
+  return detectRpgmEngine(gameDir) === 'Unknown' && inspectWolfGame(gameDir) !== null;
+}
+
 function isAdvTargetDir(gameDir: string): boolean {
-  return detectRpgmEngine(gameDir) === 'Unknown' && inspectAdvGame(gameDir) !== null;
+  return detectRpgmEngine(gameDir) === 'Unknown' && !isWolfTargetDir(gameDir) && inspectAdvGame(gameDir) !== null;
 }
 
 function extractAnyEntries(gameDir: string, scanJs: boolean): TextEntry[] {
+  if (isWolfTargetDir(gameDir)) {
+    return extractWolfEntries(gameDir);
+  }
   if (isAdvTargetDir(gameDir)) {
     return extractAdvEntries(gameDir);
   }
@@ -343,7 +375,7 @@ function extractAnyEntries(gameDir: string, scanJs: boolean): TextEntry[] {
 }
 
 function hasAnyBackup(gameDir: string): boolean {
-  return hasBackupDir(gameDir) || hasAdvBackup(gameDir);
+  return hasBackupDir(gameDir) || hasAdvBackup(gameDir) || hasWolfBackup(gameDir);
 }
 
 function summarizeGameProgress(gameDir: string, lang: string, scanJs: boolean) {
@@ -495,6 +527,36 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
+const AI_STUDIO_PREVIEW_HOST = resolveAiStudioPreviewHost(PATHS.mode, process.env.APP_URL);
+
+function isLocalAdmin(req: Request): boolean {
+  return isLocalAdminRequest(req, { aiStudioPreviewHost: AI_STUDIO_PREVIEW_HOST });
+}
+
+// Strict Remote Play-Only Security Firewall:
+// Any remote connection (LAN IP, Cloudflare Tunnel, Tailscale, reverse proxy) is strictly confined
+// to the Game Library portal (/lan/), browser gameplay (/play/:gid, /game/:gid/*), covers, save sync,
+// PWA icons, and device verification. All other pages redirect to /lan/; all admin/config APIs return 403.
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (isLocalAdmin(req)) {
+    next();
+    return;
+  }
+  const decision = classifyRemotePlayOnlyRequest(req.method, req.path || '/');
+  if (decision === 'allow') {
+    next();
+    return;
+  }
+  if (decision === 'redirect_portal') {
+    res.redirect(302, '/lan/');
+    return;
+  }
+  res.status(403).json({
+    error: '遠端連線僅允許使用遊戲書庫遊玩遊戲，管理與設定功能僅限本機電腦操作',
+    remote_play_only: true,
+  });
+});
+
 // PWA Manifest, Service Worker & App Icons (always publicly readable for installability)
 app.get('/manifest.webmanifest', (_req: Request, res: Response) => {
   res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
@@ -575,7 +637,8 @@ function recordLoginFailure(ipKey: string): void {
 // Dual-mode Device Verification Page (6-digit Single-Use Pair Code + PIN Passcode)
 app.get('/unlock', (req: Request, res: Response) => {
   const cfg = loadConfig(CONFIG_PATH);
-  const nextPath = String(req.query.next || '/lan/');
+  const remoteClient = !isLocalAdmin(req);
+  const nextPath = sanitizeRemoteNextPath(String(req.query.next || '/lan/'), remoteClient);
   const errCode = String(req.query.err || '');
   const errorMsg =
     errCode === 'expired'
@@ -622,8 +685,8 @@ app.get('/api/connect/ping', (_req: Request, res: Response) => {
 // Single-use QR / Magic-Link Device Pairing Page (NEVER consumes token on GET so iOS/Android link previews cannot burn it)
 app.get('/pair', (req: Request, res: Response) => {
   const ipKey = getClientIpKey(req);
-  const rawNext = String(req.query.next || '/lan/');
-  const safeNext = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/lan/';
+  const remoteClient = !isLocalAdmin(req);
+  const safeNext = sanitizeRemoteNextPath(String(req.query.next || '/lan/'), remoteClient);
   if (isLoginRateLimited(ipKey)) {
     res.redirect(`/unlock?next=${encodeURIComponent(safeNext)}&err=rate`);
     return;
@@ -636,6 +699,7 @@ app.get('/pair', (req: Request, res: Response) => {
     renderPairConfirmHtml(code, safeNext, {
       valid: Boolean(peeked),
       label: peeked?.label || '',
+      isRemote: remoteClient,
     }),
   );
 });
@@ -699,6 +763,14 @@ app.post('/api/devices/pair_redeem', (req: Request, res: Response) => {
 
 app.get('/api/auth/status', (req: Request, res: Response) => {
   const cfg = loadConfig(CONFIG_PATH);
+  if (!isLocalAdmin(req)) {
+    res.json({
+      gate_active: isAccessGateActive(cfg),
+      authenticated: checkCallerAuth(req, cfg),
+      remote_play_only: true,
+    });
+    return;
+  }
   const currentDev = resolveAuthenticatedDevice(req, DEVICES, cfg.instance_id);
   res.json({
     pin_enabled: isPinLockActive(cfg.access_pin_hash),
@@ -973,23 +1045,30 @@ app.post('/api/devices/revoke_others', (req: Request, res: Response) => {
 });
 
 function requireLanEnabled(mode: 'html' | 'json') {
-  return (_req: Request, res: Response, next: NextFunction): void => {
+  return (req: Request, res: Response, next: NextFunction): void => {
     if (STATE.lanEnabled) {
       next();
       return;
     }
     if (mode === 'json') {
-      res.status(503).json({ error: '遠端背景遊戲伺服已暫停，請至工作台重新開啟' });
+      res.status(503).json({ error: '遠端背景遊戲伺服已暫停，請至本機電腦開啟' });
       return;
     }
+    const localAdmin = isLocalAdmin(req);
+    const actionHtml = localAdmin
+      ? '<a href="/">前往工作台</a>'
+      : '<button type="button" onclick="location.reload()">重新整理</button>';
+    const descHtml = localAdmin
+      ? '目前書庫串流處於停止狀態，請返回 FapTool 工作台 → 遊戲書庫點擊「開啟伺服」。'
+      : '目前遠端遊戲書庫處於停止狀態，請於本地端電腦的 FapTool 開啟遠端連線後再重新整理。';
     res.status(503).setHeader('Content-Type', 'text/html; charset=utf-8').send(`<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>遠端伺服已暫停 · FapTool</title>
 <style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0d12;color:#f3f4f6;font-family:system-ui,sans-serif;padding:24px}
 .box{max-width:400px;width:100%;background:#131720;border:1px solid #232938;border-radius:14px;padding:24px;text-align:center}
 h1{margin:0 0 10px;font-size:18px}p{margin:0 0 18px;font-size:13.5px;color:#8b94a7;line-height:1.6}
-a{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:0 18px;border-radius:8px;background:#e11d48;color:#fff;text-decoration:none;font-weight:600;font-size:14px}</style>
-</head><body><div class="box"><h1>遠端背景遊戲伺服已暫停</h1><p>目前書庫串流處於停止狀態，請返回 FapTool 工作台 → 遊戲書庫點擊「開啟伺服」。</p><a href="/">前往工作台</a></div></body></html>`);
+a,button{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:0 18px;border:none;border-radius:8px;background:#e11d48;color:#fff;text-decoration:none;font-weight:600;font-size:14px;cursor:pointer;font-family:inherit}</style>
+</head><body><div class="box"><h1>遠端背景遊戲伺服已暫停</h1><p>${descHtml}</p>${actionHtml}</div></body></html>`);
   };
 }
 
@@ -1424,16 +1503,19 @@ app.get('/api/fs/browse', (req: Request, res: Response) => {
       const hasMv = fs.existsSync(path.join(fullPath, 'www', 'data', 'System.json'));
       const hasMz = fs.existsSync(path.join(fullPath, 'data', 'System.json'));
       const isRpgm = hasMv || hasMz;
-      const advInfo = !isRpgm ? inspectAdvGame(fullPath) : null;
-      const unityWebGl = !isRpgm && !advInfo ? inspectUnityWebGlGame(fullPath) : null;
-      const isGame = isRpgm || advInfo !== null || unityWebGl !== null;
+      const wolfInfo = !isRpgm ? inspectWolfGame(fullPath) : null;
+      const advInfo = !isRpgm && !wolfInfo ? inspectAdvGame(fullPath) : null;
+      const unityWebGl = !isRpgm && !wolfInfo && !advInfo ? inspectUnityWebGlGame(fullPath) : null;
+      const isGame = isRpgm || wolfInfo !== null || advInfo !== null || unityWebGl !== null;
       const engine = isRpgm
         ? detectRpgmEngine(fullPath)
-        : advInfo
-          ? advInfo.engine
-          : unityWebGl
-            ? unityWebGl.engine
-            : '';
+        : wolfInfo
+          ? wolfInfo.engine
+          : advInfo
+            ? advInfo.engine
+            : unityWebGl
+              ? unityWebGl.engine
+              : '';
       if (q && !ent.name.normalize('NFKC').toLowerCase().includes(q) && !fullPath.toLowerCase().includes(q)) {
         continue;
       }
@@ -1451,6 +1533,7 @@ app.get('/api/fs/browse', (req: Request, res: Response) => {
     const scanRoots = [targetDir];
     if (fs.existsSync(DEMO_GAME_DIR)) scanRoots.push(PATHS.appRoot);
     const discoveredRpgm = discoverRpgmGames(scanRoots, 3, DEMO_GAME_DIR);
+    const discoveredWolf = discoverWolfGames([targetDir], 3, [DEMO_GAME_DIR]);
     const discoveredAdv = discoverAdvGames([targetDir], 3, [DEMO_GAME_DIR]);
     const discoveredUnityWebGl = discoverUnityWebGlGames([targetDir], 3);
     const seenPaths = new Set(discoveredRpgm.map((g) => path.resolve(g.path)));
@@ -1461,6 +1544,13 @@ app.get('/api/fs/browse', (req: Request, res: Response) => {
       engine: string;
       is_demo: boolean;
     }> = [...discoveredRpgm];
+    for (const g of discoveredWolf) {
+      const rp = path.resolve(g.path);
+      if (!seenPaths.has(rp)) {
+        seenPaths.add(rp);
+        discoveredAll.push({ ...g, data_dir: g.path });
+      }
+    }
     for (const g of discoveredAdv) {
       const rp = path.resolve(g.path);
       if (!seenPaths.has(rp)) {
@@ -1487,16 +1577,19 @@ app.get('/api/fs/browse', (req: Request, res: Response) => {
     const curHasRpgm =
       fs.existsSync(path.join(targetDir, 'data', 'System.json')) ||
       fs.existsSync(path.join(targetDir, 'www', 'data', 'System.json'));
-    const curAdvInfo = !curHasRpgm ? inspectAdvGame(targetDir) : null;
-    const curUnityWebGl = !curHasRpgm && !curAdvInfo ? inspectUnityWebGlGame(targetDir) : null;
-    const curIsGame = curHasRpgm || curAdvInfo !== null || curUnityWebGl !== null;
+    const curWolfInfo = !curHasRpgm ? inspectWolfGame(targetDir) : null;
+    const curAdvInfo = !curHasRpgm && !curWolfInfo ? inspectAdvGame(targetDir) : null;
+    const curUnityWebGl = !curHasRpgm && !curWolfInfo && !curAdvInfo ? inspectUnityWebGlGame(targetDir) : null;
+    const curIsGame = curHasRpgm || curWolfInfo !== null || curAdvInfo !== null || curUnityWebGl !== null;
     const curEngine = curHasRpgm
       ? detectRpgmEngine(targetDir)
-      : curAdvInfo
-        ? curAdvInfo.engine
-        : curUnityWebGl
-          ? curUnityWebGl.engine
-          : '';
+      : curWolfInfo
+        ? curWolfInfo.engine
+        : curAdvInfo
+          ? curAdvInfo.engine
+          : curUnityWebGl
+            ? curUnityWebGl.engine
+            : '';
 
     res.json({
       current_dir: targetDir,
@@ -1899,7 +1992,7 @@ app.get('/api/translate/status', (_req: Request, res: Response) => {
   });
 });
 
-function matchesEditorQuery(text: string, normQuery: string, mode: 'rpgm' | 'adv' = 'rpgm'): boolean {
+function matchesEditorQuery(text: string, normQuery: string, mode: ControlCodeMode = 'rpgm'): boolean {
   if (!normQuery) return true;
   const rawNorm = text.normalize('NFKC').toLowerCase();
   if (rawNorm.includes(normQuery)) return true;
@@ -1937,7 +2030,11 @@ app.get('/api/editor/search', (req: Request, res: Response) => {
     cache.sanitizePolluted(lang);
   }
 
-  const editorCodeMode: 'rpgm' | 'adv' = isAdvTargetDir(gameDir) ? 'adv' : 'rpgm';
+  const editorCodeMode: ControlCodeMode = isWolfTargetDir(gameDir)
+    ? 'wolf'
+    : isAdvTargetDir(gameDir)
+      ? 'adv'
+      : 'rpgm';
   let entries: TextEntry[] = [];
   try {
     entries = extractAnyEntries(gameDir, scanJs);
@@ -2040,7 +2137,11 @@ app.get('/api/export_patch_zip', async (req: Request, res: Response) => {
 
     const zip = new JSZip();
 
-    if (isAdvTargetDir(gameDir)) {
+    if (isWolfTargetDir(gameDir)) {
+      for (const pf of collectWolfPatchFilesForZip(gameDir)) {
+        zip.file(pf.relPath, fs.readFileSync(pf.filePath));
+      }
+    } else if (isAdvTargetDir(gameDir)) {
       for (const pf of collectAdvPatchFilesForZip(gameDir)) {
         zip.file(pf.relPath, fs.readFileSync(pf.filePath));
       }
@@ -2120,8 +2221,9 @@ app.post('/api/scan', (req: Request, res: Response) => {
     }
 
     const rpgmEngine = detectRpgmEngine(gameDir);
-    const advInfo = rpgmEngine === 'Unknown' ? inspectAdvGame(gameDir) : null;
-    if (rpgmEngine === 'Unknown' && !advInfo && isUnityWebGlDir(gameDir)) {
+    const wolfInfo = rpgmEngine === 'Unknown' ? inspectWolfGame(gameDir) : null;
+    const advInfo = rpgmEngine === 'Unknown' && !wolfInfo ? inspectAdvGame(gameDir) : null;
+    if (rpgmEngine === 'Unknown' && !wolfInfo && !advInfo && isUnityWebGlDir(gameDir)) {
       res.status(400).json({
         error: 'Unity 遊戲不支援翻譯功能；此為 Unity WebGL 遊戲，請切換至「遊戲書庫」加入後即可透過雲端／區網瀏覽器遊玩。',
       });
@@ -2138,8 +2240,12 @@ app.post('/api/scan', (req: Request, res: Response) => {
           ? false
           : (body.scan_plugins_js ?? false),
     );
-    const dataDir = advInfo ? advInfo.webRoot || advInfo.rootDir : findDataDir(gameDir);
-    const engine = advInfo ? advInfo.engine : rpgmEngine;
+    const dataDir = wolfInfo
+      ? wolfInfo.dataDir
+      : advInfo
+        ? advInfo.webRoot || advInfo.rootDir
+        : findDataDir(gameDir);
+    const engine = wolfInfo ? wolfInfo.engine : advInfo ? advInfo.engine : rpgmEngine;
     const summary = summarizeGameProgress(gameDir, lang, scanJs);
 
     const r18Cnt = summary.entries.filter((e) => e.category === 'r18').length;
@@ -2161,12 +2267,20 @@ app.post('/api/scan', (req: Request, res: Response) => {
       scan_plugins_js: scanJs,
     };
 
+    const needsLocaleInfo = Boolean(wolfInfo || (advInfo && (advInfo.engine === 'KiriKiri' || advInfo.engine === 'Artemis')));
+    const primaryExe = needsLocaleInfo ? findPrimaryGameExe(gameDir) : null;
+    const leStatus = needsLocaleInfo ? detectLocaleEmulator(TOOLS_DIR) : null;
+    const mojibakeFiles = needsLocaleInfo ? detectMojibakeFilenames(gameDir) : [];
+    const hasLauncherBat = needsLocaleInfo && fs.existsSync(path.join(gameDir, LOCALE_LAUNCHER_BAT_NAME));
+
     const cleanedNote =
       summary.pollutedCleaned > 0 ? ` | 已攔截隔離 ${summary.pollutedCleaned} 句汙染快取` : '';
     const encWarn =
       advInfo && advInfo.encryptedXp3Files.length > 0
         ? ` | 注意：偵測到加密/保護封包 (${advInfo.encryptedXp3Files.map((p) => path.basename(p)).join(', ')})`
-        : '';
+        : wolfInfo && wolfInfo.unpackedDataRequired
+          ? ` | 注意：偵測到未解包封包 (${wolfInfo.wolfArchives.map((p) => path.basename(p)).join(', ')})`
+          : '';
     appendLog(
       `掃描完成 [${engine}]：${path.basename(gameDir)} | 總計 ${summary.entries.length} 句 (${totalChars.toLocaleString()} 字) | ` +
         `已譯 ${summary.translatedCount} / 未譯 ${summary.untranslatedCount} (含失敗 ${summary.failedCount})${cleanedNote}${encWarn}`,
@@ -2177,6 +2291,7 @@ app.post('/api/scan', (req: Request, res: Response) => {
       game_dir: gameDir,
       engine,
       is_adv: Boolean(advInfo),
+      is_wolf: Boolean(wolfInfo),
       ...(advInfo
         ? {
             adv_info: {
@@ -2188,6 +2303,29 @@ app.post('/api/scan', (req: Request, res: Response) => {
               xp3_script_count: advInfo.xp3ScriptCount,
               unpacked_rpy_required: Boolean(advInfo.unpackedRpyRequired),
               patch_xp3_exists: advInfo.patchXp3Exists,
+            },
+          }
+        : {}),
+      ...(wolfInfo
+        ? {
+            wolf_info: {
+              map_count: wolfInfo.mapFiles.length,
+              db_count: wolfInfo.dbFiles.length,
+              has_common_event: Boolean(wolfInfo.commonEventFile),
+              wolf_archives: wolfInfo.wolfArchives.map((p) => path.basename(p)),
+              unpacked_data_required: wolfInfo.unpackedDataRequired,
+              detected_encoding: wolfInfo.detectedEncoding,
+              version_hint: wolfInfo.wolfVersionHint,
+            },
+          }
+        : {}),
+      ...(needsLocaleInfo
+        ? {
+            locale_info: {
+              primary_exe: primaryExe ? path.basename(primaryExe) : '',
+              le_status: leStatus,
+              mojibake_filenames: mojibakeFiles,
+              has_launcher_bat: hasLauncherBat,
             },
           }
         : {}),
@@ -2428,8 +2566,43 @@ app.post('/api/patch', async (req: Request, res: Response) => {
       return;
     }
 
+    if (isWolfTargetDir(gameDir)) {
+      const leStatus = detectLocaleEmulator(TOOLS_DIR);
+      const wolfStats = patchWolfGame(gameDir, mapping, {
+        createBackup: true,
+        targetLang: lang,
+        managedLeProcPath: leStatus.le_proc_path || undefined,
+      });
+      const summary = summarizeGameProgress(gameDir, lang, scanJs);
+      LIBRARY.registerGame(gameDir, {
+        cachedCount: summary.translatedCount,
+        hasBackup: true,
+      });
+      appendLog(
+        `WOLF RPG 寫回完成：修改 ${wolfStats.files_modified} 個檔案，替換 ${wolfStats.strings_replaced} 處字串（編碼：${wolfStats.encoding_used.toUpperCase()}）` +
+          (wolfStats.locale_launcher ? `；已生成免轉區啟動檔 ${wolfStats.locale_launcher}` : '') +
+          (pollutedBlocked > 0 ? `（已攔截 ${pollutedBlocked} 句汙染內容）` : '') +
+          (summary.untranslatedCount > 0 ? `；尚有 ${summary.untranslatedCount} 句未譯` : ''),
+      );
+      res.json({
+        stats: wolfStats,
+        is_wolf: true,
+        font: {},
+        qol: {},
+        menu_hook: {},
+        polluted_blocked: pollutedBlocked,
+        untranslated_remaining: summary.untranslatedCount,
+      });
+      return;
+    }
+
     if (isAdvTargetDir(gameDir)) {
-      const advStats = patchAdvGame(gameDir, mapping, { createBackup: true });
+      const leStatus = detectLocaleEmulator(TOOLS_DIR);
+      const advStats = patchAdvGame(gameDir, mapping, {
+        createBackup: true,
+        applyLocaleFix: true,
+        managedLeProcPath: leStatus.le_proc_path || undefined,
+      });
       const summary = summarizeGameProgress(gameDir, lang, scanJs);
       LIBRARY.registerGame(gameDir, {
         cachedCount: summary.translatedCount,
@@ -2438,6 +2611,7 @@ app.post('/api/patch', async (req: Request, res: Response) => {
       appendLog(
         `ADV 寫回完成 [${advStats.engine}]：修改 ${advStats.files_modified} 個劇本檔，替換 ${advStats.strings_replaced} 處字串` +
           (advStats.patch_xp3 ? `（已生成 ${advStats.patch_xp3}，UTF-16LE BOM 編碼）` : '') +
+          (advStats.locale_fixed ? '；已自動套用商業作免轉區／繁體字型修正' : '') +
           (pollutedBlocked > 0 ? `（已攔截 ${pollutedBlocked} 句汙染內容）` : '') +
           (summary.untranslatedCount > 0 ? `；尚有 ${summary.untranslatedCount} 句未譯` : ''),
       );
@@ -2538,13 +2712,33 @@ app.post('/api/restore', (req: Request, res: Response) => {
     const gameDir = validateTranslatableGameDir(body.game_dir);
     switchActiveGameIfNeeded(gameDir);
 
+    if (isWolfTargetDir(gameDir) || hasWolfBackup(gameDir)) {
+      const wolfRes = restoreWolfGame(gameDir);
+      if (wolfRes.ok) {
+        LIBRARY.registerGame(gameDir, { hasBackup: false });
+      }
+      appendLog(
+        `WOLF RPG 還原備份完成 (成功=${wolfRes.ok}, 還原檔案=${wolfRes.files_restored} 個, 移除輔助檔=${wolfRes.removed_files} 個)`,
+      );
+      res.json({
+        ok: wolfRes.ok,
+        is_wolf: true,
+        files_restored: wolfRes.files_restored,
+        removed_files: wolfRes.removed_files,
+        fonts_restored: 0,
+        qol_restored: false,
+        menu_hook_restored: false,
+      });
+      return;
+    }
+
     if (isAdvTargetDir(gameDir) || hasAdvBackup(gameDir)) {
       const advRes = restoreAdvGame(gameDir);
       if (advRes.ok) {
         LIBRARY.registerGame(gameDir, { hasBackup: false });
       }
       appendLog(
-        `ADV 還原備份完成 (成功=${advRes.ok}, 還原劇本=${advRes.files_restored} 個, 移除補丁封包=${advRes.removed_archives} 個)`,
+        `ADV 還原備份完成 (成功=${advRes.ok}, 還原劇本=${advRes.files_restored} 個, 移除補丁與轉區檔=${advRes.removed_archives} 個)`,
       );
       res.json({
         ok: advRes.ok,
@@ -2579,6 +2773,44 @@ app.post('/api/restore', (req: Request, res: Response) => {
   }
 });
 
+// ---- Commercial Japanese Locale Emulator (免轉區啟動) APIs (Localhost Owner Only) ----
+app.get('/api/locale/status', (_req: Request, res: Response) => {
+  res.json(detectLocaleEmulator(TOOLS_DIR));
+});
+
+app.post('/api/locale/setup', async (req: Request, res: Response) => {
+  if (!isDirectLocalHostRequest(req)) {
+    res.status(403).json({ error: '僅限本機主機安裝轉區元件，遠端裝置無法執行' });
+    return;
+  }
+  try {
+    const result = await installLocaleEmulator(TOOLS_DIR);
+    appendLog(`已就緒 Locale Emulator 轉區元件 (${result.version})：${result.le_proc_path}`);
+    res.json({ ...result, status: detectLocaleEmulator(TOOLS_DIR) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.post('/api/locale/launch', async (req: Request, res: Response) => {
+  if (!isDirectLocalHostRequest(req)) {
+    res.status(403).json({ error: '僅限本機主機啟動桌面遊戲，遠端裝置無法執行' });
+    return;
+  }
+  try {
+    const rawDir = resolveGameDir(String(req.body?.game_dir || ''));
+    if (!rawDir || !fs.existsSync(rawDir) || !fs.statSync(rawDir).isDirectory()) {
+      res.status(404).json({ error: `找不到遊戲目錄：${rawDir || '(空白)'}` });
+      return;
+    }
+    const launched = await launchGameWithLocaleEmulator(rawDir, TOOLS_DIR, { autoInstall: true });
+    appendLog(`已透過日本區碼 (ja-JP / CP932) 啟動遊戲：${launched.exe_name}`);
+    res.json(launched);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
 app.post('/api/launch_game', (req: Request, res: Response) => {
   const body = (req.body || {}) as { game_dir?: string };
   const rawDir = resolveGameDir(String(body.game_dir || ''));
@@ -2587,9 +2819,9 @@ app.post('/api/launch_game', (req: Request, res: Response) => {
     return;
   }
   const detectedEngine = detectEngine(rawDir);
-  if (isAdvEngine(detectedEngine) && detectedEngine !== 'TyranoScript') {
+  if (isWolfEngine(detectedEngine) || (isAdvEngine(detectedEngine) && detectedEngine !== 'TyranoScript')) {
     res.status(400).json({
-      error: `此作品為 ${detectedEngine} 桌面 ADV 遊戲，無法在網頁瀏覽器直接執行；FapTool 已支援掃描／翻譯／寫回，請於電腦端點擊遊戲主程式遊玩。`,
+      error: `此作品為 ${detectedEngine} 桌面本機遊戲，無法在網頁瀏覽器直接執行；請於電腦端點擊「免轉區啟動」或遊戲資料夾內的 FapTool_免轉區啟動.bat 遊玩。`,
     });
     return;
   }
@@ -2686,9 +2918,11 @@ app.post('/api/glossary/auto_generate', async (req: Request, res: Response) => {
       res.status(400).json({ error: '請先輸入有效的 Gemini API Key 或 DeepSeek 備援 API Key' });
       return;
     }
-    const terms = isAdvTargetDir(gameDir)
-      ? extractAdvTerms(gameDir, 300)
-      : extractDatabaseTerms(gameDir, 300);
+    const terms = isWolfTargetDir(gameDir)
+      ? extractWolfTerms(gameDir, 300)
+      : isAdvTargetDir(gameDir)
+        ? extractAdvTerms(gameDir, 300)
+        : extractDatabaseTerms(gameDir, 300);
     if (terms.length === 0) {
       res.json({ glossary: '' });
       return;
@@ -2717,29 +2951,35 @@ app.post('/api/library/add', (req: Request, res: Response) => {
       findDataDir(rawDir);
       hasSupportedStructure = true;
     } catch {
-      const advInfo = inspectAdvGame(rawDir);
-      if (advInfo) {
+      const wolfInfo = inspectWolfGame(rawDir);
+      if (wolfInfo) {
         hasSupportedStructure = true;
-        gameDir = advInfo.rootDir;
+        gameDir = wolfInfo.rootDir;
       } else {
-        const unityWebGl = inspectUnityWebGlGame(rawDir);
-        if (unityWebGl) {
+        const advInfo = inspectAdvGame(rawDir);
+        if (advInfo) {
           hasSupportedStructure = true;
-          isUnityWebGl = true;
-          gameDir = unityWebGl.rootDir;
+          gameDir = advInfo.rootDir;
         } else {
-          try {
-            findWebRoot(rawDir);
+          const unityWebGl = inspectUnityWebGlGame(rawDir);
+          if (unityWebGl) {
             hasSupportedStructure = true;
-          } catch {
-            hasSupportedStructure = false;
+            isUnityWebGl = true;
+            gameDir = unityWebGl.rootDir;
+          } else {
+            try {
+              findWebRoot(rawDir);
+              hasSupportedStructure = true;
+            } catch {
+              hasSupportedStructure = false;
+            }
           }
         }
       }
     }
     if (!hasSupportedStructure) {
       res.status(400).json({
-        error: '此資料夾找不到 RPG Maker、ADV（KiriKiri / TyranoScript / Ren\'Py / Artemis）或 Unity WebGL 遊戲結構，請選擇遊戲根目錄',
+        error: '此資料夾找不到 RPG Maker、WOLF RPG、ADV（KiriKiri / TyranoScript / Ren\'Py / Artemis）或 Unity WebGL 遊戲結構，請選擇遊戲根目錄',
       });
       return;
     }
@@ -2865,6 +3105,7 @@ app.get(['/lan', '/lan/'], requireMobileAuth('redirect'), requireLanEnabled('htm
     renderPortalHtml(LIBRARY, status.url || `http://${status.lan_ip}:${ACTIVE_PORT}/lan/`, {
       pinProtected: isAccessGateActive(cfg),
       remoteHttpsUrl: effectiveRemoteHttps,
+      remoteOnly: !isLocalAdmin(req),
     }),
   );
 });
@@ -2886,12 +3127,12 @@ app.get(['/play/:gid', '/play/:gid/'], requireMobileAuth('redirect'), requireLan
     renderNoticePage(404, '找不到遊戲目錄', `「${game.title}」的本機遊戲資料夾已移動或刪除，請先回到電腦端工作台重新加入正確路徑。`);
     return;
   }
-  if (isAdvEngine(game.engine) && game.engine !== 'TyranoScript') {
-    renderNoticePage(400, '此作品為桌面本機 ADV 遊戲', `「${game.title}」為 ${game.engine} 桌面 ADV 遊戲，無法於網頁瀏覽器直接串流執行；請於電腦端開啟遊戲主程式遊玩。`);
+  if (isWolfEngine(game.engine) || (isAdvEngine(game.engine) && game.engine !== 'TyranoScript')) {
+    renderNoticePage(400, `此作品為桌面本機 ${game.engine} 遊戲`, `「${game.title}」為 ${game.engine} 桌面本機遊戲，無法於網頁瀏覽器直接串流執行；請於電腦端點擊「免轉區啟動」或遊戲資料夾內的 FapTool_免轉區啟動.bat 遊玩。`);
     return;
   }
   let initialSaveCount = 0;
-  if (!isUnityWebGlEngine(game.engine) && !isAdvEngine(game.engine)) {
+  if (!isUnityWebGlEngine(game.engine) && !isAdvEngine(game.engine) && !isWolfEngine(game.engine)) {
     try {
       initialSaveCount = listSaveSlots(game.game_dir).slots.length;
     } catch {
@@ -2957,6 +3198,11 @@ app.use('/game/:gid', requireMobileAuth('json'), requireLanEnabled('json'), (req
   const normalizedRoot = path.resolve(webRoot);
   const target = path.resolve(normalizedRoot, relRaw);
   if (target !== normalizedRoot && !target.startsWith(normalizedRoot + path.sep)) {
+    res.status(403).send('Forbidden');
+    return;
+  }
+  const relResolved = path.relative(normalizedRoot, target);
+  if (isSensitiveGameInternalPath(relRaw) || isSensitiveGameInternalPath(relResolved)) {
     res.status(403).send('Forbidden');
     return;
   }

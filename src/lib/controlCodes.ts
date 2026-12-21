@@ -18,6 +18,15 @@ const CONTROL_CODE_PATTERNS = [
   String.raw`%[sd]`, // %s, %d
 ];
 
+export type ControlCodeMode = 'rpgm' | 'adv' | 'wolf';
+
+const WOLF_CONTROL_CODE_PATTERNS = [
+  String.raw`\\(?:cself|cs|self|udb|cdb|sdb|sys|font|space|at|ax|ay)\[[A-Za-z0-9_:.,+-]+\]`, // WOLF RPG DB & self variable/font tags
+  String.raw`\\r\[[^\]]+\]`, // WOLF RPG furigana \r[漢字,ふりがな]
+  String.raw`\\(?:E|-)(?![A-Za-z])`, // WOLF RPG instant end (\E) and soft line break (\-)
+  String.raw`@[0-9]+`, // WOLF RPG speed / wait shorthand @1
+];
+
 const ADV_CONTROL_CODE_PATTERNS = [
   String.raw`\[ruby\s+[^\]]+\]`, // KiriKiri / Tyrano furigana start [ruby text="..."]
   String.raw`\[(?:endruby|resetfont|resetstyle|wait\b[^\]]*|wt|cm|er|ct|np|lr|pcm|plc|rt|r|l|p)\]`, // KiriKiri / Tyrano pauses & inline markers
@@ -31,6 +40,11 @@ const ADV_COMBINED_REGEX_G = new RegExp(
   'g',
 );
 
+const WOLF_COMBINED_REGEX_G = new RegExp(
+  [...WOLF_CONTROL_CODE_PATTERNS, ...CONTROL_CODE_PATTERNS].map((p) => `(${p})`).join('|'),
+  'g',
+);
+
 const COMBINED_SOURCE = CONTROL_CODE_PATTERNS.map((p) => `(${p})`).join('|');
 const COMBINED_REGEX_G = new RegExp(COMBINED_SOURCE, 'g');
 const COMBINED_FULL_REGEX = new RegExp(`^(?:${COMBINED_SOURCE})$`);
@@ -39,10 +53,15 @@ const BREAK_AFTER_CHARS = new Set(Array.from('，。！？、；：…」』）~
 
 export function protectControlCodes(
   text: string,
-  mode: 'rpgm' | 'adv' = 'rpgm',
+  mode: ControlCodeMode = 'rpgm',
 ): { masked: string; tags: string[] } {
   const tags: string[] = [];
-  const regex = mode === 'adv' ? ADV_COMBINED_REGEX_G : COMBINED_REGEX_G;
+  const regex =
+    mode === 'wolf'
+      ? WOLF_COMBINED_REGEX_G
+      : mode === 'adv'
+        ? ADV_COMBINED_REGEX_G
+        : COMBINED_REGEX_G;
   regex.lastIndex = 0;
   const masked = text.replace(regex, (match) => {
     const idx = tags.length;

@@ -11,6 +11,12 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  buildKiriKiriTcFontOverrideTjs,
+  KIRIKIRI_OVERRIDE_TJS_NAME,
+  patchTjsLocaleChecks,
+  writeWindowsLocaleSupportFiles,
+} from './localeFixer';
 import { isR18Text } from './prompts';
 import type { EntryCategory, TextEntry } from './rpgmParser';
 import {
@@ -83,6 +89,11 @@ export interface AdvPatchStats {
   strings_replaced: number;
   patch_xp3?: string;
   encrypted_xp3_files: string[];
+  locale_fixed?: boolean;
+  override_tjs_applied?: boolean;
+  tjs_locale_guards_patched?: number;
+  locale_launcher?: string;
+  le_config?: string;
 }
 
 export function isAdvEngine(engine: string | undefined | null): boolean {
@@ -1158,13 +1169,14 @@ function choosePatchXp3RelName(rootDir: string, existingManifest: AdvBackupManif
 export function patchAdvGame(
   gameDir: string,
   translations: Record<string, string>,
-  options: { createBackup?: boolean } = {},
+  options: { createBackup?: boolean; applyLocaleFix?: boolean; managedLeProcPath?: string } = {},
 ): AdvPatchStats {
   const info = inspectAdvGame(gameDir);
   if (!info) {
     throw new Error(`找不到支援的 ADV 遊戲引擎目錄：${gameDir}`);
   }
   const createBackup = options.createBackup !== false;
+  const applyLocaleFix = options.applyLocaleFix !== false;
   const root = info.rootDir;
   const transMap = new Map<string, string>(Object.entries(translations));
 
@@ -1178,6 +1190,8 @@ export function patchAdvGame(
 
   let filesModified = 0;
   let stringsReplaced = 0;
+  let tjsLocaleGuardsPatched = 0;
+  let overrideTjsApplied = false;
   const xp3PatchEntries = new Map<string, Buffer>();
 
   for (const script of collectAdvScripts(info)) {
@@ -1215,6 +1229,72 @@ export function patchAdvGame(
     }
   }
 
+  // Commercial Japanese KiriKiri (Lilith / Miel / KAG3) locale & TC font auto-fix
+  if (applyLocaleFix && info.engine === 'KiriKiri') {
+    // 1. Neutralize explicit Japanese-only Windows locale checks in loose .tjs files
+    const looseTjsFiles = listFilesRecursive(root, 3, (_p, n) => /\.tjs$/i.test(n) && n.toLowerCase() !== 'override.tjs');
+    for (const tjsFile of looseTjsFiles) {
+      try {
+        const origBuf = readOriginalLooseBuffer(root, tjsFile);
+        const { text } = decodeScriptBuffer(origBuf);
+        if (looksLikeBinaryOrGarbledText(text)) continue;
+        const tjsRes = patchTjsLocaleChecks(text);
+        if (tjsRes.replacements > 0) {
+          if (createBackup) backupLooseFileOnce(root, tjsFile, manifest);
+          fs.writeFileSync(tjsFile, encodeUtf16LeBom(tjsRes.patched));
+          tjsLocaleGuardsPatched += tjsRes.replacements;
+        }
+      } catch {
+        // Non-fatal: skip unreadable .tjs
+      }
+    }
+
+    // 2. Neutralize explicit Japanese-only Windows locale checks inside unencrypted .xp3 .tjs files
+    for (const xp3Path of info.unencryptedXp3Files) {
+      const parsed = inspectXp3Archive(xp3Path);
+      if (!parsed.valid) continue;
+      for (const entry of parsed.entries) {
+        if (!/\.tjs$/i.test(entry.name)) continue;
+        const bytes = extractXp3EntryBytes(xp3Path, entry);
+        if (!bytes) continue;
+        const { text } = decodeScriptBuffer(bytes);
+        if (looksLikeBinaryOrGarbledText(text)) continue;
+        const tjsRes = patchTjsLocaleChecks(text);
+        if (tjsRes.replacements > 0) {
+          xp3PatchEntries.set(entry.name, encodeUtf16LeBom(tjsRes.patched));
+          tjsLocaleGuardsPatched += tjsRes.replacements;
+        }
+      }
+    }
+
+    // 3. Inject defensive Traditional Chinese Unicode font Override.tjs
+    const overrideText = buildKiriKiriTcFontOverrideTjs();
+    if (xp3PatchEntries.size > 0 || info.xp3Files.length > 0) {
+      if (!xp3PatchEntries.has(KIRIKIRI_OVERRIDE_TJS_NAME)) {
+        xp3PatchEntries.set(KIRIKIRI_OVERRIDE_TJS_NAME, encodeUtf16LeBom(overrideText));
+        overrideTjsApplied = true;
+      }
+    }
+    if (info.looseScriptFiles.length > 0 || info.xp3Files.length === 0) {
+      const rootOverridePath = path.join(root, KIRIKIRI_OVERRIDE_TJS_NAME);
+      const existed = fs.existsSync(rootOverridePath);
+      if (existed) {
+        const origBuf = readOriginalLooseBuffer(root, rootOverridePath);
+        const origTxt = decodeScriptBuffer(origBuf).text;
+        if (!origTxt.includes('__ft_tcFont')) {
+          if (createBackup) backupLooseFileOnce(root, rootOverridePath, manifest);
+          fs.writeFileSync(rootOverridePath, encodeUtf16LeBom(`${origTxt.trimEnd()}\r\n\r\n${overrideText}`));
+        }
+      } else {
+        fs.writeFileSync(rootOverridePath, encodeUtf16LeBom(overrideText));
+        if (!manifest.createdFiles.includes(KIRIKIRI_OVERRIDE_TJS_NAME)) {
+          manifest.createdFiles.push(KIRIKIRI_OVERRIDE_TJS_NAME);
+        }
+      }
+      overrideTjsApplied = true;
+    }
+  }
+
   let patchXp3Rel: string | undefined;
   if (info.engine === 'KiriKiri' && xp3PatchEntries.size > 0) {
     patchXp3Rel = choosePatchXp3RelName(root, existingManifest);
@@ -1230,9 +1310,28 @@ export function patchAdvGame(
     }
   }
 
+  // 4. Generate Windows Locale Emulator profile (<Game>.exe.le.config) + one-click launcher (FapTool_免轉區啟動.bat)
+  //    for commercial Japanese desktop ADV engines (Lilith / Miel / KiriKiri / Artemis).
+  let localeLauncherRel: string | undefined;
+  let leConfigRel: string | undefined;
+  if (applyLocaleFix && (info.engine === 'KiriKiri' || info.engine === 'Artemis')) {
+    const winLocale = writeWindowsLocaleSupportFiles(root, {
+      managedLeProcPath: options.managedLeProcPath,
+    });
+    localeLauncherRel = winLocale.launcherBatRel;
+    leConfigRel = winLocale.leConfigRel;
+    for (const rel of winLocale.createdFiles) {
+      if (!manifest.createdFiles.includes(rel)) {
+        manifest.createdFiles.push(rel);
+      }
+    }
+  }
+
   if (createBackup && (filesModified > 0 || manifest.createdFiles.length > 0 || manifest.patchedFiles.length > 0)) {
     writeBackupManifest(root, manifest);
   }
+
+  const localeFixed = Boolean(overrideTjsApplied || tjsLocaleGuardsPatched > 0 || localeLauncherRel);
 
   return {
     engine: info.engine,
@@ -1240,6 +1339,11 @@ export function patchAdvGame(
     strings_replaced: stringsReplaced,
     ...(patchXp3Rel ? { patch_xp3: patchXp3Rel } : {}),
     encrypted_xp3_files: info.encryptedXp3Files.map((p) => path.basename(p)),
+    ...(localeFixed ? { locale_fixed: true } : {}),
+    ...(overrideTjsApplied ? { override_tjs_applied: true } : {}),
+    ...(tjsLocaleGuardsPatched > 0 ? { tjs_locale_guards_patched: tjsLocaleGuardsPatched } : {}),
+    ...(localeLauncherRel ? { locale_launcher: localeLauncherRel } : {}),
+    ...(leConfigRel ? { le_config: leConfigRel } : {}),
   };
 }
 

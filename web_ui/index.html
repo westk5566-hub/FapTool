@@ -9,9 +9,9 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="FapTool" />
 <title>FapTool</title>
-<meta name="description" content="FapTool — RPG Maker MV/MZ 與 ADV（KiriKiri / TyranoScript / Ren'Py / Artemis）翻譯校對工作台，支援多遊戲快取隔離、智慧安全外掛、HTTPS 手機無畫面串流與 Unity WebGL 雲端遊玩。" />
+<meta name="description" content="FapTool — RPG Maker MV/MZ、WOLF RPG Editor 與 ADV（KiriKiri / TyranoScript / Ren'Py / Artemis）翻譯校對工作台，支援多遊戲快取隔離、商業作免轉區修正、智慧安全外掛與 HTTPS 雲端遊玩。" />
 <meta property="og:title" content="FapTool" />
-<meta property="og:description" content="FapTool — RPG Maker MV/MZ 與 ADV（KiriKiri / TyranoScript / Ren'Py / Artemis）翻譯校對工作台，支援多遊戲快取隔離、智慧安全外掛、HTTPS 手機無畫面串流與 Unity WebGL 雲端遊玩。" />
+<meta property="og:description" content="FapTool — RPG Maker MV/MZ、WOLF RPG Editor 與 ADV（KiriKiri / TyranoScript / Ren'Py / Artemis）翻譯校對工作台，支援多遊戲快取隔離、商業作免轉區修正、智慧安全外掛與 HTTPS 雲端遊玩。" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
 <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
@@ -2073,8 +2073,8 @@
           <input
             type="text"
             id="game_dir"
-            placeholder="輸入 RPG Maker MV/MZ 或 ADV（KiriKiri / TyranoScript / Ren'Py / Artemis）遊戲路徑，或留空點擊「掃描」..."
-            data-tip="支援 RPG Maker MV/MZ 及 ADV 拔作引擎（KiriKiri .ks/.xp3、TyranoScript、Ren'Py .rpy、Artemis .ast）；留空直接點擊「掃描」可彈出目錄搜尋視窗"
+            placeholder="輸入 RPG Maker MV/MZ、WOLF RPG 或 ADV（KiriKiri / TyranoScript / Ren'Py / Artemis）遊戲路徑，或留空點擊「掃描」..."
+            data-tip="支援 RPG Maker MV/MZ、WOLF RPG Editor（Data/BasicData 與 MapData/*.mps）及 ADV 引擎（KiriKiri .ks/.xp3、TyranoScript、Ren'Py .rpy、Artemis .ast）；留空點擊「掃描」可開啟目錄搜尋視窗"
           />
           <button type="button" class="path-clear-btn" id="btn-clear-dir" aria-label="清除路徑" onclick="clearGameDir()" data-tip="清除目前路徑，接著點擊「掃描」即可彈出目錄搜尋視窗">×</button>
         </div>
@@ -2525,7 +2525,7 @@
                 <h3 class="step-title"><span class="step-num">3</span>防陌生人連入</h3>
                 <span class="step-state" id="step3-state">未上鎖</span>
               </div>
-              <p class="step-desc">「一鍵開外網」會自動幫您上鎖；在家使用也可開啟安全鎖，讓未綁定的陌生手機無法開啟您的遊戲。</p>
+              <p class="step-desc">遠端連線預設鎖定「僅限遊戲書庫遊玩」（禁止進入工作台、檢視金鑰或修改設定）；開啟安全鎖可進一步阻擋未綁定裝置。</p>
             </div>
             <div class="step-actions">
               <button type="button" class="btn btn-sm" id="btn-toggle-device-lock" onclick="toggleStrictDeviceLock()" data-tip="開啟後只有下方清單內已綁定的手機或電腦能連入與同步存檔">開啟安全鎖</button>
@@ -3052,10 +3052,10 @@ const USAGE_GUIDE_CHAPTERS = [
   {
     id: "quickstart",
     tab: "1. 快速上手",
-    title: "5 步驟完成第一款 RPG Maker / ADV 遊戲翻譯",
+    title: "5 步驟完成第一款 RPG Maker / WOLF RPG / ADV 遊戲翻譯",
     quickAction: null,
     render: () => `
-      <p class="guide-lead">FapTool 支援 <strong>RPG Maker MV</strong>（<code>www/data/System.json</code>）、<strong>RPG Maker MZ</strong>（<code>data/System.json</code>）以及 <strong>ADV 拔作引擎</strong>（<code>KiriKiri .ks / .xp3</code>、<code>TyranoScript</code>、<code>Ren'Py .rpy</code>、<code>Artemis .ast</code>），從掃描、翻譯、校對、寫回到雲端遊玩一站完成。</p>
+      <p class="guide-lead">FapTool 支援 <strong>RPG Maker MV</strong>（<code>www/data/System.json</code>）、<strong>RPG Maker MZ</strong>（<code>data/System.json</code>）、<strong>WOLF RPG Editor（ウディタ）</strong>（<code>Data/BasicData</code> 與 <code>MapData/*.mps</code>）以及 <strong>ADV 拔作引擎</strong>（<code>KiriKiri .ks / .xp3</code>、<code>TyranoScript</code>、<code>Ren'Py .rpy</code>、<code>Artemis .ast</code>），商業日文作寫回時還會自動解除區碼限制並生成免轉區啟動檔。</p>
       <div class="guide-step-list">
         <div class="guide-step">
           <div class="guide-step-num">01</div>
@@ -3271,7 +3271,7 @@ function openUsageGuideModal(chapterIdx = 0) {
   const ch = USAGE_GUIDE_CHAPTERS[safeIdx];
   const ver = (typeof UPDATE_STATE !== "undefined" && UPDATE_STATE && UPDATE_STATE.current_version)
     ? `v${UPDATE_STATE.current_version}`
-    : "v2.10.1";
+    : "v2.10.2";
 
   const navHtml = USAGE_GUIDE_CHAPTERS.map((c, idx) => `
     <button type="button" class="guide-tab ${idx === safeIdx ? "active" : ""}" data-guide-idx="${idx}" onclick="openUsageGuideModal(${idx})">${escapeHtml(c.tab)}</button>
@@ -3484,7 +3484,61 @@ async function scanGame() {
 
     const advBanner = document.getElementById("adv-scan-banner");
     if (advBanner) {
-      if (d.is_adv && d.adv_info) {
+      const renderLocaleSection = (loc, gDir) => {
+        if (!loc) return "";
+        const le = loc.le_status || {};
+        const exeName = loc.primary_exe || "";
+        const moji = Array.isArray(loc.mojibake_filenames) ? loc.mojibake_filenames : [];
+        let html = "";
+        if (moji.length > 0) {
+          html += `<div style="color:#fbbf24;margin-top:6px">⚠ 偵測到解壓亂碼檔名（${escapeHtml(moji.slice(0, 3).join("、"))}${moji.length > 3 ? ` 等 ${moji.length} 筆` : ""}）：建議使用 7-Zip 指定 <code>Shift-JIS (CP932)</code> 或 Bandizip 日文編碼重新解壓，避免圖片／語音遺失。</div>`;
+        }
+        const leBadge = le.installed
+          ? `<span style="color:#34d399">已偵測 Locale Emulator</span>`
+          : le.platform_supported
+            ? `<span style="color:#fbbf24">尚未安裝 Locale Emulator（可一鍵自動下載）</span>`
+            : `<span style="color:var(--muted)">免轉區設定檔已支援 Windows 端</span>`;
+        const batNote = loc.has_launcher_bat
+          ? ` · 已就緒 <code>FapTool_免轉區啟動.bat</code>`
+          : ` · 寫回時將自動建立 <code>.le.config</code> 與 <code>FapTool_免轉區啟動.bat</code>`;
+        const launchBtn = exeName
+          ? `<button type="button" class="btn btn-sm btn-primary" onclick='launchWithLocale(${jsAttr(gDir)})' data-tip="自動以日本區碼 (ja-JP / CP932) 啟動遊戲，解決 Lilith / Miel / WOLF 等商業作開啟跳區碼錯誤或亂碼">免轉區啟動 (${escapeHtml(exeName)})</button>`
+          : "";
+        const setupBtn = !le.installed && le.platform_supported
+          ? `<button type="button" class="btn btn-sm" id="btn-le-setup" onclick="setupLocaleEmulator()" data-tip="自動從官方 GitHub 下載 Locale Emulator 至 FapTool 工具目錄，免修改 Windows 系統語系">安裝轉區元件 (LE)</button>`
+          : "";
+        html += `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">` +
+          `<div><strong>商業作區碼與字型防護：</strong>${leBadge}${batNote}</div>` +
+          `<div class="row" style="gap:6px">${launchBtn}${setupBtn}</div>` +
+          `</div>`;
+        return html;
+      };
+
+      if (d.is_wolf && d.wolf_info) {
+        const wi = d.wolf_info;
+        const archives = wi.wolf_archives || [];
+        advBanner.style.display = "block";
+        if (wi.unpacked_data_required && d.total === 0) {
+          advBanner.style.borderColor = "rgba(245, 158, 11, 0.55)";
+          advBanner.innerHTML =
+            `<div style="color:#fbbf24;font-weight:600;margin-bottom:3px">偵測到未解包的 WOLF RPG 封包（${escapeHtml(archives.join(", "))}）</div>` +
+            `<div>目前目錄尚未解出 <code>Data/BasicData/*.dat</code> 與 <code>Data/MapData/*.mps</code>。請先使用 <strong>WolfDec</strong> 或 <strong>DXExtract</strong> 將 <code>Data.wolf</code> 解包至遊戲目錄內的 <code>Data/</code> 資料夾後再點擊「掃描」，即可自動翻譯、保護控制碼並寫回繁體中文。</div>` +
+            renderLocaleSection(d.locale_info, d.game_dir);
+        } else {
+          advBanner.style.borderColor = "var(--border-strong)";
+          const encDesc = wi.detected_encoding === "utf8"
+            ? "WOLF v3（UTF-8 原生繁體直寫）"
+            : "WOLF v2（ANSI 架構，寫回自動轉換 Big5 CP950 繁體編碼）";
+          const archiveNote = archives.length > 0
+            ? `<div style="color:#fbbf24;margin-top:4px">提醒：偵測到封包 ${escapeHtml(archives.join(", "))}；若遊戲執行時仍優先讀取舊封包，寫回後請暫時將 <code>Data.wolf</code> 更名為 <code>Data.wolf.bak</code> 讓引擎改讀 <code>Data/</code>。</div>`
+            : "";
+          advBanner.innerHTML =
+            `<div style="color:#93c5fd;font-weight:600;margin-bottom:2px">WOLF RPG Editor 引擎模式（${escapeHtml(encDesc)}）</div>` +
+            `<div>已掃描地圖 <strong>${wi.map_count}</strong> 個、資料庫 <strong>${wi.db_count}</strong> 個${wi.has_common_event ? "、共用事件 <code>CommonEvent.dat</code>" : ""} · 自動保護 <code>\\cself[...]</code>／<code>\\cdb[...]</code>／<code>\\r[漢字,振假名]</code> 控制碼，寫回時自動備份原檔至 <code>faptool_wolf_backup</code>。</div>` +
+            archiveNote +
+            renderLocaleSection(d.locale_info, d.game_dir);
+        }
+      } else if (d.is_adv && d.adv_info) {
         const ai = d.adv_info;
         const encList = ai.encrypted_xp3_files || [];
         if (encList.length > 0 && d.total === 0) {
@@ -3492,7 +3546,8 @@ async function scanGame() {
           advBanner.style.borderColor = "rgba(245, 158, 11, 0.55)";
           advBanner.innerHTML =
             `<div style="color:#fbbf24;font-weight:600;margin-bottom:3px">偵測到 ${escapeHtml(d.engine)} 加密封包（${escapeHtml(encList.join(", "))}）</div>` +
-            `<div>目前目錄沒有未加密的 <code>.ks</code> 劇本檔。請先使用 <strong>GARbro</strong> 或 <strong>KrkrExtract</strong> 將 <code>.ks</code> 解包至遊戲根目錄的 <code>data/</code> 後再點「掃描」；翻譯完成點「寫回遊戲」仍會自動生成繁體 <strong>UTF-16LE BOM</strong> 劇本供引擎優先讀取。</div>`;
+            `<div>目前目錄沒有未加密的 <code>.ks</code> 劇本檔。請先使用 <strong>GARbro</strong> 或 <strong>KrkrExtract</strong> 將 <code>.ks</code> 解包至遊戲根目錄的 <code>data/</code> 後再點「掃描」；翻譯完成點「寫回遊戲」仍會自動生成繁體 <strong>UTF-16LE BOM</strong> 劇本、繁體字型覆寫與免轉區啟動檔。</div>` +
+            renderLocaleSection(d.locale_info, d.game_dir);
         } else if (ai.unpacked_rpy_required && d.total === 0) {
           advBanner.style.display = "block";
           advBanner.style.borderColor = "rgba(245, 158, 11, 0.55)";
@@ -3506,7 +3561,7 @@ async function scanGame() {
           if (d.engine === "KiriKiri") {
             detail = `已載入散檔劇本 <strong>${ai.loose_script_count}</strong> 個` +
               (ai.xp3_script_count > 0 ? `、未加密封包劇本 <strong>${ai.xp3_script_count}</strong> 個` : "") +
-              ` · 寫回時將自動以 <strong>UTF-16LE BOM</strong> 寫入並打包 <code>patch.xp3</code>（原檔備份於 <code>faptool_adv_backup</code>）。` +
+              ` · 寫回時將自動以 <strong>UTF-16LE BOM</strong> 寫入並打包 <code>patch.xp3</code>，同步注入 <code>Override.tjs</code> 繁體字型、解除 TJS 區碼檢查並建立免轉區啟動檔（原檔備份於 <code>faptool_adv_backup</code>）。` +
               (encList.length > 0 ? `<div style="color:#fbbf24;margin-top:3px">提示：另有保護封包 ${escapeHtml(encList.join(", "))} 已安全略過。</div>` : "");
           } else if (d.engine === "TyranoScript") {
             detail = `已載入 <code>data/scenario/*.ks</code> <strong>${ai.loose_script_count}</strong> 個 · 此作品為 HTML5 架構，除翻譯外亦可加入「遊戲書庫」於瀏覽器／手機雲端直接遊玩。`;
@@ -3515,7 +3570,8 @@ async function scanGame() {
           } else {
             detail = `已載入 <code>.ast</code> 劇本 <strong>${ai.loose_script_count}</strong> 個（自動跳過圖音資源鍵並保留原檔備份於 <code>faptool_adv_backup</code>）。`;
           }
-          advBanner.innerHTML = `<div style="color:#93c5fd;font-weight:600;margin-bottom:2px">ADV 引擎模式：${escapeHtml(d.engine)}（Miel / Lilith / 商業抜作通用管線）</div><div>${detail}</div>`;
+          advBanner.innerHTML = `<div style="color:#93c5fd;font-weight:600;margin-bottom:2px">ADV 引擎模式：${escapeHtml(d.engine)}（Miel / Lilith / 商業抜作通用管線）</div><div>${detail}</div>` +
+            renderLocaleSection(d.locale_info, d.game_dir);
         }
       } else {
         advBanner.style.display = "none";
@@ -3656,7 +3712,15 @@ async function patchGame() {
   try {
     const res = await api("/api/patch", "POST", collectConfig());
     const parts = [`已修改 ${res.stats.files_modified} 個檔案，寫入 ${res.stats.strings_replaced} 處譯文。`];
+    if (res.is_wolf && res.stats.encoding_used) {
+      parts.push(`WOLF RPG 寫回編碼：${String(res.stats.encoding_used).toUpperCase()}（原檔已備份於 faptool_wolf_backup）。`);
+    }
     if (res.stats.patch_xp3) parts.push(`已生成 KiriKiri 繁體補丁封包：${res.stats.patch_xp3}（UTF-16LE BOM 編碼）。`);
+    if (res.stats.override_tjs_applied) parts.push(`已自動注入 Override.tjs 繁體字型覆寫（Microsoft JhengHei），防止商業作顯示口口亂碼。`);
+    if (res.stats.tjs_locale_guards_patched > 0) parts.push(`已自動解除 ${res.stats.tjs_locale_guards_patched} 處 TJS 日文系統區碼檢查。`);
+    if (res.stats.locale_launcher) {
+      parts.push(`已建立免轉區啟動檔：${res.stats.locale_launcher}${res.stats.le_config ? `（含 ${res.stats.le_config}）` : ""}，可直接點上方「免轉區啟動」或雙擊該 .bat 開玩。`);
+    }
     if (res.polluted_blocked > 0) parts.push(`已自動攔截 ${res.polluted_blocked} 句異常汙染內容。`);
     if (res.untranslated_remaining > 0) parts.push(`尚有 ${res.untranslated_remaining} 句未翻譯，可至「校對編輯 → 未譯與失敗」檢視。`);
     if (res.qol && res.qol.recollection_map_id > 0) {
@@ -3681,6 +3745,41 @@ async function patchGame() {
   }
 }
 
+async function setupLocaleEmulator() {
+  const btn = document.getElementById("btn-le-setup");
+  const prevText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "下載安裝中...";
+  }
+  try {
+    const res = await api("/api/locale/setup", "POST", {});
+    showToast(`Locale Emulator (${res.version || "最新"}) 已安裝就緒`, "ok");
+    if (document.getElementById("game_dir") && document.getElementById("game_dir").value.trim()) {
+      scanGame();
+    }
+  } catch (e) {
+    showNotice(e.message, "安裝轉區元件失敗");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText || "安裝轉區元件 (LE)";
+    }
+  }
+}
+
+async function launchWithLocale(gameDir) {
+  const targetDir = (gameDir || (document.getElementById("game_dir") ? document.getElementById("game_dir").value : "") || "").trim();
+  if (!targetDir) return showToast("請先選擇遊戲目錄", "err");
+  try {
+    showToast("正在套用日本區碼 (ja-JP) 啟動遊戲...", "info");
+    const res = await api("/api/locale/launch", "POST", { game_dir: targetDir });
+    showToast(`已免轉區啟動：${res.exe_name || "遊戲"}`, "ok");
+  } catch (e) {
+    showNotice(e.message, "免轉區啟動失敗");
+  }
+}
+
 function restoreGame() {
   if (RESTORING_IN_FLIGHT) return;
   showConfirm(
@@ -3693,9 +3792,11 @@ function restoreGame() {
       if (btn) btn.disabled = true;
       try {
         const res = await api("/api/restore", "POST", collectConfig());
-        const okMsg = res.is_adv
-          ? `已還原 ADV 原始遊戲檔案（還原 ${res.files_restored || 0} 個劇本、移除 ${res.removed_archives || 0} 個補丁封包）。`
-          : `已還原原始遊戲檔案（含 ${res.fonts_restored} 個字型備份）。`;
+        const okMsg = res.is_wolf
+          ? `已還原 WOLF RPG 原始遊戲檔案（還原 ${res.files_restored || 0} 個檔案、移除 ${res.removed_files || 0} 個輔助／轉區檔）。`
+          : res.is_adv
+            ? `已還原 ADV 原始遊戲檔案（還原 ${res.files_restored || 0} 個劇本、移除 ${res.removed_archives || 0} 個補丁與轉區檔）。`
+            : `已還原原始遊戲檔案（含 ${res.fonts_restored} 個字型備份）。`;
         showNotice(
           res.ok ? okMsg : "找不到此遊戲的備份目錄。",
           "還原結果"
@@ -5363,7 +5464,9 @@ async function refreshLibrary() {
         : "";
       const isUnityWebGl = g.engine === "Unity-WebGL";
       const isTyrano = g.engine === "TyranoScript";
+      const isWolf = g.engine === "WolfRPG";
       const isDesktopAdv = g.engine === "KiriKiri" || g.engine === "RenPy" || g.engine === "Artemis";
+      const isLocaleLaunchable = g.engine === "KiriKiri" || g.engine === "Artemis" || isWolf;
       const playTip = isUnityWebGl
         ? "透過瀏覽器雲端串流遊玩此 Unity WebGL 遊戲（支援區網與外網 HTTPS）"
         : isTyrano
@@ -5371,9 +5474,11 @@ async function refreshLibrary() {
           : "在此裝置瀏覽器直接開始遊玩（自動雙向同步電腦存檔，電腦端不開遊戲視窗）";
       const playBtnHtml = !g.exists
         ? `<span class="lib-desktop-badge">目錄遺失</span>`
-        : isDesktopAdv
-          ? `<span class="lib-desktop-badge">桌面 ADV</span>`
-          : `<button type="button" class="btn btn-primary btn-sm" onclick='playInBrowser(${jsAttr(g.id)})' data-tip="${playTip}">遊玩</button>`;
+        : isLocaleLaunchable
+          ? `<button type="button" class="btn btn-primary btn-sm" onclick='launchWithLocale(${jsAttr(g.game_dir)})' data-tip="於本機電腦以日本區碼 (ja-JP / CP932) 免轉區啟動此遊戲">免轉區啟動</button>`
+          : isDesktopAdv
+            ? `<span class="lib-desktop-badge">桌面 ADV</span>`
+            : `<button type="button" class="btn btn-primary btn-sm" onclick='playInBrowser(${jsAttr(g.id)})' data-tip="${playTip}">遊玩</button>`;
       const loadBtnHtml = isUnityWebGl || !g.exists
         ? ""
         : `<button type="button" class="btn btn-sm" onclick='loadLibraryGame(${jsAttr(g.game_dir)})' data-tip="切換工作台至此遊戲並載入其獨立快取與術語表">載入</button>`;
@@ -5381,9 +5486,11 @@ async function refreshLibrary() {
         ? `<div>Unity WebGL</div><div class="meta-line" style="margin-top:2px">雲端遊玩</div>`
         : isTyrano
           ? `<div>${g.cached_count || 0} 句</div><div class="meta-line" style="margin-top:2px">HTML5 雲端</div>`
-          : isDesktopAdv
-            ? `<div>${g.cached_count || 0} 句</div><div class="meta-line" style="margin-top:2px">桌面本機遊玩</div>`
-            : `<div>${g.cached_count || 0} 句</div><div class="meta-line" style="margin-top:2px">存檔 ${saveCount} 筆</div>`;
+          : isWolf
+            ? `<div>${g.cached_count || 0} 句</div><div class="meta-line" style="margin-top:2px">WOLF 本機遊玩</div>`
+            : isDesktopAdv
+              ? `<div>${g.cached_count || 0} 句</div><div class="meta-line" style="margin-top:2px">桌面本機遊玩</div>`
+              : `<div>${g.cached_count || 0} 句</div><div class="meta-line" style="margin-top:2px">存檔 ${saveCount} 筆</div>`;
       tr.innerHTML = `
         <td class="lib-td-cover">${coverHtml}</td>
         <td>${titleHtml}</td>
@@ -5656,7 +5763,7 @@ function renderUpdateModal() {
       <div class="meta-line" style="line-height:1.65;display:block">
         1. <strong>軌道 1（快速核心更新，約 2 MB）</strong>：平日只改翻譯／介面／後端時，下載 <code>faptool-core-v*.zip</code> 並原子替換 <code>app/</code>，約 3 秒自動重啟，異常自動回滾 <code>app.bak</code>。<br/>
         2. <strong>軌道 2（完整隨身版更新）</strong>：升級 <code>FapTool.exe</code>、<code>node.exe</code> 或 <code>cloudflared.exe</code> 時自動切換，完整保留 <code>./data/</code> 與 <code>portable.flag</code>。<br/>
-        3. <strong>推送新版本</strong>：在您的私人 GitHub 倉庫推送變更或標籤（如 <code>git tag v2.10.1 &amp;&amp; git push origin v2.10.1</code>），雲端即自動產出雙軌檔案與 <code>update-manifest.json</code>。
+        3. <strong>推送新版本</strong>：在您的私人 GitHub 倉庫推送變更或標籤（如 <code>git tag v2.10.2 &amp;&amp; git push origin v2.10.2</code>），雲端即自動產出雙軌檔案與 <code>update-manifest.json</code>。
       </div>
     </div>
   `;

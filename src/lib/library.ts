@@ -9,6 +9,7 @@ import { detectAdvEngine, inspectAdvGame, readAdvGameTitle } from './advParser';
 import { listLanInterfaces } from './networkManager';
 import { detectRpgmEngine, findDataDir } from './rpgmParser';
 import { inspectUnityWebGlGame } from './unityParser';
+import { inspectWolfGame, readWolfGameTitle } from './wolfParser';
 
 const RJ_CODE_RE = /([RBV]J\d{6,8})/i;
 const COVER_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
@@ -74,6 +75,7 @@ export function findWebRoot(gameDir: string): string {
 export function detectEngine(gameDir: string): string {
   const detected = detectRpgmEngine(gameDir);
   if (detected !== 'Unknown') return detected;
+  if (inspectWolfGame(gameDir)) return 'WolfRPG';
   const advEngine = detectAdvEngine(gameDir);
   if (advEngine) return advEngine;
   if (inspectUnityWebGlGame(gameDir)) return 'Unity-WebGL';
@@ -93,7 +95,11 @@ export function readGameTitle(gameDir: string): string {
       if (title) return title;
     }
   } catch {
-    // fallback to ADV, Unity WebGL, or folder name
+    // fallback to WolfRPG, ADV, Unity WebGL, or folder name
+  }
+  if (inspectWolfGame(root)) {
+    const wolfTitle = readWolfGameTitle(root);
+    if (wolfTitle) return wolfTitle;
   }
   if (detectAdvEngine(root)) {
     const advTitle = readAdvGameTitle(root);

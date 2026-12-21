@@ -149,6 +149,8 @@ export function isDirectLocalHostRequest(req?: Request): boolean {
     'x-forwarded-for',
     'x-forwarded-host',
     'x-forwarded-proto',
+    'x-real-ip',
+    'true-client-ip',
     'forwarded',
     'via',
   ];
@@ -159,6 +161,197 @@ export function isDirectLocalHostRequest(req?: Request): boolean {
   if (!LOOPBACK_HOST_RE.test(host)) return false;
   const rawAddr = String(req.socket?.remoteAddress || req.ip || '').trim();
   return rawAddr === '127.0.0.1' || rawAddr === '::1' || rawAddr === '::ffff:127.0.0.1';
+}
+
+const AI_STUDIO_PREVIEW_HOST_RE = /^ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i;
+
+/**
+ * Extracts a verified AI Studio cloud preview hostname from `APP_URL` ONLY when
+ * running in workspace dev mode. Always returns empty string on real local PCs
+ * (Windows EXE, Portable ZIP, or local Node runs), guaranteeing host-spoofing
+ * can never bypass remote lockdown on a user's computer.
+ */
+export function resolveAiStudioPreviewHost(
+  runtimeMode: string,
+  appUrl: string | undefined,
+): string {
+  if (runtimeMode !== 'workspace' || !appUrl) return '';
+  try {
+    const u = new URL(appUrl.trim());
+    const hostname = u.hostname.toLowerCase();
+    if (u.protocol === 'https:' && AI_STUDIO_PREVIEW_HOST_RE.test(hostname)) {
+      return hostname;
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return '';
+}
+
+/**
+ * Determines whether a request comes from the trusted local host computer (admin).
+ * On a user's real computer, ONLY `isDirectLocalHostRequest(req)` returns true.
+ */
+export function isLocalAdminRequest(
+  req?: Request,
+  opts?: { aiStudioPreviewHost?: string },
+): boolean {
+  if (!req) return false;
+  if (isDirectLocalHostRequest(req)) return true;
+
+  const expectedPreview = String(opts?.aiStudioPreviewHost || '').trim().toLowerCase();
+  if (!expectedPreview || !AI_STUDIO_PREVIEW_HOST_RE.test(expectedPreview)) {
+    return false;
+  }
+  const headers = req.headers || {};
+  // Never trust Cloudflare Tunnel or third-party proxy chains even in workspace mode
+  if (headers['cf-connecting-ip'] || headers['cf-ray'] || headers['cf-visitor']) {
+    return false;
+  }
+  const reqHostRaw = String(headers['x-forwarded-host'] || headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const reqHostname = reqHostRaw.replace(/:\d+$/, '');
+  return reqHostname === expectedPreview;
+}
+
+const REMOTE_SAFE_NEXT_RE = /^\/(?:lan\/?|play\/[A-Za-z0-9_-]+\/?)$/;
+
+/**
+ * Sanitizes post-login / post-pair `next` redirect targets.
+ * Remote clients are strictly confined to `/lan/` or `/play/<id>/` and can never
+ * redirect into `/` (Workbench) or any external/arbitrary route.
+ */
+export function sanitizeRemoteNextPath(rawNext: string, isRemote: boolean): string {
+  const trimmed = String(rawNext || '').trim();
+  if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//') || /[\r\n\\]/.test(trimmed)) {
+    return '/lan/';
+  }
+  if (isRemote) {
+    return REMOTE_SAFE_NEXT_RE.test(trimmed) ? trimmed : '/lan/';
+  }
+  return trimmed;
+}
+
+export type RemoteAccessDecision = 'allow' | 'redirect_portal' | 'deny_json';
+
+const REMOTE_GET_ALLOW_PATTERNS: RegExp[] = [
+  /^\/manifest\.webmanifest$/,
+  /^\/sw\.js$/,
+  /^\/icons\/[a-z0-9._-]+$/,
+  /^\/api\/connect\/ping$/,
+  /^\/api\/auth\/status$/,
+  /^\/unlock$/,
+  /^\/pair$/,
+  /^\/lan$/,
+  /^\/play\/[a-z0-9_-]+$/,
+  /^\/game\/[a-z0-9_-]+(?:\/.*)?$/,
+  /^\/cover\/[a-z0-9_-]+$/,
+  /^\/api\/saves\/[a-z0-9_-]+$/,
+  /^\/api\/saves\/[a-z0-9_-]+\/bundle$/,
+  /^\/api\/saves\/[a-z0-9_-]+\/[a-z0-9._-]+$/,
+];
+
+const REMOTE_POST_ALLOW_PATTERNS: RegExp[] = [
+  /^\/api\/auth\/login$/,
+  /^\/api\/auth\/logout$/,
+  /^\/api\/devices\/pair_redeem$/,
+  /^\/api\/devices\/pair_redeem_qr$/,
+];
+
+const REMOTE_SAVE_MUTATE_RE = /^\/api\/saves\/[a-z0-9_-]+\/[a-z0-9._-]+$/;
+
+/**
+ * Strict default-deny firewall classifier for remote connections.
+ * Remote clients may ONLY authenticate, browse the read-only game portal (/lan/),
+ * stream browser-playable games (/play/:gid/, /game/:gid/*, /cover/:gid), sync saves
+ * (/api/saves/:gid*), and load PWA icons/manifest.
+ * Every other page redirects to `/lan/`; every other API or mutation gets HTTP 403.
+ */
+export function classifyRemotePlayOnlyRequest(
+  rawMethod: string,
+  rawPath: string,
+): RemoteAccessDecision {
+  const method = String(rawMethod || 'GET').toUpperCase();
+  const pathOnly = String(rawPath || '/').split('?')[0];
+
+  // Decode percent-encoding safely so encoded traversal/bypass tricks (e.g. /%61pi/config) cannot slip past
+  let decoded = pathOnly;
+  try {
+    decoded = decodeURIComponent(pathOnly);
+  } catch {
+    return 'deny_json';
+  }
+  if (decoded.includes('\0') || decoded.includes('\\')) {
+    return 'deny_json';
+  }
+  // Reject dot-segment traversal attempts on non-game paths (and game paths also enforce path.resolve confinement)
+  const segments = decoded.split('/');
+  if (segments.some((seg) => seg === '..')) {
+    return 'deny_json';
+  }
+
+  let normalized = decoded.replace(/\/{2,}/g, '/');
+  if (normalized.length > 1 && normalized.endsWith('/')) {
+    normalized = normalized.slice(0, -1);
+  }
+  const lower = normalized.toLowerCase();
+
+  if (method === 'GET' || method === 'HEAD') {
+    if (REMOTE_GET_ALLOW_PATTERNS.some((re) => re.test(lower))) {
+      return 'allow';
+    }
+    if (lower === '/api' || lower.startsWith('/api/')) {
+      return 'deny_json';
+    }
+    return 'redirect_portal';
+  }
+
+  if (method === 'POST') {
+    if (REMOTE_POST_ALLOW_PATTERNS.some((re) => re.test(lower))) {
+      return 'allow';
+    }
+    return 'deny_json';
+  }
+
+  if (method === 'PUT' || method === 'DELETE') {
+    if (REMOTE_SAVE_MUTATE_RE.test(lower)) {
+      return 'allow';
+    }
+    return 'deny_json';
+  }
+
+  return 'deny_json';
+}
+
+const SENSITIVE_GAME_INTERNAL_SEGMENTS = new Set([
+  'translations_cache.json',
+  'faptool_profile.json',
+  'glossary.txt',
+  'data_backup',
+  'www_backup',
+  'faptool_adv_backup',
+  'faptool_wolf_backup',
+  'faptool_免轉區啟動.bat',
+  '.env',
+]);
+
+/**
+ * Blocks remote or web downloads of FapTool internal caches, profiles, backups,
+ * or Windows locale helper configs that may reside inside an RPG Maker MZ game root.
+ */
+export function isSensitiveGameInternalPath(relPath: string): boolean {
+  const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!clean) return false;
+  const parts = clean.split('/').map((p) => p.toLowerCase());
+  for (const part of parts) {
+    if (SENSITIVE_GAME_INTERNAL_SEGMENTS.has(part)) return true;
+    if (part.endsWith('.le.config') || part.endsWith('.sqlite') || part.endsWith('.sqlite3')) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isCrossSiteFrameRequest(req?: Request): boolean {
@@ -336,9 +529,9 @@ export interface UnlockPageOptions {
 }
 
 export function renderPinUnlockHtml(nextPath: string, opts: UnlockPageOptions = {}): string {
-  const safeNext = nextPath && nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/lan/';
-  const pinEnabled = opts.pinEnabled !== false;
   const isDirectLocalHost = Boolean(opts.isDirectLocalHost);
+  const safeNext = sanitizeRemoteNextPath(nextPath, !isDirectLocalHost);
+  const pinEnabled = opts.pinEnabled !== false;
   const defaultTab = pinEnabled ? 'pin' : 'pair';
   const initialErr = opts.errorMsg ? escapeHtml(opts.errorMsg) : '';
 
@@ -480,7 +673,7 @@ export function renderPinUnlockHtml(nextPath: string, opts: UnlockPageOptions = 
           if (window.history.length > 1) {
             window.history.back();
           } else {
-            window.location.assign("/");
+            window.location.assign(${JSON.stringify(isDirectLocalHost ? '/' : '/lan/')});
           }
         });
       }
@@ -529,9 +722,9 @@ export function renderPinUnlockHtml(nextPath: string, opts: UnlockPageOptions = 
 export function renderPairConfirmHtml(
   code: string,
   nextPath: string,
-  opts: { valid: boolean; label?: string } = { valid: true },
+  opts: { valid: boolean; label?: string; isRemote?: boolean } = { valid: true },
 ): string {
-  const safeNext = nextPath && nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/lan/';
+  const safeNext = sanitizeRemoteNextPath(nextPath, opts.isRemote !== false);
   const valid = Boolean(opts.valid);
   const labelHtml = opts.label ? `（${escapeHtml(opts.label)}）` : '';
 

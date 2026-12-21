@@ -18,6 +18,7 @@ function escapeHtml(s: string): string {
 export interface PortalRenderOptions {
   pinProtected?: boolean;
   remoteHttpsUrl?: string;
+  remoteOnly?: boolean;
 }
 
 export function renderPortalHtml(
@@ -38,7 +39,8 @@ export function renderPortalHtml(
 
     const isWebGlUnity = engine === 'Unity-WebGL';
     const isTyrano = engine === 'TyranoScript';
-    const isDesktopAdv = engine === 'KiriKiri' || engine === 'RenPy' || engine === 'Artemis';
+    const isWolf = engine === 'WolfRPG';
+    const isDesktopAdv = engine === 'KiriKiri' || engine === 'RenPy' || engine === 'Artemis' || isWolf;
 
     let saveCount = 0;
     if (exists && g.game_dir && !isWebGlUnity && !isTyrano && !isDesktopAdv) {
@@ -57,9 +59,11 @@ export function renderPortalHtml(
       ? ['Unity WebGL', '雲端瀏覽器遊玩']
       : isTyrano
         ? ['TyranoScript', `已譯 ${cached} 句`, 'HTML5 雲端遊玩']
-        : isDesktopAdv
-          ? [engine, `已譯 ${cached} 句`, '桌面 ADV 遊戲']
-          : [engine, `已譯 ${cached} 句`, `電腦存檔 ${saveCount} 筆`];
+        : isWolf
+          ? ['WOLF RPG', `已譯 ${cached} 句`, '桌面本機遊戲']
+          : isDesktopAdv
+            ? [engine, `已譯 ${cached} 句`, '桌面 ADV 遊戲']
+            : [engine, `已譯 ${cached} 句`, `電腦存檔 ${saveCount} 筆`];
     if (rjCode) metaParts.unshift(rjCode);
     const metaLine = exists
       ? metaParts.join(' · ')
@@ -92,6 +96,12 @@ export function renderPortalHtml(
   const logoutBtn = opts.pinProtected
     ? '<button type="button" class="top-btn" id="btn-logout">鎖定</button>'
     : '';
+  const workbenchBtn = opts.remoteOnly
+    ? '<span class="top-badge" title="遠端連線已啟用安全隔離，僅允許透過遊戲書庫遊玩遊戲">僅限遊玩</span>'
+    : '<a class="top-btn" href="/">工作台</a>';
+  const modeSubLine = opts.remoteOnly
+    ? '<strong>遠端安全遊玩模式</strong> · 僅開放遊戲書庫與存檔同步 · 管理與設定功能僅限本機電腦操作'
+    : '<strong>無畫面背景伺服</strong> · 支援手機與其他電腦瀏覽器 · 主機端不彈出遊戲視窗 · 跨裝置存檔自動同步';
 
   return `<!DOCTYPE html>
 <html lang="zh-Hant">
@@ -182,6 +192,21 @@ export function renderPortalHtml(
       border-color: var(--accent);
       color: #fff;
       font-weight: 600;
+    }
+    .top-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 36px;
+      padding: 0 11px;
+      border-radius: 8px;
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      background: rgba(16, 185, 129, 0.12);
+      color: var(--ok);
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      user-select: none;
     }
     .wrap {
       max-width: 1120px;
@@ -343,13 +368,13 @@ export function renderPortalHtml(
       <div class="top-actions">
         <button type="button" class="top-btn top-btn-accent" id="btn-pwa-install" style="display:none">加入主畫面</button>
         ${logoutBtn}
-        <a class="top-btn" href="/">工作台</a>
+        ${workbenchBtn}
       </div>
     </div>
   </header>
   <main class="wrap">
     <div class="sub-line">
-      <strong>無畫面背景伺服</strong> · 支援手機與其他電腦瀏覽器 · 主機端不彈出遊戲視窗 · 跨裝置存檔自動同步<br />
+      ${modeSubLine}<br />
       連線入口：${escapeHtml(opts.remoteHttpsUrl || baseUrl)}
     </div>
     <div class="search-bar">

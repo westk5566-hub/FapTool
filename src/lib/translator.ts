@@ -437,7 +437,7 @@ export async function translateEntries(
     /\[(?:ruby\s+[^\]]+|emb\s+[^\]]+|font\s+[^\]]+|style\s+[^\]]+|ch\s+[^\]]+|wait\b[^\]]*|endruby|resetfont|resetstyle|wt|cm|er|ct|np|lr|pcm|plc|rt|r|l|p|[A-Za-z_][A-Za-z0-9_.]*)\]|\{(?:\/?(?:b|i|u|s|w|p|nw|fast|plain|cps=[^}]*)|(?:color|size|alpha|font|outlinecolor)=[^}]*|\/(?:color|size|alpha|font|outlinecolor))\}/i.test(
       t,
     );
-  const codeMode = (entry: TextEntry): 'rpgm' | 'adv' =>
+  const codeMode = (entry: TextEntry): 'rpgm' | 'adv' | 'wolf' =>
     entry.engineMode ?? (hasAdvTags(entry.text) ? 'adv' : 'rpgm');
 
   const translateSingleOnEndpoint = async (
@@ -777,7 +777,12 @@ export async function translateEntries(
         const polishItems: Array<{ id: number; text: string }> = [];
         const polishTags = new Map<number, string[]>();
         translatedItems.forEach((item, idx) => {
-          const modeHint: 'rpgm' | 'adv' = hasAdvTags(item.src) || hasAdvTags(item.dst) ? 'adv' : 'rpgm';
+          const modeHint: 'rpgm' | 'adv' | 'wolf' =
+            hasAdvTags(item.src) || hasAdvTags(item.dst)
+              ? 'adv'
+              : /\\(?:cself|cdb|udb|sdb|self|cs|sys)\[[^\]]+\]/i.test(item.src)
+                ? 'wolf'
+                : 'rpgm';
           const { masked, tags } = protectControlCodes(item.dst, modeHint);
           const cleanLen = masked.replace(/__TAG_\d+__/g, '').replace(/\s+/g, '').length;
           if (cleanLen >= 6 || (cleanLen >= 4 && /[♥♡]/.test(masked))) {
@@ -913,8 +918,12 @@ export async function polishSingleWithAi(
   );
   const advTagTestRe =
     /\[(?:ruby\s+[^\]]+|emb\s+[^\]]+|font\s+[^\]]+|style\s+[^\]]+|ch\s+[^\]]+|wait\b[^\]]*|endruby|resetfont|resetstyle|wt|cm|er|ct|np|lr|pcm|plc|rt|r|l|p|[A-Za-z_][A-Za-z0-9_.]*)\]|\{(?:\/?(?:b|i|u|s|w|p|nw|fast|plain|cps=[^}]*)|(?:color|size|alpha|font|outlinecolor)=[^}]*|\/(?:color|size|alpha|font|outlinecolor))\}/i;
-  const polishCodeMode: 'rpgm' | 'adv' =
-    advTagTestRe.test(sourceText) || advTagTestRe.test(currentTranslation) ? 'adv' : 'rpgm';
+  const polishCodeMode: 'rpgm' | 'adv' | 'wolf' =
+    advTagTestRe.test(sourceText) || advTagTestRe.test(currentTranslation)
+      ? 'adv'
+      : /\\(?:cself|cdb|udb|sdb|self|cs|sys)\[[^\]]+\]/i.test(sourceText)
+        ? 'wolf'
+        : 'rpgm';
   const { masked: maskedSrc } = protectControlCodes(sourceText, polishCodeMode);
   const { masked: maskedDst, tags: tagsDst } = protectControlCodes(currentTranslation, polishCodeMode);
   const raw = await callChatCompletion({
@@ -937,7 +946,7 @@ export async function polishSingleWithAi(
   return polished;
 }
 
-function effectiveTextLength(text: string, engineMode?: 'rpgm' | 'adv'): number {
+function effectiveTextLength(text: string, engineMode?: 'rpgm' | 'adv' | 'wolf'): number {
   const { masked } = protectControlCodes(text, engineMode ?? 'rpgm');
   return masked.replace(/__TAG_\d+__/g, '').replace(/\s+/g, '').length;
 }
@@ -1120,7 +1129,7 @@ export async function polishExistingEntries(
   progressCb?: ProgressCallback,
   stopSignal?: StopSignal,
 ): Promise<number> {
-  const targets: Array<{ src: string; dst: string; mode: 'rpgm' | 'adv' }> = [];
+  const targets: Array<{ src: string; dst: string; mode: 'rpgm' | 'adv' | 'wolf' }> = [];
   for (const e of entries) {
     if (e.category === 'dialogue' || e.category === 'r18') {
       const zh = cache.get(e.text, config.targetLang);
@@ -1155,7 +1164,7 @@ export async function polishExistingEntries(
   const nextKey = () => keys[keyCursor++ % keys.length];
 
   const bsize = Math.max(1, config.batchSize);
-  const batches: Array<Array<{ src: string; dst: string; mode: 'rpgm' | 'adv' }>> = [];
+  const batches: Array<Array<{ src: string; dst: string; mode: 'rpgm' | 'adv' | 'wolf' }>> = [];
   for (let i = 0; i < targets.length; i += bsize) {
     batches.push(targets.slice(i, i + bsize));
   }
