@@ -457,7 +457,8 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
       return;
     }
     try {
-      const result = await installLocaleEmulator(ctx.toolsDir);
+      const forceReinstall = Boolean((req.body as { force?: boolean } | undefined)?.force);
+      const result = await installLocaleEmulator(ctx.toolsDir, fetch, { forceReinstall });
       ctx.appendLog(`已就緒 Locale Emulator 轉區元件 (${result.version})：${result.le_proc_path}`);
       res.json({ ...result, status: detectLocaleEmulator(ctx.toolsDir) });
     } catch (err) {

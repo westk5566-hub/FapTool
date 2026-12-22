@@ -32,7 +32,7 @@ export const LOCALE_LAUNCHER_BAT_NAME = 'FapTool_免轉區啟動.bat';
 export const KIRIKIRI_OVERRIDE_TJS_NAME = 'Override.tjs';
 
 const EXCLUDED_EXE_RE =
-  /^(?:unins\d*|uninstall|setup|install|config|cfg|setting|settings|option|options|crash|reporter|update|updater|patch|patcher|faptool|dxsetup|vcredist|redist|check|envcheck|savedata|manual|readme|leproc|leinstaller|legui).*\.exe$/i;
+  /^(?:unins\d*|uninstall|setup|install|config|cfg|setting|settings|option|options|crash|unitycrashhandler\d*|reporter|notification_helper|update|updater|patch|patcher|faptool|dxsetup|dxwebsetup|vcredist|vc_redist|redist|check|envcheck|savedata|manual|readme|leproc|leinstaller|legui|leupdater|nw_elf).*\.exe$/i;
 
 export type PeArchitecture = 'x86' | 'x64' | 'unknown';
 
@@ -44,7 +44,13 @@ export interface LocaleEmulatorStatus {
   missing_core_dlls?: string[];
 }
 
-const LE_CORE_FILES = ['LEProc.exe', 'LoaderDll.dll', 'LocaleEmulator.dll'] as const;
+const LE_CORE_FILES = [
+  'LEProc.exe',
+  'LECommonLibrary.dll',
+  'LoaderDll.dll',
+  'LocaleEmulator.dll',
+] as const;
+const DOTNET_CLR_UNHANDLED_EXIT_CODES = new Set([3762504530, -532462766]);
 const LE_PROFILE_GUID = '8f3c6a21-9b7e-4d52-a10f-3e8c4b7a2d19';
 const ALLOWED_LE_DOWNLOAD_HOSTS = new Set([
   'github.com',
@@ -106,7 +112,8 @@ function getMissingLeCoreDlls(leProcPath: string): string[] {
   for (const name of LE_CORE_FILES) {
     const full = path.join(dir, name);
     try {
-      if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
+      const st = fs.statSync(full);
+      if (!st.isFile() || st.size <= 0) {
         missing.push(name);
       }
     } catch {
@@ -114,6 +121,155 @@ function getMissingLeCoreDlls(leProcPath: string): string[] {
     }
   }
   return missing;
+}
+
+function read7BitEncodedInt(buf: Buffer, ref: { pos: number }): number | null {
+  let result = 0;
+  let shift = 0;
+  while (true) {
+    if (ref.pos >= buf.length) return null;
+    const b = buf[ref.pos++];
+    result |= (b & 0x7f) << shift;
+    if ((b & 0x80) === 0) return result;
+    shift += 7;
+    if (shift > 35) return null;
+  }
+}
+
+/**
+ * Parses a .NET `System.Resources.ResourceReader` (`.resources`) binary stream starting at `base`
+ * and extracts named ByteArray / Stream payloads.
+ *
+ * Official `Locale.Emulator.2.5.0.1.zip` does NOT ship `LECommonLibrary.dll` as a top-level file;
+ * instead, `LEInstaller.exe` embeds `LECommonLibrary.dll` and `LEContextMenuHandler.dll` as .NET
+ * WinForms ByteArray resources and writes them beside `LEProc.exe` on startup (`ReplaceDll()`).
+ * Extracting them directly in pure TypeScript avoids launching GUI installers / UAC prompts and
+ * prevents `LEProc.exe` from crashing with .NET CLR exit code `3762504530` (`0xE0434352`).
+ */
+export function parseDotNetByteArrayResourcesAt(
+  buf: Buffer,
+  base: number,
+): Record<string, Buffer> | null {
+  if (base < 0 || base + 24 > buf.length) return null;
+  if (buf.readUInt32LE(base) !== 0xbeefcace) return null;
+
+  const ref = { pos: base + 4 };
+  const resMgrHeaderVer = buf.readInt32LE(ref.pos);
+  ref.pos += 4;
+  const headerSize = buf.readInt32LE(ref.pos);
+  ref.pos += 4;
+  if (resMgrHeaderVer <= 0 || headerSize <= 0 || headerSize > 8192) return null;
+  ref.pos += headerSize;
+  if (ref.pos + 12 > buf.length) return null;
+
+  const version = buf.readInt32LE(ref.pos);
+  ref.pos += 4;
+  if (version !== 1 && version !== 2) return null;
+
+  const numResources = buf.readInt32LE(ref.pos);
+  ref.pos += 4;
+  const numTypes = buf.readInt32LE(ref.pos);
+  ref.pos += 4;
+  if (numResources <= 0 || numResources > 10000 || numTypes < 0 || numTypes > 1000) return null;
+
+  for (let i = 0; i < numTypes; i++) {
+    const typeLen = read7BitEncodedInt(buf, ref);
+    if (typeLen === null || typeLen < 0 || ref.pos + typeLen > buf.length) return null;
+    ref.pos += typeLen;
+  }
+
+  // Align to 8-byte boundary relative to the start of the `.resources` stream
+  const rel = ref.pos - base;
+  const pad = (8 - (rel % 8)) % 8;
+  ref.pos += pad;
+
+  // Skip name hashes (int32 * numResources)
+  ref.pos += 4 * numResources;
+  if (ref.pos + 4 * numResources + 4 > buf.length) return null;
+
+  const namePositions: number[] = [];
+  for (let i = 0; i < numResources; i++) {
+    namePositions.push(buf.readInt32LE(ref.pos));
+    ref.pos += 4;
+  }
+
+  const dataSectionOffset = buf.readInt32LE(ref.pos);
+  ref.pos += 4;
+  if (dataSectionOffset < 0 || base + dataSectionOffset >= buf.length) return null;
+  const nameSectionBase = ref.pos;
+
+  const out: Record<string, Buffer> = {};
+  for (let i = 0; i < numResources; i++) {
+    const namePos = namePositions[i];
+    if (namePos < 0 || nameSectionBase + namePos >= buf.length) return null;
+    const nref = { pos: nameSectionBase + namePos };
+    const nameByteLen = read7BitEncodedInt(buf, nref);
+    if (nameByteLen === null || nameByteLen < 0 || nref.pos + nameByteLen + 4 > buf.length) return null;
+    const name = buf.subarray(nref.pos, nref.pos + nameByteLen).toString('utf16le');
+    nref.pos += nameByteLen;
+    const dataOffset = buf.readInt32LE(nref.pos);
+    if (dataOffset < 0 || base + dataSectionOffset + dataOffset >= buf.length) return null;
+
+    const dref = { pos: base + dataSectionOffset + dataOffset };
+    const typeCode = read7BitEncodedInt(buf, dref);
+    if (typeCode === null) return null;
+    // ResourceTypeCode.ByteArray = 32 (0x20), Stream = 33 (0x21)
+    if (typeCode === 32 || typeCode === 33) {
+      if (dref.pos + 4 > buf.length) return null;
+      const byteLen = buf.readInt32LE(dref.pos);
+      dref.pos += 4;
+      if (byteLen <= 0 || dref.pos + byteLen > buf.length) return null;
+      out[name] = Buffer.from(buf.subarray(dref.pos, dref.pos + byteLen));
+    }
+  }
+  return out;
+}
+
+/**
+ * Extracts `LECommonLibrary.dll` (and `LEContextMenuHandler.dll` when present) embedded inside
+ * `LEInstaller.exe` into `leDir`, mirroring `LEInstaller`'s `ReplaceDll()` without launching a GUI.
+ */
+export function extractEmbeddedLeDllsFromInstaller(leDir: string): { extracted: string[] } {
+  const extracted: string[] = [];
+  const installerPath = path.join(path.resolve(leDir), 'LEInstaller.exe');
+  if (!fs.existsSync(installerPath)) return { extracted };
+
+  let buf: Buffer;
+  try {
+    buf = fs.readFileSync(installerPath);
+  } catch {
+    return { extracted };
+  }
+
+  const magic = Buffer.from([0xce, 0xca, 0xef, 0xbe]);
+  const targets: Array<{ resName: string; fileName: string }> = [
+    { resName: 'LECommonLibrary', fileName: 'LECommonLibrary.dll' },
+    { resName: 'LEContextMenuHandler', fileName: 'LEContextMenuHandler.dll' },
+  ];
+
+  let pos = 0;
+  while ((pos = buf.indexOf(magic, pos)) !== -1) {
+    const res = parseDotNetByteArrayResourcesAt(buf, pos);
+    if (res) {
+      for (const { resName, fileName } of targets) {
+        const payload = res[resName];
+        if (!payload || payload.length < 64) continue;
+        // Verify Windows PE header ('MZ')
+        if (payload[0] !== 0x4d || payload[1] !== 0x5a) continue;
+        const outPath = path.join(path.resolve(leDir), fileName);
+        try {
+          fs.writeFileSync(outPath, payload);
+          if (!extracted.includes(fileName)) extracted.push(fileName);
+        } catch {
+          // ignore read-only system directories
+        }
+      }
+      if (extracted.includes('LECommonLibrary.dll')) break;
+    }
+    pos += 4;
+  }
+
+  return { extracted };
 }
 
 export interface CommercialLocaleFixResult {
@@ -327,6 +483,11 @@ export function buildLocaleLauncherBat(exeName: string, managedLeProcPath?: stri
     '    pause',
     '    exit /b 1',
     '  )',
+    '  if not exist "%LEDIR%LECommonLibrary.dll" (',
+    '    echo [FapTool] 偵測到 Locale Emulator 核心檔案 LECommonLibrary.dll 遺失，請於 FapTool 重新點擊「免轉區啟動」或「安裝轉區元件 (LE)」自動補齊。',
+    '    pause',
+    '    exit /b 1',
+    '  )',
     '  echo [FapTool] 正在以日本區碼 (ja-JP / CP932) 啟動遊戲...',
     '  start "" /D "%~dp0" "%LEPROC%" "%GAME_EXE%"',
     '  exit /b 0',
@@ -493,15 +654,34 @@ export function writeWindowsLocaleSupportFiles(
 /**
  * Downloads and installs the official open-source Locale Emulator (`xupefei/Locale-Emulator`)
  * into `<toolsDir>/LocaleEmulator/` with strict HTTPS host allowlist, Zip-Slip confinement,
- * core-DLL verification (`LoaderDll.dll` & `LocaleEmulator.dll`), and pre-seeded `LEConfig.xml`.
+ * automatic extraction of `LECommonLibrary.dll` from `LEInstaller.exe`, core-DLL verification
+ * (`LECommonLibrary.dll`, `LoaderDll.dll`, `LocaleEmulator.dll`), and pre-seeded `LEConfig.xml`.
  */
 export async function installLocaleEmulator(
   toolsDir: string,
   fetchFn: typeof fetch = fetch,
+  options: { forceReinstall?: boolean; preferManaged?: boolean } = {},
 ): Promise<{ ok: boolean; le_proc_path: string; version: string }> {
-  const existing = detectLocaleEmulator(toolsDir);
-  if (existing.installed) {
-    return { ok: true, le_proc_path: existing.le_proc_path, version: 'existing' };
+  const destDir = path.resolve(toolsDir, 'LocaleEmulator');
+  const managedProc = path.join(destDir, 'LEProc.exe');
+
+  // Self-heal an existing managed folder that was unzipped before LECommonLibrary.dll extraction existed
+  if (!options.forceReinstall && fs.existsSync(managedProc) && getMissingLeCoreDlls(managedProc).length > 0) {
+    extractEmbeddedLeDllsFromInstaller(destDir);
+    if (getMissingLeCoreDlls(managedProc).length === 0) {
+      const globalCfgPath = path.join(destDir, 'LEConfig.xml');
+      if (!fs.existsSync(globalCfgPath)) {
+        fs.writeFileSync(globalCfgPath, buildLocaleEmulatorConfigXml('Run in Japanese'), 'utf8');
+      }
+      return { ok: true, le_proc_path: managedProc, version: 'repaired' };
+    }
+  }
+
+  if (!options.forceReinstall) {
+    const existing = detectLocaleEmulator(toolsDir);
+    if (existing.installed && (!options.preferManaged || existing.source === 'managed')) {
+      return { ok: true, le_proc_path: existing.le_proc_path, version: 'existing' };
+    }
   }
 
   const headers = {
@@ -545,7 +725,6 @@ export async function installLocaleEmulator(
   const zipBuf = Buffer.from(await zipResp.arrayBuffer());
   const zip = await JSZip.loadAsync(zipBuf);
 
-  const destDir = path.resolve(toolsDir, 'LocaleEmulator');
   fs.mkdirSync(destDir, { recursive: true });
 
   for (const [entryName, entry] of Object.entries(zip.files)) {
@@ -570,7 +749,13 @@ export async function installLocaleEmulator(
         if (fs.existsSync(sub)) {
           const subDir = path.join(destDir, ent.name);
           for (const f of fs.readdirSync(subDir)) {
-            fs.renameSync(path.join(subDir, f), path.join(destDir, f));
+            const target = path.join(destDir, f);
+            try {
+              if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true });
+            } catch {
+              // ignore
+            }
+            fs.renameSync(path.join(subDir, f), target);
           }
           try {
             fs.rmdirSync(subDir);
@@ -582,6 +767,9 @@ export async function installLocaleEmulator(
       }
     }
   }
+
+  // Extract LECommonLibrary.dll & LEContextMenuHandler.dll embedded inside LEInstaller.exe
+  extractEmbeddedLeDllsFromInstaller(destDir);
 
   const missingCore = getMissingLeCoreDlls(foundProc);
   if (missingCore.length > 0) {
@@ -603,28 +791,83 @@ export type SpawnDetachedFn = (
   exePath: string,
   args: string[],
   cwd: string,
+  mode?: 'locale_emulator' | 'direct_x64',
 ) => Promise<void>;
 
-function defaultSpawnDetached(exePath: string, args: string[], cwd: string): Promise<void> {
+export function formatLaunchExitError(
+  code: number,
+  mode: 'locale_emulator' | 'direct_x64' = 'locale_emulator',
+  stderrText = '',
+): string {
+  const cleanStderr = stderrText
+    .replace(/\r/g, ' ')
+    .replace(/\n+/g, ' | ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 260);
+  const stderrHint = cleanStderr ? `（${cleanStderr}）` : '';
+  if (mode === 'direct_x64') {
+    return `遊戲主程式異常結束 (exit code ${code})${stderrHint}`;
+  }
+  if (DOTNET_CLR_UNHANDLED_EXIT_CODES.has(code)) {
+    return `Locale Emulator 啟動元件發生 .NET 執行期異常 (exit code ${code} / 0xE0434352)${stderrHint}，請確認 LECommonLibrary.dll 與 LoaderDll.dll 完整且未被防毒軟體隔離，或重新安裝轉區元件`;
+  }
+  return `啟動程式異常結束 (exit code ${code})${stderrHint}，請確認 Locale Emulator 核心 DLL (LECommonLibrary.dll / LoaderDll.dll / LocaleEmulator.dll) 未被防毒軟體隔離`;
+}
+
+function isDotNetClrCrashError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /\b3762504530\b|-532462766|0xE0434352|LECommonLibrary/i.test(msg);
+}
+
+function defaultSpawnDetached(
+  exePath: string,
+  args: string[],
+  cwd: string,
+  mode: 'locale_emulator' | 'direct_x64' = 'locale_emulator',
+): Promise<void> {
   return new Promise((resolve, reject) => {
     let settled = false;
+    let stderrBuf = '';
     const child = spawn(exePath, args, {
       cwd,
       detached: true,
-      stdio: 'ignore',
+      stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: false,
     });
+
+    if (child.stderr) {
+      child.stderr.on('data', (chunk: Buffer | string) => {
+        if (stderrBuf.length < 2048) {
+          stderrBuf += String(chunk);
+        }
+      });
+    }
+
+    const detachStderr = () => {
+      if (child.stderr) {
+        child.stderr.removeAllListeners();
+        try {
+          child.stderr.destroy();
+        } catch {
+          // ignore
+        }
+      }
+    };
+
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      detachStderr();
       child.unref();
       resolve();
-    }, 350);
+    }, 450);
 
     child.once('error', (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      detachStderr();
       reject(err);
     });
 
@@ -632,12 +875,10 @@ function defaultSpawnDetached(exePath: string, args: string[], cwd: string): Pro
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      const captured = stderrBuf;
+      detachStderr();
       if (typeof code === 'number' && code !== 0) {
-        reject(
-          new Error(
-            `啟動程式異常結束 (exit code ${code})，請確認 Locale Emulator 核心 DLL 未被防毒軟體隔離`,
-          ),
-        );
+        reject(new Error(formatLaunchExitError(code, mode, captured)));
       } else {
         // LEProc.exe exits with code 0 immediately after spawning the target game process
         resolve();
@@ -649,8 +890,9 @@ function defaultSpawnDetached(exePath: string, args: string[], cwd: string): Pro
 /**
  * Launches a desktop Japanese game executable on Windows using Locale Emulator (`LEProc.exe`)
  * with pre-generated `<Game>.exe.le.config` (Japanese CP932 / ja-JP + `IsAdvancedRedirection=true`).
- * Automatically detects 64-bit PE32+ executables (which 32-bit Locale Emulator cannot inject) and
- * launches them directly without crashing LEProc.
+ * Automatically extracts missing `LECommonLibrary.dll` from `LEInstaller.exe`, detects 64-bit
+ * PE32+ executables (launching them directly without 32-bit LEProc), and self-heals on .NET CLR
+ * (`0xE0434352` / `3762504530`) crashes by switching to a fresh FapTool-managed LE installation.
  */
 export async function launchGameWithLocaleEmulator(
   gameDir: string,
@@ -687,7 +929,7 @@ export async function launchGameWithLocaleEmulator(
 
   // 64-bit Windows executables cannot be injected by 32-bit Locale Emulator v2.5.0.1
   if (arch === 'x64') {
-    await spawnFn(exePath, [], root);
+    await spawnFn(exePath, [], root, 'direct_x64');
     return {
       ok: true,
       exe_name: path.basename(exePath),
@@ -696,6 +938,13 @@ export async function launchGameWithLocaleEmulator(
       le_proc_path: '',
       note: '此遊戲主程式為 64 位元原生 Unicode 執行檔，已直接啟動（不需 32 位元 Locale Emulator 注入）',
     };
+  }
+
+  // Self-heal existing managed LocaleEmulator dir if LECommonLibrary.dll was never extracted
+  const managedDir = path.resolve(toolsDir, 'LocaleEmulator');
+  const managedProc = path.join(managedDir, 'LEProc.exe');
+  if (fs.existsSync(managedProc) && getMissingLeCoreDlls(managedProc).length > 0) {
+    extractEmbeddedLeDllsFromInstaller(managedDir);
   }
 
   let status = detectLocaleEmulator(toolsDir, platform);
@@ -711,20 +960,44 @@ export async function launchGameWithLocaleEmulator(
     throw new Error(`尚未完整安裝 Locale Emulator (LEProc.exe)${missHint}，請先點擊「安裝轉區元件 (LE)」後再試`);
   }
 
-  // Ensure LEConfig.xml exists beside LEProc.exe if writable (prevents first-run prompts)
-  try {
-    const globalCfg = path.join(path.dirname(status.le_proc_path), 'LEConfig.xml');
-    if (!fs.existsSync(globalCfg)) {
-      fs.writeFileSync(globalCfg, buildLocaleEmulatorConfigXml('Run in Japanese'), 'utf8');
+  const prepareAndLaunch = async (leProcPath: string) => {
+    const leDir = path.dirname(leProcPath);
+    // Ensure LEConfig.xml exists beside LEProc.exe if writable (prevents first-run prompts)
+    try {
+      const globalCfg = path.join(leDir, 'LEConfig.xml');
+      if (!fs.existsSync(globalCfg)) {
+        fs.writeFileSync(globalCfg, buildLocaleEmulatorConfigXml('Run in Japanese'), 'utf8');
+      }
+    } catch {
+      // ignore read-only Program Files install
     }
-  } catch {
-    // ignore read-only Program Files install
-  }
+    const support = writeWindowsLocaleSupportFiles(root, { managedLeProcPath: leProcPath });
+    // Pass exePath directly (RunWithDefaultProfile): loads `<Game>.exe.le.config` FIRST and
+    // sets the game's working directory to `Path.GetDirectoryName(exePath)` internally, while
+    // running LEProc.exe with `cwd = leDir` ensures P/Invoke DLLs always resolve from LE's folder.
+    await spawnFn(leProcPath, [exePath], leDir, 'locale_emulator');
+    return support;
+  };
 
-  const support = writeWindowsLocaleSupportFiles(root, { managedLeProcPath: status.le_proc_path });
-  // Pass exePath directly (RunWithDefaultProfile): loads `<Game>.exe.le.config` FIRST and
-  // gracefully falls back to global LEConfig.xml / ja-JP instead of popping up LEGUI editor!
-  await spawnFn(status.le_proc_path, [exePath], root);
+  let support: ReturnType<typeof writeWindowsLocaleSupportFiles>;
+  try {
+    support = await prepareAndLaunch(status.le_proc_path);
+  } catch (err) {
+    // Auto-recover if LEProc crashed with .NET CLR exception (0xE0434352 / 3762504530)
+    // e.g., broken/MOTW-blocked system LE install or missing/damaged managed DLLs
+    if (options.autoInstall !== false && isDotNetClrCrashError(err)) {
+      const repaired = await installLocaleEmulator(toolsDir, options.fetchFn ?? fetch, {
+        forceReinstall: status.source === 'managed',
+        preferManaged: true,
+      });
+      status = detectLocaleEmulator(toolsDir, platform);
+      const retryProc = repaired.le_proc_path || status.le_proc_path;
+      support = await prepareAndLaunch(retryProc);
+      status = { ...status, le_proc_path: retryProc };
+    } else {
+      throw err;
+    }
+  }
 
   return {
     ok: true,

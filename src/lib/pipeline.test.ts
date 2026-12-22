@@ -1636,11 +1636,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.10.5 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.10.6 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.10.5');
-  assert.equal(APP_VERSION, '2.10.5');
+  assert.equal(pkg.version, '2.10.6');
+  assert.equal(APP_VERSION, '2.10.6');
   assert.equal(RUNTIME_VERSION, '2');
 
   const webUi = readModularWebUi();
@@ -4717,7 +4717,7 @@ test('Gemini unsupported Thinking level MINIMAL fix: UI batches preserve low eff
   }
 });
 
-test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedRedirection XML, core DLL verification, safe install, and direct/LEProc launch', async () => {
+test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedRedirection XML, LECommonLibrary.dll extraction from LEInstaller.exe, self-healing, and direct/LEProc launch', async () => {
   const {
     detectPeArchitecture,
     buildLocaleEmulatorConfigXml,
@@ -4725,6 +4725,9 @@ test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedR
     detectLocaleEmulator,
     installLocaleEmulator,
     launchGameWithLocaleEmulator,
+    extractEmbeddedLeDllsFromInstaller,
+    formatLaunchExitError,
+    findPrimaryGameExe,
     LOCALE_LAUNCHER_BAT_NAME,
   } = await import('./localeFixer');
   const { default: JSZip } = await import('jszip');
@@ -4744,9 +4747,86 @@ test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedR
     return buf;
   };
 
+  // Build a spec-compliant .NET System.Resources.ResourceReader (.resources) stream
+  // embedded inside a mock PE executable (mirroring official Locale.Emulator.2.5.0.1 LEInstaller.exe)
+  const encode7Bit = (value: number): Buffer => {
+    const bytes: number[] = [];
+    let v = value;
+    while (v >= 0x80) {
+      bytes.push((v & 0x7f) | 0x80);
+      v >>>= 7;
+    }
+    bytes.push(v);
+    return Buffer.from(bytes);
+  };
+  const buildMockLeInstallerExe = (resources: Array<{ name: string; bytes: Buffer }>): Buffer => {
+    const pePrefix = buildMockPe('x86');
+    const readerHeader = Buffer.from('System.Resources.ResourceReader, mscorlib', 'utf8');
+    const headerPayload = Buffer.concat([encode7Bit(readerHeader.length), readerHeader]);
+    const chunks: Buffer[] = [];
+    const magic = Buffer.alloc(12);
+    magic.writeUInt32LE(0xbeefcace, 0);
+    magic.writeInt32LE(1, 4);
+    magic.writeInt32LE(headerPayload.length, 8);
+    chunks.push(magic, headerPayload);
+
+    const meta = Buffer.alloc(12);
+    meta.writeInt32LE(2, 0); // format version 2
+    meta.writeInt32LE(resources.length, 4);
+    meta.writeInt32LE(0, 8); // numTypes
+    chunks.push(meta);
+
+    let offset = chunks.reduce((s, b) => s + b.length, 0);
+    const pad = (8 - (offset % 8)) % 8;
+    if (pad > 0) {
+      chunks.push(Buffer.alloc(pad, 0x50));
+      offset += pad;
+    }
+
+    const hashes = Buffer.alloc(4 * resources.length, 0);
+    const nameEntries: Buffer[] = [];
+    const dataEntries: Buffer[] = [];
+    const namePositions: number[] = [];
+    let curNameOff = 0;
+    let curDataOff = 0;
+    for (const r of resources) {
+      namePositions.push(curNameOff);
+      const nameUtf16 = Buffer.from(r.name, 'utf16le');
+      const dataOffBuf = Buffer.alloc(4);
+      dataOffBuf.writeInt32LE(curDataOff, 0);
+      const nameEntry = Buffer.concat([encode7Bit(nameUtf16.length), nameUtf16, dataOffBuf]);
+      nameEntries.push(nameEntry);
+      curNameOff += nameEntry.length;
+
+      const lenBuf = Buffer.alloc(4);
+      lenBuf.writeInt32LE(r.bytes.length, 0);
+      const dataEntry = Buffer.concat([encode7Bit(32), lenBuf, r.bytes]); // ResourceTypeCode.ByteArray = 32
+      dataEntries.push(dataEntry);
+      curDataOff += dataEntry.length;
+    }
+
+    const namePosBuf = Buffer.alloc(4 * resources.length);
+    namePositions.forEach((p, idx) => namePosBuf.writeInt32LE(p, idx * 4));
+    const nameSection = Buffer.concat(nameEntries);
+    const dataSection = Buffer.concat(dataEntries);
+    const dataSectionOffset = offset + hashes.length + namePosBuf.length + 4 + nameSection.length;
+    const dataSecOffBuf = Buffer.alloc(4);
+    dataSecOffBuf.writeInt32LE(dataSectionOffset, 0);
+
+    const resStream = Buffer.concat([...chunks, hashes, namePosBuf, dataSecOffBuf, nameSection, dataSection]);
+    return Buffer.concat([pePrefix, resStream]);
+  };
+
+  const mockCommonLibPe = buildMockPe('x86');
+  const mockContextHandlerPe = buildMockPe('x86');
+  const mockLeInstallerExe = buildMockLeInstallerExe([
+    { name: 'LECommonLibrary', bytes: mockCommonLibPe },
+    { name: 'LEContextMenuHandler', bytes: mockContextHandlerPe },
+  ]);
+
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-le-v2104-'));
   try {
-    // 1. PE architecture detection (x86 / x64 / unknown)
+    // 1. PE architecture detection (x86 / x64 / unknown) & excluded helper exes
     const x86GameDir = path.join(tmpRoot, 'LilithGame32');
     const x64GameDir = path.join(tmpRoot, 'ModernGame64');
     fs.mkdirSync(x86GameDir, { recursive: true });
@@ -4755,9 +4835,12 @@ test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedR
     const x64Exe = path.join(x64GameDir, 'Game.exe');
     const textFile = path.join(tmpRoot, 'not_pe.exe');
     fs.writeFileSync(x86Exe, buildMockPe('x86'));
+    fs.writeFileSync(path.join(x86GameDir, 'UnityCrashHandler64.exe'), Buffer.alloc(2048, 1));
+    fs.writeFileSync(path.join(x86GameDir, 'notification_helper.exe'), Buffer.alloc(2048, 1));
     fs.writeFileSync(x64Exe, buildMockPe('x64'));
     fs.writeFileSync(textFile, 'plain text');
 
+    assert.equal(findPrimaryGameExe(x86GameDir), x86Exe);
     assert.equal(detectPeArchitecture(x86Exe), 'x86');
     assert.equal(detectPeArchitecture(x64Exe), 'x64');
     assert.equal(detectPeArchitecture(textFile), 'unknown');
@@ -4769,21 +4852,26 @@ test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedR
     assert.ok(xml.includes('<RedirectRegistry>true</RedirectRegistry>'));
     assert.ok(xml.includes('<IsAdvancedRedirection>true</IsAdvancedRedirection>'));
 
-    // 3. Batch launcher validates LoaderDll.dll, sets working dir /D "%~dp0", and invokes LEProc without -run
+    // 3. Batch launcher validates LoaderDll.dll & LECommonLibrary.dll, sets /D "%~dp0", and invokes LEProc without -run
     const bat = buildLocaleLauncherBat('Game.exe', 'D:\\Tools\\LocaleEmulator\\LEProc.exe');
     assert.ok(bat.includes('cd /d "%~dp0"'));
     assert.ok(bat.includes('LoaderDll.dll'));
+    assert.ok(bat.includes('LECommonLibrary.dll'));
     assert.ok(bat.includes('start "" /D "%~dp0" "%LEPROC%" "%GAME_EXE%"'));
     assert.equal(bat.includes(' -run '), false);
 
-    // 4. detectLocaleEmulator catches missing LoaderDll.dll / LocaleEmulator.dll (antivirus quarantine scenario)
+    // 4. detectLocaleEmulator catches missing LECommonLibrary.dll / LoaderDll.dll / LocaleEmulator.dll
     const partialTools = path.join(tmpRoot, 'tools-partial');
     const partialLeDir = path.join(partialTools, 'LocaleEmulator');
     fs.mkdirSync(partialLeDir, { recursive: true });
     fs.writeFileSync(path.join(partialLeDir, 'LEProc.exe'), buildMockPe('x86'));
     const partialStatus = detectLocaleEmulator(partialTools, 'win32');
     assert.equal(partialStatus.installed, false);
-    assert.deepEqual(partialStatus.missing_core_dlls, ['LoaderDll.dll', 'LocaleEmulator.dll']);
+    assert.deepEqual(partialStatus.missing_core_dlls, [
+      'LECommonLibrary.dll',
+      'LoaderDll.dll',
+      'LocaleEmulator.dll',
+    ]);
 
     // 5. installLocaleEmulator rejects untrusted non-GitHub hosts
     const untrustedTools = path.join(tmpRoot, 'tools-untrusted');
@@ -4800,15 +4888,20 @@ test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedR
       /拒絕非官方 GitHub 下載來源/,
     );
 
-    // 6. installLocaleEmulator extracts nested official ZIP, verifies all 3 core files, and pre-seeds LEConfig.xml
+    // 6. installLocaleEmulator extracts official ZIP (NO standalone LECommonLibrary.dll in ZIP!),
+    //    auto-extracts LECommonLibrary.dll + LEContextMenuHandler.dll from LEInstaller.exe,
+    //    verifies all 4 core files, and pre-seeds LEConfig.xml
     const goodZip = new JSZip();
     goodZip.file('Locale.Emulator.2.5.0.1/LEProc.exe', buildMockPe('x86'));
+    goodZip.file('Locale.Emulator.2.5.0.1/LEInstaller.exe', mockLeInstallerExe);
     goodZip.file('Locale.Emulator.2.5.0.1/LoaderDll.dll', Buffer.from('MZ-loader'));
     goodZip.file('Locale.Emulator.2.5.0.1/LocaleEmulator.dll', Buffer.from('MZ-le'));
     const goodZipBuf = await goodZip.generateAsync({ type: 'nodebuffer' });
 
     const toolsDir = path.join(tmpRoot, 'tools-good');
+    let fetchCalls = 0;
     const fakeLeFetch = (async (url: string | URL) => {
+      fetchCalls++;
       const s = String(url);
       if (s.includes('/releases/latest')) {
         return new Response(
@@ -4830,15 +4923,35 @@ test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedR
     const installed = await installLocaleEmulator(toolsDir, fakeLeFetch);
     assert.equal(installed.ok, true);
     assert.equal(installed.version, 'v2.5.0.1');
-    assert.ok(fs.existsSync(path.join(toolsDir, 'LocaleEmulator', 'LEConfig.xml')));
+    const managedLeDir = path.join(toolsDir, 'LocaleEmulator');
+    assert.ok(fs.existsSync(path.join(managedLeDir, 'LEConfig.xml')));
+    assert.ok(fs.existsSync(path.join(managedLeDir, 'LECommonLibrary.dll')));
+    assert.ok(fs.existsSync(path.join(managedLeDir, 'LEContextMenuHandler.dll')));
+    assert.deepEqual(fs.readFileSync(path.join(managedLeDir, 'LECommonLibrary.dll')), mockCommonLibPe);
     const verifiedStatus = detectLocaleEmulator(toolsDir, 'win32');
     assert.equal(verifiedStatus.installed, true);
     assert.deepEqual(verifiedStatus.missing_core_dlls, []);
 
-    // 7. launchGameWithLocaleEmulator: x86 launches via LEProc.exe [exePath] with game cwd & .le.config written
-    const spawned: Array<{ exe: string; args: string[]; cwd: string }> = [];
-    const mockSpawn = async (exe: string, args: string[], cwd: string) => {
-      spawned.push({ exe, args, cwd });
+    // 6b. In-place offline self-healing: pre-existing folder missing LECommonLibrary.dll repairs itself
+    //     from LEInstaller.exe without hitting GitHub
+    fs.unlinkSync(path.join(managedLeDir, 'LECommonLibrary.dll'));
+    assert.equal(detectLocaleEmulator(toolsDir, 'win32').installed, false);
+    const callsBeforeRepair = fetchCalls;
+    const repaired = await installLocaleEmulator(toolsDir, fakeLeFetch);
+    assert.equal(repaired.ok, true);
+    assert.equal(repaired.version, 'repaired');
+    assert.equal(fetchCalls, callsBeforeRepair);
+    assert.ok(fs.existsSync(path.join(managedLeDir, 'LECommonLibrary.dll')));
+
+    // Also verify extractEmbeddedLeDllsFromInstaller directly returns both DLLs
+    const directExtract = extractEmbeddedLeDllsFromInstaller(managedLeDir);
+    assert.ok(directExtract.extracted.includes('LECommonLibrary.dll'));
+    assert.ok(directExtract.extracted.includes('LEContextMenuHandler.dll'));
+
+    // 7. launchGameWithLocaleEmulator: x86 launches via LEProc.exe [exePath] with LE folder cwd & .le.config written
+    const spawned: Array<{ exe: string; args: string[]; cwd: string; mode?: string }> = [];
+    const mockSpawn = async (exe: string, args: string[], cwd: string, mode?: 'locale_emulator' | 'direct_x64') => {
+      spawned.push({ exe, args, cwd, mode });
     };
 
     const resX86 = await launchGameWithLocaleEmulator(x86GameDir, toolsDir, {
@@ -4852,7 +4965,8 @@ test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedR
     assert.equal(spawned.length, 1);
     assert.equal(path.basename(spawned[0].exe), 'LEProc.exe');
     assert.deepEqual(spawned[0].args, [x86Exe]);
-    assert.equal(spawned[0].cwd, x86GameDir);
+    assert.equal(spawned[0].cwd, managedLeDir);
+    assert.equal(spawned[0].mode, 'locale_emulator');
     assert.ok(fs.existsSync(path.join(x86GameDir, 'Game.exe.le.config')));
     assert.ok(fs.existsSync(path.join(x86GameDir, LOCALE_LAUNCHER_BAT_NAME)));
 
@@ -4869,8 +4983,34 @@ test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedR
     assert.equal(spawned[1].exe, x64Exe);
     assert.deepEqual(spawned[1].args, []);
     assert.equal(spawned[1].cwd, x64GameDir);
+    assert.equal(spawned[1].mode, 'direct_x64');
 
-    // 9. Spawn errors propagate cleanly to caller (no silent false-positive launch)
+    // 9. Auto-recovery on .NET CLR 0xE0434352 (3762504530): reinstalls managed LE and retries once
+    let retryAttempt = 0;
+    const callsBeforeRetry = fetchCalls;
+    const resRecovered = await launchGameWithLocaleEmulator(x86GameDir, toolsDir, {
+      platform: 'win32',
+      fetchFn: fakeLeFetch,
+      spawnFn: async () => {
+        retryAttempt++;
+        if (retryAttempt === 1) {
+          throw new Error(formatLaunchExitError(3762504530, 'locale_emulator', 'System.IO.FileNotFoundException: LECommonLibrary'));
+        }
+      },
+    });
+    assert.equal(resRecovered.ok, true);
+    assert.equal(retryAttempt, 2);
+    assert.ok(fetchCalls > callsBeforeRetry);
+
+    // 10. Error formatting distinguishes direct_x64 vs locale_emulator & explains 3762504530
+    const errDotNet = formatLaunchExitError(3762504530, 'locale_emulator', 'FileNotFoundException: LECommonLibrary');
+    assert.ok(errDotNet.includes('0xE0434352'));
+    assert.ok(errDotNet.includes('LECommonLibrary'));
+    const errX64 = formatLaunchExitError(3762504530, 'direct_x64');
+    assert.ok(errX64.includes('遊戲主程式異常結束'));
+    assert.equal(errX64.includes('Locale Emulator'), false);
+
+    // 11. Non-.NET spawn errors propagate cleanly to caller (no silent false-positive launch)
     await assert.rejects(
       () =>
         launchGameWithLocaleEmulator(x86GameDir, toolsDir, {
