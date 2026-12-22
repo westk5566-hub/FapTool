@@ -27,6 +27,8 @@ export interface AppConfig {
   two_pass: boolean;
   polish_model: string;
   polish_reasoning_effort: string;
+  polish_api_base: string;
+  polish_api_keys_raw: string;
   fallback_api_base: string;
   fallback_api_keys_raw: string;
   fallback_model: string;
@@ -34,6 +36,7 @@ export interface AppConfig {
   custom_font_path: string;
   install_qol_plugin: boolean;
   scan_plugins_js: boolean;
+  scan_plugins_default_migrated?: boolean;
   auto_glossary_on_translate: boolean;
   glossary_raw: string;
   r18_prompt: string;
@@ -64,13 +67,16 @@ export const DEFAULT_CONFIG: AppConfig = {
   two_pass: true,
   polish_model: 'gemini-4-hydrogen',
   polish_reasoning_effort: 'low',
+  polish_api_base: '',
+  polish_api_keys_raw: '',
   fallback_api_base: 'https://api.deepseek.com',
   fallback_api_keys_raw: '',
   fallback_model: 'deepseek-chat',
   auto_replace_font: true,
   custom_font_path: '',
   install_qol_plugin: true,
-  scan_plugins_js: false,
+  scan_plugins_js: true,
+  scan_plugins_default_migrated: true,
   auto_glossary_on_translate: true,
   glossary_raw: '# 範例：\n# ハルカ=遙\n',
   r18_prompt: R18_SYSTEM_PROMPT,
@@ -100,18 +106,26 @@ export function loadConfig(configPath: string): AppConfig {
     ...DEFAULT_CONFIG,
     prompt_styles: createBuiltinPromptStyles(),
   };
-  let needsPersistInstanceId = false;
+  let needsPersist = false;
   let savedRawStyles: unknown = undefined;
+  let savedObj: Record<string, unknown> | null = null;
   try {
     if (fs.existsSync(configPath)) {
       const saved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       if (saved && typeof saved === 'object') {
-        savedRawStyles = (saved as Record<string, unknown>).prompt_styles;
+        savedObj = saved as Record<string, unknown>;
+        savedRawStyles = savedObj.prompt_styles;
         Object.assign(cfg, saved);
       }
     }
   } catch {
     // Fallback to defaults
+  }
+  // One-time migration: existing config files created before Menu Plugin became default-ON
+  if (savedObj && savedObj.scan_plugins_default_migrated !== true) {
+    cfg.scan_plugins_js = true;
+    cfg.scan_plugins_default_migrated = true;
+    needsPersist = true;
   }
   cfg.prompt_styles = normalizePromptStyles(savedRawStyles, cfg.r18_prompt);
   const activeStyle = resolveActivePromptStyle(cfg.prompt_styles, cfg.active_style_id);
@@ -120,9 +134,9 @@ export function loadConfig(configPath: string): AppConfig {
 
   if (!cfg.instance_id || typeof cfg.instance_id !== 'string' || cfg.instance_id.length < 16) {
     cfg.instance_id = `ft_${crypto.randomBytes(12).toString('hex')}`;
-    needsPersistInstanceId = true;
+    needsPersist = true;
   }
-  if (needsPersistInstanceId) {
+  if (needsPersist) {
     try {
       writeJsonAtomic(configPath, cfg);
     } catch {
@@ -150,7 +164,12 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
 
 export function saveConfig(configPath: string, data: Partial<AppConfig>): void {
   const existing = loadConfig(configPath);
-  const merged: AppConfig = { ...existing, ...data, instance_id: existing.instance_id };
+  const merged: AppConfig = {
+    ...existing,
+    ...data,
+    instance_id: existing.instance_id,
+    scan_plugins_default_migrated: true,
+  };
   merged.prompt_styles = normalizePromptStyles(merged.prompt_styles, merged.r18_prompt);
   const activeStyle = resolveActivePromptStyle(merged.prompt_styles, merged.active_style_id);
   merged.active_style_id = activeStyle.id;
@@ -206,3 +225,68 @@ export function saveGameProfile(gameDir: string, data: Partial<AppConfig>): void
   }
   writeJsonAtomic(path.join(gameDir, 'rpgm_game_profile.json'), profile);
 }
+
+export interface MaskedApiKeysSummary {
+  configured: boolean;
+  count: number;
+  masked: string;
+}
+
+export function maskSingleApiKey(rawKey: string): string {
+  const k = rawKey.trim();
+  if (!k) return '';
+  if (k.length <= 4) {
+    return '••••';
+  }
+  if (k.length <= 8) {
+    return '••••' + k.slice(-2);
+  }
+  return `${k.slice(0, 4)}••••${k.slice(-4)}`;
+}
+
+export function isMaskedKeyPlaceholder(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const lines = trimmed.split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
+  return lines.length > 0 && lines.every((line) => line.includes('••••') || /^\*+$/.test(line));
+}
+
+export function maskApiKeysSummary(raw: string): MaskedApiKeysSummary {
+  const keys = String(raw || '')
+    .trim()
+    .split(/[\r\n,]+/)
+    .map((k) => k.trim())
+    .filter((k) => k.length > 0 && !/^<.*>$/.test(k));
+  if (keys.length === 0) {
+    return { configured: false, count: 0, masked: '' };
+  }
+  const preview = keys.slice(0, 2).map(maskSingleApiKey).join(', ');
+  const suffix = keys.length > 2 ? ` (+${keys.length - 2})` : '';
+  return {
+    configured: true,
+    count: keys.length,
+    masked: `${preview}${suffix}`,
+  };
+}
+
+/**
+ * Write-only secret update semantics:
+ * - If clearFlag === true -> clears stored keys ('').
+ * - If incoming is a non-empty, non-masked string -> overwrites stored keys.
+ * - Otherwise (omitted, empty string, or masked placeholder) -> preserves existing stored keys.
+ */
+export function resolveSecretKeyUpdate(
+  incoming: unknown,
+  existingRaw: string,
+  clearFlag?: boolean,
+): string {
+  if (clearFlag === true) return '';
+  if (typeof incoming === 'string') {
+    const trimmed = incoming.trim();
+    if (trimmed && !isMaskedKeyPlaceholder(trimmed)) {
+      return trimmed;
+    }
+  }
+  return existingRaw || '';
+}
+

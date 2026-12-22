@@ -77,7 +77,7 @@ const MENU_HOOK_TEMPLATE = `//==================================================
         return Object.prototype.hasOwnProperty.call(DICT, s) ? DICT[s] : null;
     }
 
-    function translateDisplay(text) {
+    function translateSingleLine(text) {
         if (typeof text !== "string" || !text) return text;
         if (!HAS_JP.test(text)) return text;
 
@@ -108,6 +108,29 @@ const MENU_HOOK_TEMPLATE = `//==================================================
                 var labelHit = lookupExact(labelMatch[1]);
                 if (labelHit !== null) return lead + labelHit + labelMatch[2] + labelMatch[3] + trail;
             }
+        }
+
+        return text;
+    }
+
+    function translateDisplay(text) {
+        if (typeof text !== "string" || !text) return text;
+        if (!HAS_JP.test(text)) return text;
+
+        var direct = translateSingleLine(text);
+        if (direct !== text) return direct;
+
+        if (text.indexOf("\\n") !== -1) {
+            var lines = text.split("\\n");
+            var changed = false;
+            for (var i = 0; i < lines.length; i++) {
+                var tr = translateSingleLine(lines[i]);
+                if (tr !== lines[i]) {
+                    lines[i] = tr;
+                    changed = true;
+                }
+            }
+            if (changed) return lines.join("\\n");
         }
 
         return text;

@@ -1,0 +1,648 @@
+/**
+ * Translation execution, batch polish, patch/restore, locale emulator,
+ * WOLF unpacker, local launch, and ZIP/JSON export routes.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Express, Request, Response } from 'express';
+import JSZip from 'jszip';
+
+import {
+  collectAdvPatchFilesForZip,
+  hasAdvBackup,
+  isAdvEngine,
+  patchAdvGame,
+  restoreAdvGame,
+} from '../lib/advParser';
+import { getCachePath } from '../lib/cache';
+import { type AppConfig, loadConfig, saveConfig } from '../lib/configManager';
+import { applyTcFont, ensureNotoSansTc, restoreTcFont } from '../lib/fontManager';
+import { detectEngine, extractRjCode, findWebRoot } from '../lib/library';
+import {
+  detectLocaleEmulator,
+  installLocaleEmulator,
+  launchGameWithLocaleEmulator,
+} from '../lib/localeFixer';
+import {
+  installMenuHookPlugin,
+  MENU_HOOK_PLUGIN_FILE,
+  restoreMenuHookPlugin,
+} from '../lib/menuHookPlugin';
+import { installQolPlugin, restoreQolPlugin } from '../lib/qolPlugin';
+import {
+  detectRpgmEngine,
+  extractPluginMenuStrings,
+  findDataDir,
+  patchGame,
+  restoreDataDir,
+} from '../lib/rpgmParser';
+import { polishExistingEntries, type StopSignal } from '../lib/translator';
+import { inspectUnityWebGlGame } from '../lib/unityParser';
+import {
+  collectWolfPatchFilesForZip,
+  hasWolfBackup,
+  isWolfEngine,
+  patchWolfGame,
+  restoreWolfGame,
+} from '../lib/wolfParser';
+import { detectWolfUnpackTool, unpackWolfGameArchives } from '../lib/wolfUnpacker';
+import type { ServerContext } from '../server/context';
+
+export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext): void {
+  app.get('/api/translate/status', (_req: Request, res: Response) => {
+    res.json({
+      active_game_dir: ctx.state.activeGameDir,
+      running: ctx.state.running,
+      done: ctx.state.done,
+      total: ctx.state.total,
+      failed_count: ctx.state.failedEntries.length,
+      logs: ctx.state.logs.slice(-120),
+    });
+  });
+
+  app.post('/api/translate/start', (req: Request, res: Response) => {
+    try {
+      if (ctx.state.running) {
+        res.status(409).json({ error: '翻譯正在執行中' });
+        return;
+      }
+      const body = ctx.sanitizePublicConfigPatch(req.body);
+      const gameDir = ctx.validateTranslatableGameDir(body.game_dir);
+      ctx.switchActiveGameIfNeeded(gameDir);
+      saveConfig(ctx.configPath, body);
+      const tCfg = ctx.buildTranslatorConfig(body);
+      if (!ctx.hasUsableApiAuth(tCfg)) {
+        res.status(400).json({ error: '請先輸入有效的主力 API Key 或備援 API Key' });
+        return;
+      }
+      ctx.runTranslationTask(body);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/translate/retry_failed', (req: Request, res: Response) => {
+    try {
+      if (ctx.state.running) {
+        res.status(409).json({ error: '翻譯正在執行中' });
+        return;
+      }
+      const body = ctx.sanitizePublicConfigPatch(req.body);
+      const gameDir = ctx.validateTranslatableGameDir(body.game_dir);
+      ctx.switchActiveGameIfNeeded(gameDir);
+      const lang = String(body.target_lang || '繁體中文').trim();
+      const scanJs = body.scan_plugins_js !== undefined ? Boolean(body.scan_plugins_js) : true;
+
+      const tCfg = ctx.buildTranslatorConfig(body);
+      if (!ctx.hasUsableApiAuth(tCfg)) {
+        res.status(400).json({ error: '請先輸入有效的主力 API Key 或備援 API Key' });
+        return;
+      }
+
+      const { entries, cache } = ctx.summarizeGameProgress(gameDir, lang, scanJs);
+      const missingEntries = entries.filter((e) => cache.get(e.text, lang) === null);
+      if (missingEntries.length === 0) {
+        res.status(400).json({ error: '此遊戲目前沒有未翻譯或失敗的句子' });
+        return;
+      }
+
+      saveConfig(ctx.configPath, body);
+      ctx.runTranslationTask(body, missingEntries);
+      res.json({ ok: true, retrying: missingEntries.length });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/translate/stop', (_req: Request, res: Response) => {
+    if (ctx.state.stopSignal) {
+      ctx.state.stopSignal.stopped = true;
+      ctx.appendLog('正在安全暫停（已完成批次已存入快取）...');
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/translate/polish_existing', (req: Request, res: Response) => {
+    try {
+      if (ctx.state.running) {
+        res.status(409).json({ error: '翻譯正在執行中' });
+        return;
+      }
+      const body = ctx.sanitizePublicConfigPatch(req.body);
+      const gameDir = ctx.validateTranslatableGameDir(body.game_dir);
+      ctx.switchActiveGameIfNeeded(gameDir);
+      saveConfig(ctx.configPath, body);
+      const tCfg = ctx.buildTranslatorConfig(body);
+      if (!ctx.hasUsableApiAuth(tCfg, true)) {
+        res.status(400).json({ error: '請先輸入有效的主力、潤色或備援 API Key' });
+        return;
+      }
+      const scanJs = body.scan_plugins_js !== undefined ? Boolean(body.scan_plugins_js) : true;
+      const entries = ctx.extractAnyEntries(gameDir, scanJs);
+      ctx.state.running = true;
+      ctx.state.done = 0;
+      ctx.state.total = entries.length;
+      const stopSignal: StopSignal = { stopped: false };
+      ctx.state.stopSignal = stopSignal;
+      ctx.appendLog(
+        `開始批量潤色已翻譯劇情文本 (風格=${tCfg.styleName || '預設風格'} | 模型=${tCfg.polishModel || tCfg.model})...`,
+      );
+
+      void (async () => {
+        const cache = ctx.getGameCache(gameDir);
+        try {
+          const cnt = await polishExistingEntries(
+            entries,
+            tCfg,
+            cache,
+            (done, total, src, dst) => {
+              ctx.state.done = done;
+              ctx.state.total = Math.max(1, total);
+              ctx.appendLog(src ? `[潤色 ${done}/${total}] ${dst.replace(/\n/g, ' ').slice(0, 65)}` : dst);
+            },
+            stopSignal,
+          );
+          ctx.appendLog(`批量潤色完成！共更新 ${cnt} 句。`);
+        } catch (err) {
+          ctx.appendLog(`批量潤色錯誤：${String(err)}`);
+        } finally {
+          cache.flush();
+          ctx.state.running = false;
+        }
+      })();
+
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/translate/retranslate_all', (req: Request, res: Response) => {
+    try {
+      if (ctx.state.running) {
+        res.status(409).json({ error: '翻譯正在執行中' });
+        return;
+      }
+      const body = ctx.sanitizePublicConfigPatch(req.body);
+      const gameDir = ctx.validateTranslatableGameDir(body.game_dir);
+      ctx.switchActiveGameIfNeeded(gameDir);
+      saveConfig(ctx.configPath, body);
+      const tCfg = ctx.buildTranslatorConfig(body);
+      if (!ctx.hasUsableApiAuth(tCfg)) {
+        res.status(400).json({ error: '請先輸入有效的主力 API Key 或備援 API Key' });
+        return;
+      }
+      const cachePath = getCachePath(gameDir);
+      if (fs.existsSync(cachePath)) {
+        const cache = ctx.getGameCache(gameDir);
+        const cleared = cache.clearLanguage(tCfg.targetLang);
+        cache.flush();
+        ctx.appendLog(`已清空本遊戲 ${cleared} 筆舊快取，準備全部重新翻譯...`);
+      }
+      ctx.runTranslationTask(body);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/patch', async (req: Request, res: Response) => {
+    try {
+      if (ctx.state.running) {
+        res.status(409).json({ error: '翻譯或潤色正在執行中，請等待完成或先點擊「暫停」後再寫回遊戲' });
+        return;
+      }
+      const body = ctx.sanitizePublicConfigPatch(req.body);
+      const gameDir = ctx.validateTranslatableGameDir(body.game_dir);
+      ctx.switchActiveGameIfNeeded(gameDir);
+      saveConfig(ctx.configPath, body);
+      const lang = String(body.target_lang || '繁體中文').trim();
+      const wrapW = Math.max(0, Number(body.wrap_width ?? 24));
+      const autoFont = body.auto_replace_font !== false;
+      const customFont = String(body.custom_font_path || '').trim();
+      const scanJs = body.scan_plugins_js !== undefined ? Boolean(body.scan_plugins_js) : true;
+
+      const cache = ctx.getGameCache(gameDir);
+      cache.flush();
+      const pollutedBlocked = cache.sanitizePolluted(lang);
+      const mapping = cache.getAllMap(lang);
+      if (Object.keys(mapping).length === 0) {
+        res.status(400).json({ error: '本遊戲快取中尚無有效翻譯資料' });
+        return;
+      }
+
+      if (ctx.isWolfTargetDir(gameDir)) {
+        const leStatus = detectLocaleEmulator(ctx.toolsDir);
+        const wolfStats = patchWolfGame(gameDir, mapping, {
+          createBackup: true,
+          targetLang: lang,
+          managedLeProcPath: leStatus.le_proc_path || undefined,
+        });
+        ctx.invalidateGameEntryCache(gameDir);
+        const summary = ctx.summarizeGameProgress(gameDir, lang, scanJs);
+        ctx.library.registerGame(gameDir, {
+          cachedCount: summary.translatedCount,
+          hasBackup: true,
+        });
+        ctx.appendLog(
+          `WOLF RPG 寫回完成：修改 ${wolfStats.files_modified} 個檔案，替換 ${wolfStats.strings_replaced} 處字串（編碼：${wolfStats.encoding_used.toUpperCase()}）` +
+            (wolfStats.locale_launcher ? `；已生成免轉區啟動檔 ${wolfStats.locale_launcher}` : '') +
+            (pollutedBlocked > 0 ? `（已攔截 ${pollutedBlocked} 句汙染內容）` : '') +
+            (summary.untranslatedCount > 0 ? `；尚有 ${summary.untranslatedCount} 句未譯` : ''),
+        );
+        res.json({
+          stats: wolfStats,
+          is_wolf: true,
+          font: {},
+          qol: {},
+          menu_hook: {},
+          polluted_blocked: pollutedBlocked,
+          untranslated_remaining: summary.untranslatedCount,
+        });
+        return;
+      }
+
+      if (ctx.isAdvTargetDir(gameDir)) {
+        const leStatus = detectLocaleEmulator(ctx.toolsDir);
+        const advStats = patchAdvGame(gameDir, mapping, {
+          createBackup: true,
+          applyLocaleFix: true,
+          managedLeProcPath: leStatus.le_proc_path || undefined,
+        });
+        ctx.invalidateGameEntryCache(gameDir);
+        const summary = ctx.summarizeGameProgress(gameDir, lang, scanJs);
+        ctx.library.registerGame(gameDir, {
+          cachedCount: summary.translatedCount,
+          hasBackup: true,
+        });
+        ctx.appendLog(
+          `ADV 寫回完成 [${advStats.engine}]：修改 ${advStats.files_modified} 個劇本檔，替換 ${advStats.strings_replaced} 處字串` +
+            (advStats.patch_xp3 ? `（已生成 ${advStats.patch_xp3}，UTF-16LE BOM 編碼）` : '') +
+            (advStats.locale_fixed ? '；已自動套用商業作免轉區／繁體字型修正' : '') +
+            (pollutedBlocked > 0 ? `（已攔截 ${pollutedBlocked} 句汙染內容）` : '') +
+            (summary.untranslatedCount > 0 ? `；尚有 ${summary.untranslatedCount} 句未譯` : ''),
+        );
+        res.json({
+          stats: advStats,
+          is_adv: true,
+          font: {},
+          qol: {},
+          menu_hook: {},
+          polluted_blocked: pollutedBlocked,
+          untranslated_remaining: summary.untranslatedCount,
+        });
+        return;
+      }
+
+      const stats = patchGame(gameDir, mapping, {
+        createBackup: true,
+        wrapWidth: wrapW,
+        scanPluginsJs: scanJs,
+      });
+
+      let fontInfo: Record<string, unknown> = {};
+      let fontWarning = '';
+      if (autoFont) {
+        try {
+          const fontPath = await ensureNotoSansTc(ctx.assetsDir, customFont);
+          fontInfo = applyTcFont(gameDir, fontPath);
+          ctx.appendLog(`已替換繁體字型：${JSON.stringify(fontInfo.replaced_files)}`);
+        } catch (fontErr) {
+          fontWarning = `字型替換略過：${fontErr instanceof Error ? fontErr.message : String(fontErr)}`;
+          ctx.appendLog(fontWarning);
+        }
+      }
+
+      let qolInfo: Record<string, unknown> = {};
+      let qolWarning = '';
+      if (body.install_qol_plugin !== false) {
+        try {
+          qolInfo = installQolPlugin(gameDir);
+          ctx.appendLog(
+            `已加入外掛：回想地圖=${String(qolInfo.recollection_map_id)}，` +
+              `安全回想開關=${String(qolInfo.safe_switch_count)} 個（已排除 ${String(qolInfo.excluded_danger_switches)} 個自動/並列事件開關）`,
+          );
+        } catch (qolErr) {
+          qolWarning = `外掛安裝略過（劇本譯文已成功寫回）：${qolErr instanceof Error ? qolErr.message : String(qolErr)}`;
+          ctx.appendLog(qolWarning);
+        }
+      }
+
+      let menuHookInfo: Record<string, unknown> = {};
+      let menuHookWarning = '';
+      if (scanJs) {
+        try {
+          const priorityMenuStrings = extractPluginMenuStrings(gameDir);
+          menuHookInfo = installMenuHookPlugin(gameDir, mapping, priorityMenuStrings);
+          ctx.appendLog(
+            `已加入選單插件 (${MENU_HOOK_PLUGIN_FILE})：執行期攔截 ${String(menuHookInfo.entry_count)} 筆硬編碼選單譯文（未改動原插件程式碼）`,
+          );
+        } catch (menuErr) {
+          menuHookWarning = `選單翻譯插件略過（劇本譯文已成功寫回）：${menuErr instanceof Error ? menuErr.message : String(menuErr)}`;
+          ctx.appendLog(menuHookWarning);
+        }
+      }
+
+      ctx.invalidateGameEntryCache(gameDir);
+      const summary = ctx.summarizeGameProgress(gameDir, lang, scanJs);
+      ctx.library.registerGame(gameDir, {
+        cachedCount: summary.translatedCount,
+        hasBackup: true,
+      });
+      ctx.appendLog(
+        `寫回完成：修改 ${stats.files_modified} 個檔案，替換 ${stats.strings_replaced} 處字串` +
+          (pollutedBlocked > 0 ? `（已攔截 ${pollutedBlocked} 句汙染內容）` : '') +
+          (summary.untranslatedCount > 0 ? `；尚有 ${summary.untranslatedCount} 句未譯` : ''),
+      );
+      res.json({
+        stats,
+        font: fontInfo,
+        qol: qolInfo,
+        menu_hook: menuHookInfo,
+        ...(fontWarning ? { font_warning: fontWarning } : {}),
+        ...(qolWarning ? { qol_warning: qolWarning } : {}),
+        ...(menuHookWarning ? { menu_hook_warning: menuHookWarning } : {}),
+        polluted_blocked: pollutedBlocked,
+        untranslated_remaining: summary.untranslatedCount,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/restore', (req: Request, res: Response) => {
+    try {
+      if (ctx.state.running) {
+        res.status(409).json({ error: '翻譯或潤色正在執行中，請先暫停後再還原遊戲備份' });
+        return;
+      }
+      const body = (req.body || {}) as Partial<AppConfig>;
+      const gameDir = ctx.validateTranslatableGameDir(body.game_dir);
+      ctx.switchActiveGameIfNeeded(gameDir);
+
+      if (ctx.isWolfTargetDir(gameDir) || hasWolfBackup(gameDir)) {
+        const wolfRes = restoreWolfGame(gameDir);
+        ctx.invalidateGameEntryCache(gameDir);
+        if (wolfRes.ok) {
+          ctx.library.registerGame(gameDir, { hasBackup: false });
+        }
+        ctx.appendLog(
+          `WOLF RPG 還原備份完成 (成功=${wolfRes.ok}, 還原檔案=${wolfRes.files_restored} 個, 移除輔助檔=${wolfRes.removed_files} 個)`,
+        );
+        res.json({
+          ok: wolfRes.ok,
+          is_wolf: true,
+          files_restored: wolfRes.files_restored,
+          removed_files: wolfRes.removed_files,
+          fonts_restored: 0,
+          qol_restored: false,
+          menu_hook_restored: false,
+        });
+        return;
+      }
+
+      if (ctx.isAdvTargetDir(gameDir) || hasAdvBackup(gameDir)) {
+        const advRes = restoreAdvGame(gameDir);
+        ctx.invalidateGameEntryCache(gameDir);
+        if (advRes.ok) {
+          ctx.library.registerGame(gameDir, { hasBackup: false });
+        }
+        ctx.appendLog(
+          `ADV 還原備份完成 (成功=${advRes.ok}, 還原劇本=${advRes.files_restored} 個, 移除補丁與轉區檔=${advRes.removed_archives} 個)`,
+        );
+        res.json({
+          ok: advRes.ok,
+          is_adv: true,
+          files_restored: advRes.files_restored,
+          removed_archives: advRes.removed_archives,
+          fonts_restored: 0,
+          qol_restored: false,
+          menu_hook_restored: false,
+        });
+        return;
+      }
+
+      const ok = restoreDataDir(gameDir);
+      const fontCnt = restoreTcFont(gameDir);
+      const qolRestored = restoreQolPlugin(gameDir);
+      const menuHookRestored = restoreMenuHookPlugin(gameDir);
+      ctx.invalidateGameEntryCache(gameDir);
+      if (ok) {
+        ctx.library.registerGame(gameDir, { hasBackup: false });
+      }
+      ctx.appendLog(
+        `還原備份完成 (JSON=${ok}, 字型還原=${fontCnt} 個, 外掛還原=${qolRestored || menuHookRestored})`,
+      );
+      res.json({
+        ok,
+        fonts_restored: fontCnt,
+        qol_restored: qolRestored,
+        menu_hook_restored: menuHookRestored,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // ---- Locale Emulator ----
+  app.get('/api/locale/status', (_req: Request, res: Response) => {
+    res.json(detectLocaleEmulator(ctx.toolsDir));
+  });
+
+  app.post('/api/locale/setup', async (req: Request, res: Response) => {
+    if (!ctx.isLocalAdmin(req)) {
+      res.status(403).json({ error: '僅限本機主機安裝轉區元件，遠端裝置無法執行' });
+      return;
+    }
+    try {
+      const result = await installLocaleEmulator(ctx.toolsDir);
+      ctx.appendLog(`已就緒 Locale Emulator 轉區元件 (${result.version})：${result.le_proc_path}`);
+      res.json({ ...result, status: detectLocaleEmulator(ctx.toolsDir) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/locale/launch', async (req: Request, res: Response) => {
+    if (!ctx.isLocalAdmin(req)) {
+      res.status(403).json({ error: '僅限本機主機啟動桌面遊戲，遠端裝置無法執行' });
+      return;
+    }
+    try {
+      const rawDir = ctx.resolveGameDir(String(req.body?.game_dir || ''));
+      if (!rawDir || !fs.existsSync(rawDir) || !fs.statSync(rawDir).isDirectory()) {
+        res.status(404).json({ error: `找不到遊戲目錄：${rawDir || '(空白)'}` });
+        return;
+      }
+      const launched = await launchGameWithLocaleEmulator(rawDir, ctx.toolsDir, { autoInstall: true });
+      ctx.appendLog(
+        launched.mode === 'direct_x64'
+          ? `已啟動 64 位元原生 Unicode 遊戲：${launched.exe_name}（無需 32 位元 LE 注入）`
+          : `已透過日本區碼 (ja-JP / CP932) 啟動遊戲：${launched.exe_name}`,
+      );
+      res.json(launched);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // ---- WOLF RPG Automatic Unpacker ----
+  app.get('/api/wolf/unpack_status', (_req: Request, res: Response) => {
+    res.json(detectWolfUnpackTool(ctx.toolsDir));
+  });
+
+  app.post('/api/wolf/unpack', async (req: Request, res: Response) => {
+    if (!ctx.isLocalAdmin(req)) {
+      res.status(403).json({ error: '僅限本機電腦執行 WOLF RPG 封包解包，遠端裝置無法執行' });
+      return;
+    }
+    if (ctx.state.running) {
+      res.status(409).json({ error: '翻譯或潤色正在執行中，請先暫停後再解包封包' });
+      return;
+    }
+    try {
+      const body = (req.body || {}) as {
+        game_dir?: string;
+        backup_archives?: boolean;
+        archive_backup_only?: boolean;
+      };
+      const rawDir = ctx.resolveGameDir(String(body.game_dir || ''));
+      if (!rawDir || !fs.existsSync(rawDir) || !fs.statSync(rawDir).isDirectory()) {
+        res.status(404).json({ error: `找不到遊戲目錄：${rawDir || '(空白)'}` });
+        return;
+      }
+      const result = await unpackWolfGameArchives(rawDir, ctx.toolsDir, {
+        backupArchives: body.backup_archives !== false,
+        archiveBackupOnly: Boolean(body.archive_backup_only),
+        onLog: ctx.appendLog,
+      });
+      ctx.invalidateGameEntryCache(rawDir);
+      res.json({
+        ...result,
+        tool_status: detectWolfUnpackTool(ctx.toolsDir),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/launch_game', (req: Request, res: Response) => {
+    const body = (req.body || {}) as { game_dir?: string };
+    const rawDir = ctx.resolveGameDir(String(body.game_dir || ''));
+    if (!rawDir || !fs.existsSync(rawDir)) {
+      res.status(404).json({ error: `找不到遊戲目錄：${rawDir || '(空白)'}` });
+      return;
+    }
+    const detectedEngine = detectEngine(rawDir);
+    if (isWolfEngine(detectedEngine) || (isAdvEngine(detectedEngine) && detectedEngine !== 'TyranoScript')) {
+      res.status(400).json({
+        error: `此作品為 ${detectedEngine} 桌面本機遊戲，無法在網頁瀏覽器直接執行；請於電腦端點擊「免轉區啟動」或遊戲資料夾內的 FapTool_免轉區啟動.bat 遊玩。`,
+      });
+      return;
+    }
+    const unityWebGl = detectRpgmEngine(rawDir) === 'Unknown' ? inspectUnityWebGlGame(rawDir) : null;
+    try {
+      findWebRoot(rawDir);
+    } catch {
+      res.status(400).json({
+        error: '此資料夾找不到 RPG Maker、TyranoScript 或 Unity WebGL 的 index.html，請確認已選擇遊戲主目錄',
+      });
+      return;
+    }
+    const entry = ctx.library.registerGame(unityWebGl ? unityWebGl.rootDir : rawDir);
+    ctx.state.lanEnabled = true;
+    res.json({
+      ok: true,
+      web_play_url: `/play/${entry.id}/`,
+    });
+  });
+
+  // ---- Export Patch ZIP & JSON ----
+  app.get('/api/export_patch_zip', async (req: Request, res: Response) => {
+    try {
+      const cfg = loadConfig(ctx.configPath);
+      const gameDir = ctx.resolveGameDir(String(req.query.game_dir || cfg.game_dir || ''));
+      if (!gameDir) {
+        res.status(400).json({ error: '未設定遊戲目錄' });
+        return;
+      }
+
+      const zip = new JSZip();
+
+      if (ctx.isWolfTargetDir(gameDir)) {
+        for (const pf of collectWolfPatchFilesForZip(gameDir)) {
+          zip.file(pf.relPath, fs.readFileSync(pf.filePath));
+        }
+      } else if (ctx.isAdvTargetDir(gameDir)) {
+        for (const pf of collectAdvPatchFilesForZip(gameDir)) {
+          zip.file(pf.relPath, fs.readFileSync(pf.filePath));
+        }
+      } else {
+        const dataDir = findDataDir(gameDir);
+        const baseDir = path.dirname(dataDir);
+
+        for (const name of fs.readdirSync(dataDir).sort()) {
+          if (name.endsWith('.json')) {
+            const jf = path.join(dataDir, name);
+            const rel = path.relative(gameDir, jf).replace(/\\/g, '/');
+            zip.file(rel, fs.readFileSync(jf));
+          }
+        }
+
+        const fontsDir = path.join(baseDir, 'fonts');
+        if (fs.existsSync(fontsDir) && fs.statSync(fontsDir).isDirectory()) {
+          for (const name of fs.readdirSync(fontsDir)) {
+            if (!name.endsWith('.bak')) {
+              const ff = path.join(fontsDir, name);
+              if (fs.statSync(ff).isFile()) {
+                zip.file(path.relative(gameDir, ff).replace(/\\/g, '/'), fs.readFileSync(ff));
+              }
+            }
+          }
+        }
+
+        const jsDir = path.join(baseDir, 'js');
+        for (const jp of [
+          path.join(jsDir, 'plugins.js'),
+          path.join(jsDir, 'plugins', 'R18Translator_QoL.js'),
+          path.join(jsDir, 'plugins', MENU_HOOK_PLUGIN_FILE),
+        ]) {
+          if (fs.existsSync(jp) && fs.statSync(jp).isFile()) {
+            zip.file(path.relative(gameDir, jp).replace(/\\/g, '/'), fs.readFileSync(jp));
+          }
+        }
+      }
+
+      const zipBytes = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+      const rj = extractRjCode(gameDir);
+      const patchName = rj ? `${rj}_patch.zip` : 'patch.zip';
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${patchName}"`);
+      res.send(zipBytes);
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.get('/api/export_json', (req: Request, res: Response) => {
+    const cfg = loadConfig(ctx.configPath);
+    const gameDir = ctx.resolveGameDir(String(req.query.game_dir || cfg.game_dir || ''));
+    if (!gameDir) {
+      res.status(400).json({ error: '未設定遊戲目錄' });
+      return;
+    }
+    const cachePath = getCachePath(gameDir);
+    if (!fs.existsSync(cachePath)) {
+      res.status(400).json({ error: '此遊戲尚無翻譯快取' });
+      return;
+    }
+    const cache = ctx.getGameCache(gameDir);
+    cache.flush();
+    const mapping = cache.getAllMap(String(cfg.target_lang || '繁體中文'));
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="translations_export.json"');
+    res.send(JSON.stringify(mapping, null, 2));
+  });
+}

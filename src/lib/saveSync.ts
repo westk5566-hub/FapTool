@@ -9,8 +9,8 @@ import path from 'node:path';
 import { findWebRoot } from './library';
 import { detectRpgmEngine } from './rpgmParser';
 
-const SAFE_SLOT_RE = /^[a-zA-Z0-9_-]{1,48}$/;
-export const MAX_SAVE_PAYLOAD_BYTES = 4 * 1024 * 1024; // 4 MB safety cap per save slot
+const SAFE_SLOT_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+export const MAX_SAVE_PAYLOAD_BYTES = 16 * 1024 * 1024; // 16 MB safety cap per save slot
 
 export function isValidSavePayload(data: unknown): data is string {
   if (typeof data !== 'string') return false;
@@ -43,22 +43,161 @@ export function getSaveExtension(engine: string): '.rpgsave' | '.rmmzsave' {
   return engine === 'MV' ? '.rpgsave' : '.rmmzsave';
 }
 
-export function resolveSaveDir(gameDir: string): {
+function findCaseInsensitiveSaveDir(baseDir: string): string {
+  const exact = path.resolve(baseDir, 'save');
+  if (fs.existsSync(exact)) return exact;
+  try {
+    if (fs.existsSync(baseDir) && fs.statSync(baseDir).isDirectory()) {
+      for (const name of fs.readdirSync(baseDir)) {
+        if (name.toLowerCase() === 'save') {
+          const cand = path.resolve(baseDir, name);
+          if (fs.statSync(cand).isDirectory()) return cand;
+        }
+      }
+    }
+  } catch {
+    // Ignore read errors
+  }
+  return exact;
+}
+
+function resolvePackageMainDir(gameDir: string): string | null {
+  try {
+    const pkgPath = path.resolve(gameDir, 'package.json');
+    if (!fs.existsSync(pkgPath) || !fs.statSync(pkgPath).isFile()) return null;
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+    const mainRel = typeof pkg.main === 'string' ? pkg.main.trim() : '';
+    if (!mainRel) return null;
+    const resolvedMain = path.resolve(gameDir, mainRel);
+    const normGame = path.resolve(gameDir);
+    if (!resolvedMain.startsWith(normGame + path.sep) && resolvedMain !== normGame) return null;
+    const mainDir = path.dirname(resolvedMain);
+    if (fs.existsSync(mainDir) && fs.statSync(mainDir).isDirectory()) {
+      return mainDir;
+    }
+  } catch {
+    // Non-fatal
+  }
+  return null;
+}
+
+function inspectSaveDirStats(saveDir: string, ext: string): { exists: boolean; count: number; latestMtimeMs: number } {
+  if (!fs.existsSync(saveDir)) return { exists: false, count: 0, latestMtimeMs: 0 };
+  let isDir = false;
+  try {
+    isDir = fs.statSync(saveDir).isDirectory();
+  } catch {
+    return { exists: false, count: 0, latestMtimeMs: 0 };
+  }
+  if (!isDir) return { exists: false, count: 0, latestMtimeMs: 0 };
+  let count = 0;
+  let latestMtimeMs = 0;
+  const lowExt = ext.toLowerCase();
+  try {
+    for (const fileName of fs.readdirSync(saveDir)) {
+      if (!fileName.toLowerCase().endsWith(lowExt)) continue;
+      const slot = fileName.slice(0, -ext.length);
+      if (!SAFE_SLOT_RE.test(slot)) continue;
+      try {
+        const st = fs.statSync(path.resolve(saveDir, fileName));
+        if (!st.isFile()) continue;
+        count++;
+        if (st.mtimeMs > latestMtimeMs) latestMtimeMs = st.mtimeMs;
+      } catch {
+        // Skip unreadable
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return { exists: true, count, latestMtimeMs };
+}
+
+export function resolveSaveLocations(gameDir: string): {
   saveDir: string;
+  mirrorDirs: string[];
+  allCandidateDirs: string[];
   engine: 'MV' | 'MZ';
   ext: '.rpgsave' | '.rmmzsave';
 } {
   const engineRaw = detectRpgmEngine(gameDir);
   const engine: 'MV' | 'MZ' = engineRaw === 'MV' ? 'MV' : 'MZ';
   const ext = getSaveExtension(engine);
-  const webRoot = findWebRoot(gameDir);
-  // RPG Maker MZ stores saves at <gameDir>/save/; MV stores saves at <gameDir>/www/save/ (or <gameDir>/save/ if already present)
-  const webSave = path.resolve(webRoot, 'save');
-  const rootSave = path.resolve(gameDir, 'save');
-  if (engine === 'MV' && !fs.existsSync(webSave) && fs.existsSync(rootSave)) {
-    return { saveDir: rootSave, engine, ext };
+  const normGameDir = path.resolve(gameDir);
+  let webRoot = normGameDir;
+  try {
+    webRoot = path.resolve(findWebRoot(normGameDir));
+  } catch {
+    webRoot = normGameDir;
   }
-  return { saveDir: webSave, engine, ext };
+
+  const baseCandidates: string[] = [];
+  const addBase = (dir: string | null) => {
+    if (!dir) return;
+    const r = path.resolve(dir);
+    if (!baseCandidates.includes(r)) baseCandidates.push(r);
+  };
+
+  // NW.js (Game.exe) resolves save/ from path.dirname(process.mainModule.filename), i.e. package.json's `main`
+  const pkgMainDir = resolvePackageMainDir(normGameDir);
+  addBase(pkgMainDir);
+  addBase(webRoot);
+  addBase(normGameDir);
+  if (path.basename(normGameDir).toLowerCase() === 'www') {
+    addBase(path.dirname(normGameDir));
+  }
+
+  const candidateDirs: string[] = [];
+  for (const base of baseCandidates) {
+    const sDir = findCaseInsensitiveSaveDir(base);
+    if (!candidateDirs.includes(sDir)) candidateDirs.push(sDir);
+  }
+
+  // Pick the directory that actively holds the newest PC save files; otherwise prefer package.json main -> webRoot -> gameDir
+  let primaryDir = candidateDirs[0] || path.resolve(webRoot, 'save');
+  let bestCount = -1;
+  let bestMtime = -1;
+
+  for (const dir of candidateDirs) {
+    const stats = inspectSaveDirStats(dir, ext);
+    if (stats.count > 0 && (stats.latestMtimeMs > bestMtime || (stats.latestMtimeMs === bestMtime && stats.count > bestCount))) {
+      bestMtime = stats.latestMtimeMs;
+      bestCount = stats.count;
+      primaryDir = dir;
+    }
+  }
+
+  // If no candidate dir has save files yet, prefer the first one that already exists on disk (or fallback to pkgMain/webRoot)
+  if (bestCount <= 0) {
+    const firstExisting = candidateDirs.find((d) => {
+      try {
+        return fs.existsSync(d) && fs.statSync(d).isDirectory();
+      } catch {
+        return false;
+      }
+    });
+    if (firstExisting) {
+      primaryDir = firstExisting;
+    }
+  }
+
+  const mirrorDirs = candidateDirs.filter((d) => d !== primaryDir);
+  return {
+    saveDir: primaryDir,
+    mirrorDirs,
+    allCandidateDirs: candidateDirs,
+    engine,
+    ext,
+  };
+}
+
+export function resolveSaveDir(gameDir: string): {
+  saveDir: string;
+  engine: 'MV' | 'MZ';
+  ext: '.rpgsave' | '.rmmzsave';
+} {
+  const { saveDir, engine, ext } = resolveSaveLocations(gameDir);
+  return { saveDir, engine, ext };
 }
 
 export function validateSaveSlotName(slot: string): string {
@@ -79,6 +218,32 @@ function resolveSlotFilePath(saveDir: string, slot: string, ext: string): string
   return resolved;
 }
 
+function findExistingSlotFile(saveDir: string, slot: string, ext: string): string | null {
+  const exact = resolveSlotFilePath(saveDir, slot, ext);
+  if (fs.existsSync(exact)) {
+    try {
+      if (fs.statSync(exact).isFile()) return exact;
+    } catch {
+      return null;
+    }
+  }
+  if (!fs.existsSync(saveDir)) return null;
+  const want = `${validateSaveSlotName(slot)}${ext}`.toLowerCase();
+  try {
+    for (const fileName of fs.readdirSync(saveDir)) {
+      if (fileName.toLowerCase() === want) {
+        const full = path.resolve(saveDir, fileName);
+        if (full.startsWith(path.resolve(saveDir) + path.sep) && fs.statSync(full).isFile()) {
+          return full;
+        }
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
 export function listSaveSlots(gameDir: string): {
   engine: 'MV' | 'MZ';
   ext: '.rpgsave' | '.rmmzsave';
@@ -86,62 +251,84 @@ export function listSaveSlots(gameDir: string): {
   slots: SaveSlotMeta[];
   latestMtimeMs: number;
 } {
-  const { saveDir, engine, ext } = resolveSaveDir(gameDir);
-  const slots: SaveSlotMeta[] = [];
-  let latestMtimeMs = 0;
+  const { saveDir, allCandidateDirs, engine, ext } = resolveSaveLocations(gameDir);
+  const slotMap = new Map<string, SaveSlotMeta>();
+  const lowExt = ext.toLowerCase();
 
-  if (fs.existsSync(saveDir) && fs.statSync(saveDir).isDirectory()) {
-    for (const fileName of fs.readdirSync(saveDir).sort()) {
-      if (!fileName.endsWith(ext)) continue;
+  for (const dir of allCandidateDirs) {
+    if (!fs.existsSync(dir)) continue;
+    let isDir = false;
+    try {
+      isDir = fs.statSync(dir).isDirectory();
+    } catch {
+      continue;
+    }
+    if (!isDir) continue;
+    const normDir = path.resolve(dir);
+    for (const fileName of fs.readdirSync(normDir).sort()) {
+      if (!fileName.toLowerCase().endsWith(lowExt)) continue;
       const slot = fileName.slice(0, -ext.length);
       if (!SAFE_SLOT_RE.test(slot)) continue;
-      const fullPath = path.resolve(saveDir, fileName);
-      if (!fullPath.startsWith(path.resolve(saveDir) + path.sep)) continue;
+      const fullPath = path.resolve(normDir, fileName);
+      if (!fullPath.startsWith(normDir + path.sep)) continue;
       try {
         const st = fs.statSync(fullPath);
         if (!st.isFile()) continue;
-        slots.push({ slot, fileName, size: st.size, mtimeMs: st.mtimeMs });
-        if (st.mtimeMs > latestMtimeMs) latestMtimeMs = st.mtimeMs;
+        const prev = slotMap.get(slot);
+        if (!prev || st.mtimeMs > prev.mtimeMs) {
+          slotMap.set(slot, { slot, fileName, size: st.size, mtimeMs: st.mtimeMs });
+        }
       } catch {
         // Skip unreadable entry
       }
     }
   }
 
+  const slots = Array.from(slotMap.values()).sort((a, b) => a.slot.localeCompare(b.slot));
+  let latestMtimeMs = 0;
+  for (const s of slots) {
+    if (s.mtimeMs > latestMtimeMs) latestMtimeMs = s.mtimeMs;
+  }
+
   return { engine, ext, saveDir, slots, latestMtimeMs };
 }
 
 export function readSaveSlot(gameDir: string, slot: string): SaveSlotData | null {
-  const { saveDir, ext } = resolveSaveDir(gameDir);
-  const filePath = resolveSlotFilePath(saveDir, slot, ext);
-  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-    return null;
+  const { allCandidateDirs, ext } = resolveSaveLocations(gameDir);
+  const safeSlot = validateSaveSlotName(slot);
+  let best: SaveSlotData | null = null;
+
+  for (const dir of allCandidateDirs) {
+    const filePath = findExistingSlotFile(dir, safeSlot, ext);
+    if (!filePath) continue;
+    try {
+      const st = fs.statSync(filePath);
+      if (!st.isFile()) continue;
+      const data = fs.readFileSync(filePath, 'utf8');
+      if (!isValidSavePayload(data)) continue;
+      if (!best || st.mtimeMs > best.mtimeMs) {
+        best = {
+          slot: safeSlot,
+          fileName: path.basename(filePath),
+          size: st.size,
+          mtimeMs: st.mtimeMs,
+          data,
+        };
+      }
+    } catch {
+      // Skip unreadable candidate
+    }
   }
-  const st = fs.statSync(filePath);
-  const data = fs.readFileSync(filePath, 'utf8');
-  if (!isValidSavePayload(data)) {
-    return null;
-  }
-  return {
-    slot: validateSaveSlotName(slot),
-    fileName: path.basename(filePath),
-    size: st.size,
-    mtimeMs: st.mtimeMs,
-    data,
-  };
+  return best;
 }
 
 export function readSaveBundle(gameDir: string): SaveBundle {
   const meta = listSaveSlots(gameDir);
   const slots: Record<string, SaveSlotData> = {};
   for (const item of meta.slots) {
-    const filePath = resolveSlotFilePath(meta.saveDir, item.slot, meta.ext);
-    try {
-      const data = fs.readFileSync(filePath, 'utf8');
-      if (!isValidSavePayload(data)) continue;
-      slots[item.slot] = { ...item, data };
-    } catch {
-      // Skip unreadable file
+    const rec = readSaveSlot(gameDir, item.slot);
+    if (rec) {
+      slots[item.slot] = rec;
     }
   }
   return {
@@ -154,23 +341,55 @@ export function readSaveBundle(gameDir: string): SaveBundle {
   };
 }
 
+function writeAtomicSaveFile(filePath: string, data: string): fs.Stats {
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+  fs.writeFileSync(tmpPath, data, 'utf8');
+  try {
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    // Windows fallback if file is transiently scanned by AV or opened by NW.js
+    try {
+      fs.writeFileSync(filePath, data, 'utf8');
+    } finally {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+  }
+  return fs.statSync(filePath);
+}
+
 export function writeSaveSlot(gameDir: string, slot: string, data: string): SaveSlotMeta {
   if (!isValidSavePayload(data)) {
     throw new Error('存檔內容格式錯誤或為空白');
   }
   const byteLen = Buffer.byteLength(data, 'utf8');
   if (byteLen > MAX_SAVE_PAYLOAD_BYTES) {
-    throw new Error('存檔資料超過大小上限 (4MB)');
+    throw new Error('存檔資料超過大小上限 (16MB)');
   }
-  const { saveDir, ext } = resolveSaveDir(gameDir);
+  const { saveDir, mirrorDirs, ext } = resolveSaveLocations(gameDir);
+  const safeSlot = validateSaveSlotName(slot);
   fs.mkdirSync(saveDir, { recursive: true });
-  const filePath = resolveSlotFilePath(saveDir, slot, ext);
-  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpPath, data, 'utf8');
-  fs.renameSync(tmpPath, filePath);
-  const st = fs.statSync(filePath);
+  const filePath = resolveSlotFilePath(saveDir, safeSlot, ext);
+  const st = writeAtomicSaveFile(filePath, data);
+
+  // Mirror to any OTHER existing save folder (e.g. MV games where both <game>/www/save and <game>/save exist)
+  // so launching Game.exe directly from the PC folder ALWAYS reads the exact same latest save.
+  for (const extraDir of mirrorDirs) {
+    try {
+      if (fs.existsSync(extraDir) && fs.statSync(extraDir).isDirectory()) {
+        const extraPath = resolveSlotFilePath(extraDir, safeSlot, ext);
+        writeAtomicSaveFile(extraPath, data);
+      }
+    } catch {
+      // Non-fatal mirror failure
+    }
+  }
+
   return {
-    slot: validateSaveSlotName(slot),
+    slot: safeSlot,
     fileName: path.basename(filePath),
     size: st.size,
     mtimeMs: st.mtimeMs,
@@ -178,11 +397,21 @@ export function writeSaveSlot(gameDir: string, slot: string, data: string): Save
 }
 
 export function deleteSaveSlot(gameDir: string, slot: string): boolean {
-  const { saveDir, ext } = resolveSaveDir(gameDir);
-  const filePath = resolveSlotFilePath(saveDir, slot, ext);
-  if (!fs.existsSync(filePath)) return false;
-  fs.unlinkSync(filePath);
-  return true;
+  const { allCandidateDirs, ext } = resolveSaveLocations(gameDir);
+  const safeSlot = validateSaveSlotName(slot);
+  let removed = false;
+  for (const dir of allCandidateDirs) {
+    const filePath = findExistingSlotFile(dir, safeSlot, ext);
+    if (filePath) {
+      try {
+        fs.unlinkSync(filePath);
+        removed = true;
+      } catch {
+        // Ignore
+      }
+    }
+  }
+  return removed;
 }
 
 /**
@@ -486,15 +715,78 @@ export function renderSaveSyncBridgeJs(
   });
 
   function mvIdToSlot(savefileId) {
+    if (typeof savefileId === "string") {
+      var trimmed = savefileId.trim();
+      var cleaned = trimmed.replace(/^RPG\\s+/i, "").replace(/\\s+/g, "_").toLowerCase();
+      if (cleaned === "config" || cleaned === "global") return cleaned;
+      if (/^file\\d+$/.test(cleaned)) return cleaned;
+      var s = sanitizeSlot(trimmed);
+      if (s) return s;
+    }
     if (savefileId === -1) return "config";
     if (savefileId === 0) return "global";
+    if (typeof savefileId === "number" && savefileId < -1) {
+      try {
+        var SM = window.StorageManager;
+        if (SM && typeof SM.webStorageKey === "function") {
+          var keyStr = String(SM.webStorageKey(savefileId) || "").trim();
+          var m = /^RPG\\s+([a-zA-Z0-9_-]+)$/i.exec(keyStr);
+          if (m && m[1]) return m[1].toLowerCase();
+        }
+      } catch (_) {}
+      return "slot_" + String(Math.abs(savefileId));
+    }
     return "file" + String(savefileId);
   }
 
   function sanitizeSlot(name) {
-    var s = String(name || "").trim().replace(/^rmmzsave\.[^.]+\./i, "");
-    if (!/^[a-zA-Z0-9_-]{1,48}$/.test(s)) return "";
+    var s = String(name || "").trim().replace(/^rmmzsave\\.[^.]+\\./i, "");
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(s)) return "";
     return s;
+  }
+
+  var bootedSyncDone = false;
+  var lastHostMetaMtime = 0;
+  var lastHostMetaCount = -1;
+  var lastFocusSyncAt = 0;
+  var KEEPALIVE_SAFE_LIMIT = 48 * 1024; // Browsers reject fetch({ keepalive: true }) above 64 KiB!
+
+  function refreshGameSaveCaches() {
+    syncForageKeys();
+    try {
+      var DM = window.DataManager;
+      var SM = window.StorageManager;
+      var SceneMgr = window.SceneManager;
+      var hasDataSys = Boolean(window.$dataSystem);
+
+      // RPG Maker MZ caches DataManager._globalInfo once at boot; reload it so PC saves appear immediately
+      if (DM && typeof DM.loadGlobalInfo === "function" && SM && typeof SM.saveToForage === "function" && hasDataSys) {
+        try {
+          var p = DM.loadGlobalInfo();
+          if (p && typeof p.then === "function") {
+            p.then(function () { refreshActiveSaveSceneUi(); }).catch(function () {});
+          } else {
+            refreshActiveSaveSceneUi();
+          }
+          return;
+        } catch (_) {}
+      }
+      refreshActiveSaveSceneUi();
+    } catch (_) {}
+  }
+
+  function refreshActiveSaveSceneUi() {
+    try {
+      var SceneMgr = window.SceneManager;
+      var scene = SceneMgr && SceneMgr._scene;
+      if (!scene) return;
+      if (scene._commandWindow && typeof scene._commandWindow.refresh === "function") {
+        scene._commandWindow.refresh();
+      }
+      if (scene._listWindow && typeof scene._listWindow.refresh === "function") {
+        scene._listWindow.refresh();
+      }
+    } catch (_) {}
   }
 
   // Synchronous initial hydrate so Host saves exist before SceneManager boots
@@ -518,9 +810,11 @@ export function renderSaveSyncBridgeJs(
         }
         hydratedFromHost = true;
         applyBundle(payload, true);
+        bootedSyncDone = true;
         return true;
       }
     } catch (_) {}
+    bootedSyncDone = true;
     return false;
   }
 
@@ -528,11 +822,14 @@ export function renderSaveSyncBridgeJs(
     if (!payload || !payload.slots) return;
     if (INSTANCE_ID && payload.instanceId && payload.instanceId !== INSTANCE_ID) return;
     var incoming = payload.slots;
+    var changed = false;
+
     if (replaceMissing) {
       var oldKeys = Object.keys(slotStore);
       for (var r = 0; r < oldKeys.length; r++) {
         if (!incoming[oldKeys[r]] && !pendingOps[oldKeys[r]]) {
           delete slotStore[oldKeys[r]];
+          changed = true;
         }
       }
     }
@@ -544,13 +841,27 @@ export function renderSaveSyncBridgeJs(
       var rec = incoming[k];
       if (!rec || !isValidPayload(rec.data)) continue;
       var cur = slotStore[k];
-      if (!cur || (rec.mtimeMs || 0) >= (cur.mtimeMs || 0)) {
-        slotStore[k] = { data: rec.data, mtimeMs: rec.mtimeMs || Date.now() };
+      var incomingMtime = Number(rec.mtimeMs || 0);
+      var curMtime = cur ? Number(cur.serverMtimeMs || cur.mtimeMs || 0) : 0;
+      if (!cur || incomingMtime >= curMtime || cur.data !== rec.data) {
+        if (!cur || cur.data !== rec.data) changed = true;
+        slotStore[k] = {
+          data: rec.data,
+          mtimeMs: incomingMtime || Date.now(),
+          serverMtimeMs: incomingMtime
+        };
       }
     }
+    if (typeof payload.latestMtimeMs === "number") {
+      lastHostMetaMtime = payload.latestMtimeMs;
+    }
+    lastHostMetaCount = Object.keys(slotStore).length;
     syncForageKeys();
+    if (changed && bootedSyncDone) {
+      refreshGameSaveCaches();
+    }
     lastSyncedAt = Date.now();
-    notifyHost("synced", "已同步主機端 " + Object.keys(slotStore).length + " 個存檔");
+    notifyHost("synced", "已與電腦同步 " + Object.keys(slotStore).length + " 個存檔");
   }
 
   function pullBundleAsync() {
@@ -580,15 +891,53 @@ export function renderSaveSyncBridgeJs(
       });
   }
 
-  function pushSlotToPc(slot, data) {
+  function checkHostUpdatesLight() {
+    if (revoked || syncing || Object.keys(pendingOps).length > 0) return Promise.resolve(false);
+    if (typeof fetch !== "function") return Promise.resolve(false);
+    return fetch(API_BASE, {
+      method: "GET",
+      credentials: "same-origin",
+      headers: buildHeaders()
+    })
+      .then(function (res) {
+        if (res.status === 401) {
+          handleRevoked();
+          return null;
+        }
+        return res.ok ? res.json() : null;
+      })
+      .then(function (meta) {
+        if (!meta) return false;
+        var hostMtime = Number(meta.latestMtimeMs || 0);
+        var hostCount = Array.isArray(meta.slots) ? meta.slots.length : 0;
+        if (hostMtime > lastHostMetaMtime || hostCount !== lastHostMetaCount) {
+          return pullBundleAsync();
+        }
+        return false;
+      })
+      .catch(function () {
+        return false;
+      });
+  }
+
+  function pushSlotToPc(slot, data, opts) {
     if (revoked) return Promise.resolve(false);
     var safeSlot = sanitizeSlot(slot);
     if (!safeSlot || !isValidPayload(data)) return Promise.resolve(false);
-    var prevMtime = slotStore[safeSlot] ? (slotStore[safeSlot].mtimeMs || 0) : 0;
-    slotStore[safeSlot] = { data: data, mtimeMs: Date.now() };
+    var prevServerMtime = slotStore[safeSlot] ? Number(slotStore[safeSlot].serverMtimeMs || 0) : 0;
+    slotStore[safeSlot] = {
+      data: data,
+      mtimeMs: Date.now(),
+      serverMtimeMs: prevServerMtime
+    };
     syncForageKeys();
-    pendingOps[safeSlot] = { op: "put", data: data, baseMtimeMs: prevMtime };
-    notifyHost("syncing", "正在同步存檔 " + safeSlot + " 至主機...");
+    pendingOps[safeSlot] = {
+      op: "put",
+      data: data,
+      baseMtimeMs: prevServerMtime,
+      force: opts && opts.force !== undefined ? Boolean(opts.force) : true
+    };
+    notifyHost("syncing", "正在寫回電腦存檔 " + safeSlot + "...");
     return flushPending();
   }
 
@@ -599,7 +948,7 @@ export function renderSaveSyncBridgeJs(
     delete slotStore[safeSlot];
     syncForageKeys();
     pendingOps[safeSlot] = { op: "del" };
-    notifyHost("syncing", "正在同步刪除存檔 " + safeSlot + "...");
+    notifyHost("syncing", "正在同步刪除電腦存檔 " + safeSlot + "...");
     return flushPending();
   }
 
@@ -619,25 +968,39 @@ export function renderSaveSyncBridgeJs(
         var task = pendingOps[slot];
         if (!task) return;
         if (task.op === "put") {
-          return fetch(API_BASE + "/" + encodeURIComponent(slot), {
+          var latestServerMtime = (slotStore[slot] && slotStore[slot].serverMtimeMs) ? slotStore[slot].serverMtimeMs : (task.baseMtimeMs || 0);
+          var bodyStr = JSON.stringify({
+            data: task.data,
+            baseMtimeMs: latestServerMtime,
+            force: Boolean(task.force)
+          });
+          var fetchOpts = {
             method: "PUT",
             credentials: "same-origin",
-            keepalive: true,
             headers: buildHeaders({ "Content-Type": "application/json" }),
-            body: JSON.stringify({ data: task.data, baseMtimeMs: task.baseMtimeMs || 0 })
-          }).then(function (res) {
+            body: bodyStr
+          };
+          // Only attach keepalive for small payloads (< 48 KiB) so large RPG Maker saves never fail Chrome/Safari's 64 KiB keepalive cap!
+          if (bodyStr.length <= KEEPALIVE_SAFE_LIMIT) {
+            fetchOpts.keepalive = true;
+          }
+          return fetch(API_BASE + "/" + encodeURIComponent(slot), fetchOpts).then(function (res) {
             if (res.status === 401) {
               handleRevoked();
               throw new Error("REVOKED");
             }
             if (res.status === 409) {
-              // Another device saved newer data on this slot — keep host's newer copy instead of clobbering
               return res.json().then(function (conflict) {
                 if (pendingOps[slot] === task) delete pendingOps[slot];
                 if (conflict && conflict.latest && typeof conflict.latest.data === "string") {
-                  slotStore[slot] = { data: conflict.latest.data, mtimeMs: conflict.latest.mtimeMs || Date.now() };
+                  slotStore[slot] = {
+                    data: conflict.latest.data,
+                    mtimeMs: conflict.latest.mtimeMs || Date.now(),
+                    serverMtimeMs: conflict.latest.mtimeMs || 0
+                  };
+                  refreshGameSaveCaches();
                 }
-                notifyHost("synced", "偵測到主機已有更新存檔，已保留最新版本避免覆蓋");
+                notifyHost("synced", "偵測到電腦端已有更新存檔，已保留最新版本");
               });
             }
             if (!res.ok) throw new Error("HTTP " + res.status);
@@ -645,7 +1008,10 @@ export function renderSaveSyncBridgeJs(
               if (pendingOps[slot] === task) delete pendingOps[slot];
               if (slotStore[slot] && meta && meta.mtimeMs) {
                 slotStore[slot].mtimeMs = meta.mtimeMs;
+                slotStore[slot].serverMtimeMs = meta.mtimeMs;
+                if (meta.mtimeMs > lastHostMetaMtime) lastHostMetaMtime = meta.mtimeMs;
               }
+              lastHostMetaCount = Object.keys(slotStore).length;
             });
           });
         } else {
@@ -661,6 +1027,7 @@ export function renderSaveSyncBridgeJs(
             }
             if (!res.ok && res.status !== 404) throw new Error("HTTP " + res.status);
             if (pendingOps[slot] === task) delete pendingOps[slot];
+            lastHostMetaCount = Object.keys(slotStore).length;
           });
         }
       });
@@ -672,17 +1039,59 @@ export function renderSaveSyncBridgeJs(
         activeFlushPromise = null;
         if (revoked) return false;
         lastSyncedAt = Date.now();
-        notifyHost("synced", "存檔已自動寫回主機");
+        notifyHost("synced", "存檔已自動寫回電腦資料夾");
         if (Object.keys(pendingOps).length > 0) return flushPending();
         return true;
       })
       .catch(function () {
         syncing = false;
         activeFlushPromise = null;
-        if (!revoked) notifyHost("offline", "待重新連線後自動補傳至主機");
+        if (!revoked) notifyHost("offline", "待重新連線後自動補傳至電腦");
         return false;
       });
     return activeFlushPromise;
+  }
+
+  function flushPendingOnUnload() {
+    if (revoked) return;
+    var slots = Object.keys(pendingOps);
+    if (slots.length === 0) return;
+    for (var i = 0; i < slots.length; i++) {
+      var slot = slots[i];
+      var task = pendingOps[slot];
+      if (!task) continue;
+      try {
+        var url = API_BASE + "/" + encodeURIComponent(slot);
+        if (task.op === "put") {
+          var bodyStr = JSON.stringify({ data: task.data, baseMtimeMs: 0, force: true });
+          if (bodyStr.length <= KEEPALIVE_SAFE_LIMIT && typeof fetch === "function") {
+            fetch(url, {
+              method: "PUT",
+              credentials: "same-origin",
+              keepalive: true,
+              headers: buildHeaders({ "Content-Type": "application/json" }),
+              body: bodyStr
+            }).catch(function () {});
+          } else if (typeof XMLHttpRequest === "function") {
+            var xhr = new XMLHttpRequest();
+            xhr.open("PUT", url, false);
+            xhr.setRequestHeader("Content-Type", "application/json");
+            xhr.setRequestHeader("X-Requested-With", "FapTool");
+            if (INSTANCE_ID) xhr.setRequestHeader("X-FapTool-Instance", INSTANCE_ID);
+            xhr.send(bodyStr);
+          }
+          delete pendingOps[slot];
+        } else if (task.op === "del" && typeof fetch === "function") {
+          fetch(url, {
+            method: "DELETE",
+            credentials: "same-origin",
+            keepalive: true,
+            headers: buildHeaders()
+          }).catch(function () {});
+          delete pendingOps[slot];
+        }
+      } catch (_) {}
+    }
   }
 
   function syncForageKeys() {
@@ -695,7 +1104,13 @@ export function renderSaveSyncBridgeJs(
         var slots = Object.keys(slotStore);
         for (var i = 0; i < slots.length; i++) {
           if (slotStore[slots[i]] && isValidPayload(slotStore[slots[i]].data)) {
-            nextKeys.push(SM.forageKey(slots[i]));
+            try {
+              var fk = SM.forageKey(slots[i]);
+              if (fk) nextKeys.push(fk);
+            } catch (_) {
+              // $dataSystem may still be null during early Scene_Boot; retry safely later
+              return;
+            }
           }
         }
         SM._forageKeys = nextKeys;
@@ -704,14 +1119,20 @@ export function renderSaveSyncBridgeJs(
   }
 
   function installStorageHooks() {
-    if (typeof window.StorageManager === "undefined" || window.StorageManager.__faptoolHooked) {
+    var SM = window.StorageManager;
+    if (!SM || SM.__faptoolHooked) {
+      return Boolean(SM && SM.__faptoolHooked);
+    }
+    var isMz = typeof SM.saveToForage === "function" || typeof SM.saveZip === "function";
+    var isMv = typeof SM.saveToWebStorage === "function" && typeof SM.loadFromWebStorage === "function";
+    // Ignore the browser's built-in Web Storage API window.StorageManager constructor before RPG Maker loads!
+    if (!isMz && !isMv) {
       return false;
     }
-    var SM = window.StorageManager;
     SM.__faptoolHooked = true;
 
     // RPG Maker MZ uses forage / saveZip / loadZip (Promise-based)
-    if (typeof SM.saveToForage === "function" || typeof SM.saveZip === "function") {
+    if (isMz) {
       var origSaveToForage = typeof SM.saveToForage === "function" ? SM.saveToForage.bind(SM) : null;
       var origLoadFromForage = typeof SM.loadFromForage === "function" ? SM.loadFromForage.bind(SM) : null;
       var origForageExists = typeof SM.forageExists === "function" ? SM.forageExists.bind(SM) : null;
@@ -731,7 +1152,7 @@ export function renderSaveSyncBridgeJs(
 
       SM.saveToForage = function (saveName, zip) {
         var slot = sanitizeSlot(saveName);
-        var syncP = slot && isValidPayload(zip) ? pushSlotToPc(slot, zip) : Promise.resolve(true);
+        var syncP = slot && isValidPayload(zip) ? pushSlotToPc(slot, zip, { force: true }) : Promise.resolve(true);
         var localP = origSaveToForage && isValidPayload(zip)
           ? origSaveToForage(saveName, zip).catch(function () { return true; })
           : Promise.resolve(true);
@@ -753,6 +1174,7 @@ export function renderSaveSyncBridgeJs(
       };
 
       SM.forageExists = function (saveName) {
+        syncForageKeys();
         var slot = sanitizeSlot(saveName);
         if (slot && slotStore[slot] && isValidPayload(slotStore[slot].data)) return true;
         if (hydratedFromHost) return false;
@@ -770,7 +1192,7 @@ export function renderSaveSyncBridgeJs(
     }
 
     // RPG Maker MV uses synchronous webStorage methods
-    if (typeof SM.saveToWebStorage === "function" && typeof SM.loadFromWebStorage === "function") {
+    if (isMv) {
       var origMvSave = SM.saveToWebStorage.bind(SM);
       var origMvLoad = SM.loadFromWebStorage.bind(SM);
       var origMvExists = typeof SM.webStorageExists === "function" ? SM.webStorageExists.bind(SM) : null;
@@ -790,7 +1212,7 @@ export function renderSaveSyncBridgeJs(
           }
         } catch (_) {}
         if (isValidPayload(compressed)) {
-          pushSlotToPc(slot, compressed);
+          pushSlotToPc(slot, compressed, { force: true });
         }
       };
 
@@ -837,8 +1259,10 @@ export function renderSaveSyncBridgeJs(
     return true;
   }
 
-  // Hydrate immediately before RPG Maker scripts execute
-  pullBundleSync();
+  // Hydrate immediately before RPG Maker scripts execute (fall back to async fetch if sync XHR is unavailable)
+  if (!pullBundleSync()) {
+    pullBundleAsync();
+  }
 
   // Defense-in-depth for RPG Maker MV/MZ: if js/plugins.js fails to load over the network,
   // throws before assigning $plugins, or is missing from a cached index.html, recover $plugins
@@ -910,7 +1334,8 @@ export function renderSaveSyncBridgeJs(
 
   function tryAttachAllBootHooks() {
     if (!paramGuardReady) paramGuardReady = installPluginParamGuard();
-    if (!storageReady) storageReady = installStorageHooks();
+    // Always re-verify StorageManager in case a late script replaced it
+    storageReady = installStorageHooks();
     if (!errHooksReady) errHooksReady = installEarlyErrorHooks();
     return storageReady && errHooksReady && paramGuardReady;
   }
@@ -923,14 +1348,21 @@ export function renderSaveSyncBridgeJs(
         }
       };
       document.addEventListener("load", onCaptureLoad, true);
+      document.addEventListener("DOMContentLoaded", tryAttachAllBootHooks);
+    }
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("load", tryAttachAllBootHooks);
     }
     var attempts = 0;
     var timer = setInterval(function () {
       attempts++;
-      if (tryAttachAllBootHooks() || attempts > 300) {
+      if (tryAttachAllBootHooks() || attempts > 500) {
         clearInterval(timer);
       }
     }, 20);
+    if (timer && typeof timer.unref === "function") {
+      timer.unref();
+    }
   }
 
   if (typeof document !== "undefined") {
@@ -942,20 +1374,42 @@ export function renderSaveSyncBridgeJs(
       }
     });
   }
+  window.addEventListener("focus", function () {
+    var now = Date.now();
+    if (now - lastFocusSyncAt < 2500) return;
+    lastFocusSyncAt = now;
+    flushPending().then(checkHostUpdatesLight);
+  });
   window.addEventListener("online", function () {
     flushPending().then(pullBundleAsync);
   });
+  window.addEventListener("pagehide", flushPendingOnUnload);
+  window.addEventListener("beforeunload", flushPendingOnUnload);
+
+  // Lightweight background check every 6s while tab is visible so saves written by PC Game.exe appear automatically
+  if (typeof setInterval === "function") {
+    var hostPollTimer = setInterval(function () {
+      if (revoked) return;
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      checkHostUpdatesLight();
+    }, 6000);
+    if (hostPollTimer && typeof hostPollTimer.unref === "function") {
+      hostPollTimer.unref();
+    }
+  }
 
   window.__FAPTOOL_SAVE_SYNC__ = {
     engine: ENGINE,
     gameId: GAME_ID,
     getSlotCount: function () { return Object.keys(slotStore).length; },
     getSlots: function () { return Object.keys(slotStore); },
+    getPendingCount: function () { return Object.keys(pendingOps).length; },
     syncNow: function () {
       notifyHost("syncing", "正在與電腦雙向同步...");
       return flushPending().then(pullBundleAsync);
     }
   };
 })();
+
 `;
 }

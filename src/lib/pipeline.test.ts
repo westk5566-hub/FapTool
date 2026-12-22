@@ -9,6 +9,48 @@ import vm from 'node:vm';
 import { decodeScriptBuffer, extractAdvEntries, patchAdvGame, restoreAdvGame } from './advParser';
 import { getCachePath, TranslationCache } from './cache';
 import { DEFAULT_CONFIG, loadConfig, saveConfig } from './configManager';
+
+function readModularWebUi(): {
+  html: string;
+  css: string;
+  jsFiles: Array<[string, string]>;
+  combined: string;
+} {
+  const uiDir = path.resolve(process.cwd(), 'web_ui');
+  const html = fs.readFileSync(path.join(uiDir, 'index.html'), 'utf8');
+  const cssPath = path.join(uiDir, 'styles.css');
+  const css = fs.existsSync(cssPath) ? fs.readFileSync(cssPath, 'utf8') : '';
+  const jsDir = path.join(uiDir, 'js');
+  const jsFiles: Array<[string, string]> = [];
+  if (fs.existsSync(jsDir)) {
+    for (const f of fs.readdirSync(jsDir).filter((n) => n.endsWith('.js')).sort()) {
+      jsFiles.push([f, fs.readFileSync(path.join(jsDir, f), 'utf8')]);
+    }
+  }
+  const combined = [html, css, ...jsFiles.map(([, code]) => code)].join('\n');
+  return { html, css, jsFiles, combined };
+}
+
+function readModularServer(): {
+  entry: string;
+  context: string;
+  routes: Record<string, string>;
+  combined: string;
+} {
+  const root = process.cwd();
+  const entry = fs.readFileSync(path.join(root, 'server.ts'), 'utf8').replace(/\r\n/g, '\n');
+  const ctxPath = path.join(root, 'src', 'server', 'context.ts');
+  const context = fs.existsSync(ctxPath) ? fs.readFileSync(ctxPath, 'utf8').replace(/\r\n/g, '\n') : '';
+  const routesDir = path.join(root, 'src', 'routes');
+  const routes: Record<string, string> = {};
+  if (fs.existsSync(routesDir)) {
+    for (const f of fs.readdirSync(routesDir).filter((n) => n.endsWith('.ts')).sort()) {
+      routes[f] = fs.readFileSync(path.join(routesDir, f), 'utf8').replace(/\r\n/g, '\n');
+    }
+  }
+  const combined = [entry, context, ...Object.values(routes)].join('\n');
+  return { entry, context, routes, combined };
+}
 import { protectControlCodes, restoreControlCodes, wrapRpgmText } from './controlCodes';
 import { extractRjCode, GameLibrary } from './library';
 import {
@@ -22,7 +64,14 @@ import {
   extractSafePluginsConfigStrings,
   patchSafePluginJs,
 } from './pluginScanner';
-import { buildRoleModelCatalogs, estimateCostAndTime, getModelSpec } from './pricing';
+import {
+  buildRoleModelCatalogs,
+  discoverProviderModels,
+  estimateCostAndTime,
+  getModelSpec,
+  POPULAR_AI_MODELS,
+  PROVIDER_PRESETS,
+} from './pricing';
 import {
   composeStylePrompts,
   createBuiltinPromptStyles,
@@ -59,7 +108,10 @@ import {
   shouldTranslate,
 } from './rpgmParser';
 import {
+  clearReasoningFallbackCache,
+  disallowsCustomTemperature,
   extractJsonItems,
+  isAnthropicEndpoint,
   isDeepSeekEndpoint,
   isPlaceholderApiKey,
   parseApiKeys,
@@ -68,6 +120,7 @@ import {
   polishSingleWithAi,
   previewR18Samples,
   selectR18PreviewSamples,
+  supportsReasoningEffort,
   translateEntries,
   type TranslatorConfig,
 } from './translator';
@@ -482,8 +535,8 @@ test('role model catalogs and default config follow 3.8 main, hydro polish, two_
   // Recommended models include pricing in their labels
   assert.ok(catalogs.main.recommended[0].label.includes('$0.75'));
   assert.ok(catalogs.polish.recommended[0].label.includes('$1.50'));
-  // scan_plugins_js must default to false
-  assert.equal(DEFAULT_CONFIG.scan_plugins_js, false);
+  // scan_plugins_js must default to true (Menu Plugin enabled by default)
+  assert.equal(DEFAULT_CONFIG.scan_plugins_js, true);
 });
 
 test('safe plugin JS scanner only translates UI display strings and protects lookup keys, symbols, and assets', () => {
@@ -1583,14 +1636,15 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.10.4 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.10.5 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.10.4');
-  assert.equal(APP_VERSION, '2.10.4');
+  assert.equal(pkg.version, '2.10.5');
+  assert.equal(APP_VERSION, '2.10.5');
   assert.equal(RUNTIME_VERSION, '2');
 
-  const html = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
+  const webUi = readModularWebUi();
+  const html = webUi.combined;
   assert.ok(html.includes('id="btn-topbar-guide"'));
   assert.ok(html.includes('btn-guide'));
   assert.ok(html.includes('openUsageGuideModal'));
@@ -2393,7 +2447,8 @@ test('v2.9.3 regression guards: inline HTML <script> syntax validation, plugins.
 
   // 1. Validate EVERY inline <script> block in /play/:gid, /lan/, /unlock, and web_ui/index.html compiles cleanly (prevents v2.9.2 unescaped \n bug!)
   const tmpPortalDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-portal-'));
-  const uiHtml = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
+  const webUiMod = readModularWebUi();
+  const uiHtml = webUiMod.html;
   let portalHtml = '';
   try {
     const tmpLib = new GameLibrary(
@@ -2408,7 +2463,6 @@ test('v2.9.3 regression guards: inline HTML <script> syntax validation, plugins.
     ['playShell', renderPlayShellHtml('g_demo', '測試遊戲', { engine: 'MZ', initialSaveCount: 2 })],
     ['portal', portalHtml],
     ['unlock', renderPinUnlockHtml('/lan/', { isDirectLocalHost: true })],
-    ['webUi', uiHtml],
   ];
   const scriptRe = /<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi;
   for (const [label, html] of htmlPages) {
@@ -2424,6 +2478,11 @@ test('v2.9.3 regression guards: inline HTML <script> syntax validation, plugins.
       );
     }
     assert.ok(count >= 1, `${label} should contain at least one inline <script>`);
+  }
+  // Validate EVERY modular JS file in web_ui/js/*.js compiles with zero SyntaxErrors
+  assert.ok(webUiMod.jsFiles.length >= 6, 'web_ui/js should contain modular script files');
+  for (const [fname, code] of webUiMod.jsFiles) {
+    assert.doesNotThrow(() => new Function(code), `Modular script web_ui/js/${fname} must compile cleanly`);
   }
 
   // 2. shouldTranslate skips valid JSON objects/arrays while still translating normal bracketed dialogue
@@ -2523,11 +2582,11 @@ test('v2.9.3 regression guards: inline HTML <script> syntax validation, plugins.
     for (const id of timers) clearInterval(id);
   }
 
-  // 5. Simplified 3-step Remote Play UI present in web_ui/index.html
-  assert.ok(uiHtml.includes('id="remote-step-1"'));
-  assert.ok(uiHtml.includes('id="remote-step-2"'));
-  assert.ok(uiHtml.includes('id="remote-step-3"'));
-  assert.ok(uiHtml.includes('class="adv-details"'));
+  // 5. Simplified 3-step Remote Play UI present in modular web_ui
+  assert.ok(webUiMod.combined.includes('id="remote-step-1"'));
+  assert.ok(webUiMod.combined.includes('id="remote-step-2"'));
+  assert.ok(webUiMod.combined.includes('id="remote-step-3"'));
+  assert.ok(webUiMod.combined.includes('class="adv-details"'));
 });
 
 test('v2.9.4 full stability audit: control codes, font safety, QoL ESC/F7/F8 guards, lanPortal single-dispatch & blur release, DeepSeek-only AI endpoints, and UI safety guards', async () => {
@@ -2804,13 +2863,13 @@ test('v2.9.4 full stability audit: control codes, font safety, QoL ESC/F7/F8 gua
     dsServer.close();
   }
 
-  // 6. web_ui/index.html safety guards & valid JS syntax
-  const uiHtml = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
-  assert.ok(uiHtml.includes('id="btn-patch"'));
-  assert.ok(uiHtml.includes('id="btn-restore"'));
-  assert.ok(uiHtml.includes('確認還原遊戲備份'));
-  const uiScripts = [...uiHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
-  for (const sc of uiScripts) {
+  // 6. web_ui safety guards & valid JS syntax across modular scripts
+  const webUiMod = readModularWebUi();
+  assert.ok(webUiMod.combined.includes('id="btn-patch"'));
+  assert.ok(webUiMod.combined.includes('id="btn-restore"'));
+  assert.ok(webUiMod.combined.includes('確認還原遊戲備份'));
+  assert.ok(webUiMod.jsFiles.length >= 1);
+  for (const [, sc] of webUiMod.jsFiles) {
     new Function(sc);
   }
 });
@@ -3588,25 +3647,24 @@ test('v2.9.9 system-wide audit regressions: ADV parser edge cases, restore path 
     assert.equal(resRestore.ok, true);
     assert.equal(fs.existsSync(outsideVictim), true, 'File outside game root must never be deleted by restoreAdvGame');
 
-    // 4. Web UI CSS/JS/Mobile integrity checks
-    const indexHtml = fs.readFileSync(path.join(process.cwd(), 'web_ui', 'index.html'), 'utf8');
-    const cssDefs = new Set([...indexHtml.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]));
-    const cssUses = new Set([...indexHtml.matchAll(/var\((--[a-zA-Z0-9_-]+)\)/g)].map((m) => m[1]));
+    // 4. Web UI CSS/JS/Mobile integrity checks across modular files
+    const webUiMod = readModularWebUi();
+    const cssDefs = new Set([...webUiMod.combined.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]));
+    const cssUses = new Set([...webUiMod.combined.matchAll(/var\((--[a-zA-Z0-9_-]+)\)/g)].map((m) => m[1]));
     const missingCssVars = [...cssUses].filter((u) => !cssDefs.has(u));
     assert.deepEqual(missingCssVars, [], `Undefined CSS variables found: ${missingCssVars.join(', ')}`);
 
-    // Inline <script> syntax must compile cleanly
-    const scriptMatches = [...indexHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
-    assert.ok(scriptMatches.length >= 1);
-    for (const m of scriptMatches) {
-      assert.doesNotThrow(() => new Function(m[1]), 'Inline script in web_ui/index.html must be valid JS');
+    // Modular JS files must compile cleanly
+    assert.ok(webUiMod.jsFiles.length >= 6);
+    for (const [fname, code] of webUiMod.jsFiles) {
+      assert.doesNotThrow(() => new Function(code), `Modular script web_ui/js/${fname} must be valid JS`);
     }
 
     // No double-quote JSON.stringify collisions in inline HTML event handlers
-    assert.equal(/on[a-z]+="[^"]*JSON\.stringify/.test(indexHtml), false);
-    assert.ok(indexHtml.includes('function jsAttr('));
-    assert.ok(indexHtml.includes('e.pointerType === "touch"'));
-    assert.equal(indexHtml.includes('class="log-box"'), false);
+    assert.equal(/on[a-z]+="[^"]*JSON\.stringify/.test(webUiMod.combined), false);
+    assert.ok(webUiMod.combined.includes('function jsAttr('));
+    assert.ok(webUiMod.combined.includes('e.pointerType === "touch"'));
+    assert.equal(webUiMod.combined.includes('class="log-box"'), false);
 
     // 5. LAN Portal mobile cloud-play touch target & fullscreen toast check
     const cloudShell = renderPlayShellHtml('g1', 'Demo', { engine: 'Unity-WebGL' });
@@ -3614,12 +3672,10 @@ test('v2.9.9 system-wide audit regressions: ADV parser edge cases, restore path 
     assert.ok(cloudShell.includes('id="cloud-toast"'));
 
     // 6. Server route config sanitization & RPGM restore library sync check
-    const serverSrc = fs
-      .readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8')
-      .replace(/\r\n/g, '\n');
-    assert.ok(serverSrc.includes('function sanitizePublicConfigPatch('));
-    assert.ok(serverSrc.includes('function validateTranslatableGameDir('));
-    assert.ok(serverSrc.includes("if (ok) {\n      LIBRARY.registerGame(gameDir, { hasBackup: false });\n    }"));
+    const srv = readModularServer();
+    assert.ok(srv.combined.includes('sanitizePublicConfigPatch'));
+    assert.ok(srv.combined.includes('validateTranslatableGameDir'));
+    assert.ok(srv.combined.includes('ctx.library.registerGame(gameDir, { hasBackup: false })'));
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
@@ -3728,15 +3784,13 @@ test('MV $plugins is not defined prevention: missing/Shift-JIS/UTF-16LE/corrupte
     assert.deepEqual(arr7, []);
 
     // 8. Server route checks: plugins.js handled BEFORE 404 check & AFTER 403 confinement, plus MV index.html safeguard
-    const serverSrc = fs
-      .readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8')
-      .replace(/\r\n/g, '\n');
-    const idx403 = serverSrc.indexOf("res.status(403).send('Forbidden');");
-    const idxPluginsRoute = serverSrc.indexOf("if (relRaw.toLowerCase() === 'js/plugins.js')");
-    const idx404 = serverSrc.indexOf("if (!fs.existsSync(target) || !fs.statSync(target).isFile())", idx403);
+    const libRouteSrc = readModularServer().routes['libraryLan.ts'] || '';
+    const idx403 = libRouteSrc.indexOf("res.status(403).send('Forbidden');");
+    const idxPluginsRoute = libRouteSrc.indexOf("if (relRaw.toLowerCase() === 'js/plugins.js')");
+    const idx404 = libRouteSrc.indexOf("if (!fs.existsSync(target) || !fs.statSync(target).isFile())", idx403);
     assert.ok(idx403 > 0 && idxPluginsRoute > idx403 && idx404 > idxPluginsRoute, 'js/plugins.js route must run after 403 confinement and before 404 check');
-    assert.ok(serverSrc.includes('renderServablePluginsJs(jsDir)'));
-    assert.ok(serverSrc.includes('<script type="text/javascript" src="js/plugins.js"></script>'));
+    assert.ok(libRouteSrc.includes('renderServablePluginsJs(jsDir)'));
+    assert.ok(libRouteSrc.includes('<script type="text/javascript" src="js/plugins.js"></script>'));
 
     // 9. Client saveSync guard & LAN portal root-cause error preservation compile cleanly
     const syncJs = renderSaveSyncBridgeJs('testgid', 'MV', 'inst1');
@@ -4062,21 +4116,20 @@ test('Commercial ADV (Lilith/Miel) locale fixer & WOLF RPG Editor (v2 ANSI/Big5 
     assert.equal(detectEngine(packedWolfDir), 'WolfRPG');
 
     // ---- Part F: Server & UI integration checks ----
-    const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+    const serverSrc = readModularServer().combined;
     assert.ok(serverSrc.includes("app.get('/api/locale/status'"));
     assert.ok(serverSrc.includes("app.post('/api/locale/setup'"));
     assert.ok(serverSrc.includes("app.post('/api/locale/launch'"));
     assert.ok(serverSrc.includes('inspectWolfGame('));
 
-    const uiHtml = fs.readFileSync(path.join(process.cwd(), 'web_ui', 'index.html'), 'utf8');
-    assert.ok(uiHtml.includes('function launchWithLocale('));
-    assert.ok(uiHtml.includes('function setupLocaleEmulator('));
-    assert.ok(uiHtml.includes('WOLF RPG Editor'));
-    assert.ok(!/on[a-z]+\s*=\s*"[^"]*JSON\.stringify\(/i.test(uiHtml));
-    const scriptMatches = [...uiHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
-    assert.ok(scriptMatches.length >= 1);
-    for (const m of scriptMatches) {
-      assert.doesNotThrow(() => new Function(m[1]), 'Inline <script> in web_ui/index.html must compile cleanly');
+    const webUiMod = readModularWebUi();
+    assert.ok(webUiMod.combined.includes('function launchWithLocale('));
+    assert.ok(webUiMod.combined.includes('function setupLocaleEmulator('));
+    assert.ok(webUiMod.combined.includes('WOLF RPG Editor'));
+    assert.ok(!/on[a-z]+\s*=\s*"[^"]*JSON\.stringify\(/i.test(webUiMod.combined));
+    assert.ok(webUiMod.jsFiles.length >= 6);
+    for (const [fname, code] of webUiMod.jsFiles) {
+      assert.doesNotThrow(() => new Function(code), `Modular script ${fname} must compile cleanly`);
     }
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -4271,13 +4324,16 @@ test('remote play-only security firewall: strict route allowlist, host/proxy tru
   }
 
   // 9. Server middleware ordering check: firewall mounts BEFORE any admin/auth route
-  const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
-  const idxFirewall = serverSrc.indexOf('classifyRemotePlayOnlyRequest(');
-  const idxPinRoute = serverSrc.indexOf("app.post('/api/auth/pin'");
-  const idxConfigRoute = serverSrc.indexOf("app.get('/api/config'");
-  const idxInternalGuard = serverSrc.indexOf('isSensitiveGameInternalPath(');
+  const srv = readModularServer();
+  const idxFirewall = srv.entry.indexOf('classifyRemotePlayOnlyRequest(');
+  const idxAuthRegister = srv.entry.indexOf('registerAuthAndDeviceRoutes(');
+  const idxConfigRegister = srv.entry.indexOf('registerConfigAndModelRoutes(');
+  const idxInternalGuard = srv.combined.indexOf('isSensitiveGameInternalPath(');
   assert.ok(idxFirewall > 0, 'Remote Play-Only firewall middleware must exist in server.ts');
-  assert.ok(idxFirewall < idxPinRoute && idxFirewall < idxConfigRoute, 'Firewall must execute before admin routes');
+  assert.ok(
+    idxFirewall < idxAuthRegister && idxFirewall < idxConfigRegister,
+    'Firewall must execute before admin routes',
+  );
   assert.ok(idxInternalGuard > 0, 'Game asset route must enforce isSensitiveGameInternalPath');
 });
 
@@ -4483,20 +4539,19 @@ test('WOLF RPG automatic Data.wolf unpacker: UberWolfCli + WolfDec fallback, PE/
     assert.equal(classifyRemotePlayOnlyRequest('POST', '/api/wolf/unpack'), 'deny_json');
     assert.equal(classifyRemotePlayOnlyRequest('GET', '/api/wolf/unpack_status'), 'deny_json');
 
-    // 7. Server & UI wiring + inline script syntax check
-    const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+    // 7. Server & UI wiring + modular script syntax check
+    const serverSrc = readModularServer().combined;
     assert.ok(serverSrc.includes("app.post('/api/wolf/unpack'"));
     assert.ok(serverSrc.includes("app.get('/api/wolf/unpack_status'"));
     assert.ok(serverSrc.includes('unpackWolfGameArchives('));
 
-    const uiHtml = fs.readFileSync(path.join(process.cwd(), 'web_ui', 'index.html'), 'utf8');
-    assert.ok(uiHtml.includes('async function unpackWolfGame('));
-    assert.ok(uiHtml.includes('id="btn-wolf-unpack"'));
-    assert.ok(!/on[a-z]+\s*=\s*"[^"]*JSON\.stringify\(/i.test(uiHtml));
-    const scriptMatches = [...uiHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
-    assert.ok(scriptMatches.length >= 1);
-    for (const m of scriptMatches) {
-      assert.doesNotThrow(() => new Function(m[1]), 'Inline <script> in web_ui/index.html must compile cleanly');
+    const webUiMod = readModularWebUi();
+    assert.ok(webUiMod.combined.includes('async function unpackWolfGame('));
+    assert.ok(webUiMod.combined.includes('id="btn-wolf-unpack"'));
+    assert.ok(!/on[a-z]+\s*=\s*"[^"]*JSON\.stringify\(/i.test(webUiMod.combined));
+    assert.ok(webUiMod.jsFiles.length >= 6);
+    for (const [fname, code] of webUiMod.jsFiles) {
+      assert.doesNotThrow(() => new Function(code), `Modular script ${fname} must compile cleanly`);
     }
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -4830,6 +4885,1019 @@ test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedR
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('Menu Plugin defaults ON across config, demo profile, and Web UI, and Main/Polish/Fallback support popular multi-provider AI models', async () => {
+  // 1. Menu Plugin (scan_plugins_js) default-ON checks
+  assert.equal(DEFAULT_CONFIG.scan_plugins_js, true);
+  const demoProfile = JSON.parse(
+    fs.readFileSync(path.join(process.cwd(), 'demo_game', 'rpgm_game_profile.json'), 'utf8'),
+  );
+  assert.equal(demoProfile.scan_plugins_js, true);
+  const indexHtml = fs.readFileSync(path.join(process.cwd(), 'web_ui', 'index.html'), 'utf8');
+  assert.match(indexHtml, /<input\s+type="checkbox"\s+id="scan_plugins_js"\s+checked\s*\/>/);
+
+  // Legacy config.json created with old default (scan_plugins_js: false) migrates once to true,
+  // and subsequent explicit user OFF toggle is preserved.
+  const migDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-mig-'));
+  try {
+    const legacyCfgPath = path.join(migDir, 'config.json');
+    fs.writeFileSync(legacyCfgPath, JSON.stringify({ scan_plugins_js: false }), 'utf8');
+    const migrated = loadConfig(legacyCfgPath);
+    assert.equal(migrated.scan_plugins_js, true);
+    assert.equal(migrated.scan_plugins_default_migrated, true);
+    saveConfig(legacyCfgPath, { scan_plugins_js: false });
+    const afterManualOff = loadConfig(legacyCfgPath);
+    assert.equal(afterManualOff.scan_plugins_js, false);
+  } finally {
+    fs.rmSync(migDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  // 2. Popular multi-provider AI model catalogs across main, polish, and fallback
+  const catalogs = buildRoleModelCatalogs([]);
+  assert.ok(PROVIDER_PRESETS.some((p) => p.id === 'openai'));
+  assert.ok(PROVIDER_PRESETS.some((p) => p.id === 'anthropic'));
+  assert.ok(PROVIDER_PRESETS.some((p) => p.id === 'xai'));
+  assert.ok(PROVIDER_PRESETS.some((p) => p.id === 'qwen'));
+  assert.ok(PROVIDER_PRESETS.some((p) => p.id === 'openrouter'));
+  assert.ok(PROVIDER_PRESETS.some((p) => p.id === 'ollama'));
+  assert.ok(POPULAR_AI_MODELS.length >= 20);
+
+  for (const role of ['main', 'polish', 'fallback'] as const) {
+    const allIds = new Set([
+      ...catalogs[role].recommended.map((m) => m.model_id),
+      ...catalogs[role].popular.map((m) => m.model_id),
+    ]);
+    assert.ok(allIds.has('gpt-4.1'), `${role} must include OpenAI gpt-4.1`);
+    assert.ok(allIds.has('claude-sonnet-4-5'), `${role} must include Anthropic claude-sonnet-4-5`);
+    assert.ok(allIds.has('deepseek-chat'), `${role} must include DeepSeek deepseek-chat`);
+    assert.ok(allIds.has('grok-4'), `${role} must include xAI grok-4`);
+    assert.ok(allIds.has('qwen-max'), `${role} must include Alibaba qwen-max`);
+    assert.ok(allIds.has('gemini-2.5-flash'), `${role} must include Google gemini-2.5-flash`);
+  }
+
+  // OpenRouter prefixed slugs inherit accurate base model pricing
+  const orSpec = getModelSpec('openai/gpt-4.1-mini');
+  assert.equal(orSpec.input_per_1m, 0.4);
+  assert.equal(orSpec.output_per_1m, 1.6);
+
+  // 3. Provider capability helpers
+  assert.equal(isAnthropicEndpoint('https://api.anthropic.com/v1', 'claude-sonnet-4-5'), true);
+  assert.equal(isAnthropicEndpoint('https://openrouter.ai/api/v1', 'anthropic/claude-sonnet-4-5'), false);
+  assert.equal(supportsReasoningEffort('https://api.openai.com/v1', 'gpt-4.1'), false);
+  assert.equal(supportsReasoningEffort('https://api.openai.com/v1', 'gpt-5'), true);
+  assert.equal(supportsReasoningEffort('https://api.x.ai/v1', 'grok-3'), false);
+  assert.equal(supportsReasoningEffort('https://api.x.ai/v1', 'grok-3-mini'), true);
+  assert.equal(disallowsCustomTemperature('o4-mini'), true);
+  assert.equal(disallowsCustomTemperature('gpt-5'), true);
+  assert.equal(disallowsCustomTemperature('gpt-4.1'), false);
+
+  // 4. Native Anthropic Messages API + Anthropic model discovery (mocked fetch)
+  const origFetch = globalThis.fetch;
+  const anthropicCalls: Array<{ url: string; headers: Record<string, string>; body?: Record<string, unknown> }> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const hdrs = (init?.headers || {}) as Record<string, string>;
+    if (urlStr.startsWith('https://api.anthropic.com/v1/models')) {
+      anthropicCalls.push({ url: urlStr, headers: hdrs });
+      return new Response(
+        JSON.stringify({ data: [{ id: 'claude-sonnet-4-5' }, { id: 'claude-opus-4-1' }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (urlStr.startsWith('https://api.anthropic.com/v1/messages')) {
+      const parsedBody = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      anthropicCalls.push({ url: urlStr, headers: hdrs, body: parsedBody });
+      return new Response(
+        JSON.stringify({
+          content: [{ type: 'text', text: JSON.stringify({ items: [{ id: 0, text: '你好，冒險者！' }] }) }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return origFetch(input, init);
+  }) as typeof fetch;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-multiprov-'));
+  try {
+    const disc = await discoverProviderModels('https://api.anthropic.com/v1', 'sk-ant-test-12345');
+    assert.equal(disc.source, 'anthropic_native');
+    assert.ok(disc.models.includes('claude-sonnet-4-5'));
+    assert.equal(anthropicCalls[0].headers['x-api-key'], 'sk-ant-test-12345');
+    assert.equal(anthropicCalls[0].headers['anthropic-version'], '2023-06-01');
+
+    const cache = new TranslationCache(path.join(tmpDir, 'cache1.json'));
+    const translated = await translateEntries(
+      [{ text: 'こんにちは、冒険者さん！', category: 'dialogue' }],
+      {
+        apiBase: 'https://api.anthropic.com/v1',
+        apiKeys: ['sk-ant-test-12345'],
+        model: 'claude-sonnet-4-5',
+        reasoningEffort: 'low',
+        targetLang: '繁體中文',
+        batchSize: 10,
+        concurrency: 1,
+        maxRetries: 1,
+        timeoutSec: 15,
+        temperature: 0.35,
+        glossary: {},
+        twoPass: false,
+        polishModel: 'claude-opus-4-1',
+        polishReasoningEffort: 'none',
+      },
+      cache,
+    );
+    assert.equal(translated['こんにちは、冒険者さん！'], '你好，冒險者！');
+    const msgCall = anthropicCalls.find((c) => c.url.endsWith('/messages'));
+    assert.ok(msgCall, 'Expected native Anthropic /v1/messages call');
+    assert.equal(msgCall!.body?.model, 'claude-sonnet-4-5');
+    assert.equal(typeof msgCall!.body?.system, 'string');
+    assert.equal('reasoning_effort' in (msgCall!.body || {}), false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 5. Independent Polish API routing + HTTP 400 temperature/response_format auto-adaptation
+  clearReasoningFallbackCache();
+  let mainHits = 0;
+  let polishHits = 0;
+  const mainPayloads: Array<Record<string, unknown>> = [];
+  const polishPayloads: Array<Record<string, unknown>> = [];
+
+  const mainServer = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      mainHits++;
+      const parsed = JSON.parse(body) as Record<string, unknown>;
+      mainPayloads.push(parsed);
+      if ('response_format' in parsed) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'response_format json_object is not supported by this model' } }));
+        return;
+      }
+      if ('temperature' in parsed) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'temperature does not support custom values' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ items: [{ id: 0, text: '這裡是星見村的入口喔。' }] }) } }],
+        }),
+      );
+    });
+  });
+
+  const polishServer = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      polishHits++;
+      const parsed = JSON.parse(body) as Record<string, unknown>;
+      polishPayloads.push(parsed);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ items: [{ id: 0, text: '這裡就是星見村的入口囉。' }] }) } }],
+        }),
+      );
+    });
+  });
+
+  await Promise.all([
+    new Promise<void>((resolve) => mainServer.listen(0, '127.0.0.1', () => resolve())),
+    new Promise<void>((resolve) => polishServer.listen(0, '127.0.0.1', () => resolve())),
+  ]);
+  const mainPort = (mainServer.address() as { port: number }).port;
+  const polishPort = (polishServer.address() as { port: number }).port;
+
+  try {
+    const cache2 = new TranslationCache(path.join(tmpDir, 'cache2.json'));
+    const out = await translateEntries(
+      [{ text: 'ここが星見の村の入り口だよ。', category: 'dialogue' }],
+      {
+        apiBase: `http://127.0.0.1:${mainPort}/v1`,
+        apiKeys: ['sk-main-openai-test-1234'],
+        model: 'gpt-4.1',
+        reasoningEffort: 'low',
+        targetLang: '繁體中文',
+        batchSize: 10,
+        concurrency: 1,
+        maxRetries: 2,
+        timeoutSec: 15,
+        temperature: 0.35,
+        glossary: {},
+        twoPass: true,
+        polishModel: 'grok-4',
+        polishReasoningEffort: 'low',
+        polishApiBase: `http://127.0.0.1:${polishPort}/v1`,
+        polishApiKeys: ['xai-polish-test-9999'],
+      },
+      cache2,
+    );
+
+    assert.equal(out['ここが星見の村の入り口だよ。'], '這裡就是星見村的入口囉。');
+    assert.ok(mainHits >= 3, 'Expected auto-adapt retries stripping response_format and temperature');
+    assert.equal('reasoning_effort' in mainPayloads[0], false, 'gpt-4.1 must not send reasoning_effort');
+    assert.equal(polishHits, 1, 'Pass 2 polish must route to independent polishApiBase');
+    assert.equal(polishPayloads[0].model, 'grok-4');
+    assert.equal('reasoning_effort' in polishPayloads[0], false, 'grok-4 must not send reasoning_effort');
+  } finally {
+    mainServer.close();
+    polishServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('debounced TranslationCache coalesces rapid writes, flushes cleanly, and shares mtime-checked instances', async () => {
+  const { getSharedTranslationCache, invalidateSharedCache } = await import('./cache');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-debounced-cache-'));
+  try {
+    const cacheFile = path.join(tmpDir, 'translations_cache.json');
+    const cache = new TranslationCache(cacheFile, { flushDelayMs: 120, maxDirtyWrites: 100 });
+
+    for (let i = 0; i < 40; i++) {
+      cache.set(`原文セリフ${i}`, '繁體中文', `譯文台詞${i}`, 'gemini-3.8-flash');
+    }
+
+    assert.equal(cache.hasPendingWrites(), true, 'Writes should be buffered before debounce flush');
+    assert.equal(cache.flushCount, 0, 'Should not have flushed 40 times synchronously');
+
+    cache.flush();
+    assert.equal(cache.hasPendingWrites(), false);
+    assert.equal(cache.flushCount, 1, 'All 40 writes should coalesce into a single atomic disk flush');
+
+    // Reload via shared cache pool
+    const shared1 = getSharedTranslationCache(cacheFile, { flushDelayMs: 120 });
+    const shared2 = getSharedTranslationCache(cacheFile, { flushDelayMs: 120 });
+    assert.equal(shared1, shared2, 'Shared cache pool should reuse identical instance when mtime unchanged');
+    assert.equal(shared1.get('原文セリフ39', '繁體中文'), '譯文台詞39');
+
+    // External modification triggers mtime reload cleanly
+    shared1.set('追加テスト', '繁體中文', '追加測試', 'gemini-3.8-flash');
+    shared1.flush();
+    invalidateSharedCache(cacheFile);
+    const reloaded = new TranslationCache(cacheFile);
+    assert.equal(reloaded.get('追加テスト', '繁體中文'), '追加測試');
+    assert.equal(reloaded.countValid('繁體中文'), 41);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('API key masking and write-only update semantics never expose raw secrets and preserve/clear safely', async () => {
+  const { maskSingleApiKey, isMaskedKeyPlaceholder, maskApiKeysSummary, resolveSecretKeyUpdate } = await import(
+    './configManager'
+  );
+
+  assert.equal(maskSingleApiKey('AIzaSyABCDEF1234567890'), 'AIza••••7890');
+  assert.equal(maskSingleApiKey('short'), '••••rt');
+  assert.equal(maskSingleApiKey('ab'), '••••');
+  assert.equal(isMaskedKeyPlaceholder('AIza••••7890'), true);
+  assert.equal(isMaskedKeyPlaceholder('AIzaSyRealNewKey12345'), false);
+
+  const summary = maskApiKeysSummary('AIzaSyABCDEF1234567890\nsk-proj-9999888877776666');
+  assert.equal(summary.configured, true);
+  assert.equal(summary.count, 2);
+  assert.equal(summary.masked, 'AIza••••7890, sk-p••••6666');
+
+  // Blank or masked placeholder preserves stored secret
+  const stored = 'AIzaSySecretKeyA\nAIzaSySecretKeyB';
+  assert.equal(resolveSecretKeyUpdate('', stored), stored);
+  assert.equal(resolveSecretKeyUpdate('   ', stored), stored);
+  assert.equal(resolveSecretKeyUpdate(undefined, stored), stored);
+  assert.equal(resolveSecretKeyUpdate('AIza••••KeyA', stored), stored);
+
+  // Explicit new key replaces stored secret
+  assert.equal(resolveSecretKeyUpdate('sk-brand-new-key-999', stored), 'sk-brand-new-key-999');
+
+  // Explicit clear flag wipes stored secret
+  assert.equal(resolveSecretKeyUpdate('', stored, true), '');
+  assert.equal(resolveSecretKeyUpdate(undefined, stored, true), '');
+});
+
+test('ApiKeyPool honors HTTP 429 cooldowns and Retry-After headers while failing over immediately to healthy keys', async () => {
+  const { ApiKeyPool, parseRetryAfterMs } = await import('./translator');
+
+  assert.equal(parseRetryAfterMs('3'), 3000);
+  assert.equal(parseRetryAfterMs('0'), 0);
+  assert.equal(parseRetryAfterMs(null), undefined);
+  const futureDate = new Date(Date.now() + 5000).toUTCString();
+  const parsedDateMs = parseRetryAfterMs(futureDate);
+  assert.ok(
+    parsedDateMs !== undefined && parsedDateMs >= 2000 && parsedDateMs <= 7000,
+    `Expected ~5000ms, got ${parsedDateMs}`,
+  );
+
+  let fakeNow = 100_000;
+  const pool = new ApiKeyPool(['key-A', 'key-B', 'key-C'], () => fakeNow);
+
+  const pick1 = pool.acquire();
+  assert.equal(pick1.key, 'key-A');
+  assert.equal(pick1.waitMs, 0);
+
+  // key-A hits 429 with Retry-After: 20s -> next acquire MUST immediately pick healthy key-B
+  const cdA = pool.markRateLimited('key-A', 20_000);
+  assert.equal(cdA, 20_000);
+
+  const pick2 = pool.acquire();
+  assert.equal(pick2.key, 'key-B');
+  assert.equal(pick2.waitMs, 0);
+
+  // key-B hits 429 with default cooldown -> next acquire picks healthy key-C
+  pool.markRateLimited('key-B', 0);
+  const pick3 = pool.acquire();
+  assert.equal(pick3.key, 'key-C');
+  assert.equal(pick3.waitMs, 0);
+
+  // All 3 keys cooling down -> key-B has shortest cooldown (2000ms vs key-C 5000ms vs key-A 20000ms)
+  pool.markRateLimited('key-C', 5_000);
+  assert.equal(pool.hasHealthyKey(), false);
+  const pickAllCooling = pool.acquire();
+  assert.equal(pickAllCooling.key, 'key-B');
+  assert.equal(pickAllCooling.waitMs, 2_000);
+
+  // Advance clock past key-B cooldown -> immediately ready & markSuccess resets streak
+  fakeNow += 2_500;
+  const pickRecovered = pool.acquire();
+  assert.equal(pickRecovered.key, 'key-B');
+  assert.equal(pickRecovered.waitMs, 0);
+  pool.markSuccess('key-B');
+  assert.equal(pool.hasHealthyKey(), true);
+  assert.equal(pool.getCooldownRemainingMs('key-B'), 0);
+});
+
+test('fastScanner resolves dropped executables/URIs, performs single-pass browse with TTL cache, and caches extracted entries by mtime', async () => {
+  const {
+    resolveGameTargetPath,
+    fastBrowseDirectory,
+    invalidateBrowseCache,
+    getCachedGameEntries,
+    invalidateEntryCache,
+    resolveDroppedGameTarget,
+  } = await import('./fastScanner');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-fastscan-'));
+  try {
+    // Build a realistic RPG Maker MV game folder with Game.exe and www/data/System.json
+    const gameDir = path.join(tmpRoot, 'MyRPG_MV');
+    fs.mkdirSync(path.join(gameDir, 'www', 'data'), { recursive: true });
+    fs.mkdirSync(path.join(gameDir, 'www', 'img'), { recursive: true });
+    fs.writeFileSync(path.join(gameDir, 'www', 'index.html'), '<html></html>', 'utf8');
+    fs.writeFileSync(
+      path.join(gameDir, 'www', 'data', 'System.json'),
+      JSON.stringify({ gameTitle: '高速スキャンテスト' }),
+      'utf8',
+    );
+    const exePath = path.join(gameDir, 'Game.exe');
+    const exeBuf = Buffer.from('MZ-FAKE-EXECUTABLE-SIGNATURE-1234567890-UNIQUE-PAYLOAD');
+    fs.writeFileSync(exePath, exeBuf);
+    const exeStat = fs.statSync(exePath);
+
+    // 1. resolveGameTargetPath handles quoted .exe, file:// URI, and inner www/index.html -> gameDir
+    assert.equal(resolveGameTargetPath(`"${exePath}"`), gameDir);
+    assert.equal(resolveGameTargetPath(`file://${exePath}`), gameDir);
+    assert.equal(resolveGameTargetPath(path.join(gameDir, 'www', 'index.html')), gameDir);
+    assert.equal(resolveGameTargetPath(path.join(gameDir, 'www', 'data', 'System.json')), gameDir);
+
+    // 2. fastBrowseDirectory finds game in single async pass and uses TTL cache
+    invalidateBrowseCache();
+    const res1 = await fastBrowseDirectory(tmpRoot, { appRoot: tmpRoot, maxDepth: 3 });
+    assert.equal(res1.detectedGames.length, 1);
+    assert.equal(res1.detectedGames[0].path, gameDir);
+    assert.equal(res1.detectedGames[0].engine, 'MV');
+
+    const res2 = await fastBrowseDirectory(tmpRoot, { appRoot: tmpRoot, maxDepth: 3 });
+    assert.equal(res2.detectedGames.length, 1);
+
+    // 3. resolveDroppedGameTarget: Mode 1 (direct exe path) & Mode 2 (sandboxed file_name + file_size match)
+    const directDrop = await resolveDroppedGameTarget(
+      { raw_path: exePath },
+      { appRoot: tmpRoot, extraRoots: [tmpRoot] },
+    );
+    assert.equal(directDrop.ok, true);
+    assert.equal(directDrop.mode, 'direct');
+    assert.equal(directDrop.resolved_dir, gameDir);
+    assert.equal(directDrop.engine, 'MV');
+
+    const sandboxedExeDrop = await resolveDroppedGameTarget(
+      { file_name: 'Game.exe', file_size: exeStat.size, last_modified: exeStat.mtimeMs },
+      { appRoot: tmpRoot, extraRoots: [tmpRoot], timeoutMs: 2000 },
+    );
+    assert.equal(sandboxedExeDrop.ok, true);
+    assert.equal(sandboxedExeDrop.mode, 'exact_match');
+    assert.equal(sandboxedExeDrop.resolved_dir, gameDir);
+
+    // 4. getCachedGameEntries caches by directory mtime fingerprint & invalidates cleanly
+    invalidateEntryCache();
+    let extractCalls = 0;
+    const extractor = () => {
+      extractCalls++;
+      return [{ text: 'こんにちは', category: 'dialogue' as const }];
+    };
+    const e1 = getCachedGameEntries(gameDir, true, extractor);
+    const e2 = getCachedGameEntries(gameDir, true, extractor);
+    assert.equal(extractCalls, 1, 'Second extraction with unchanged files must hit mtime entry cache');
+    assert.equal(e1.length, 1);
+    assert.equal(e2.length, 1);
+
+    // Force refresh or invalidate triggers re-extraction
+    getCachedGameEntries(gameDir, true, extractor, true);
+    assert.equal(extractCalls, 2);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('Plan A & Plan B redesign: TranslationCache.deleteMany, Workspace glossary integration, 4-step bar, and Editor batch/guard features', () => {
+  // 1. TranslationCache.deleteMany removes selected sources cleanly without touching others
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-delmany-'));
+  try {
+    const cacheFile = path.join(tmpDir, 'translations_cache.json');
+    const cache = new TranslationCache(cacheFile);
+    cache.set('おはよう', '繁體中文', '早安', 'gemini-3.8-flash');
+    cache.set('ありがとう', '繁體中文', '謝謝', 'gemini-3.8-flash');
+    cache.set('おやすみ', '繁體中文', '晚安', 'gemini-3.8-flash');
+    assert.equal(cache.countValid('繁體中文'), 3);
+
+    const removed = cache.deleteMany(['おはよう', 'おやすみ', '存在しない'], '繁體中文');
+    assert.equal(removed, 2);
+    assert.equal(cache.get('おはよう', '繁體中文'), null);
+    assert.equal(cache.get('おやすみ', '繁體中文'), null);
+    assert.equal(cache.get('ありがとう', '繁體中文'), '謝謝');
+
+    const reloaded = new TranslationCache(cacheFile);
+    assert.equal(reloaded.countValid('繁體中文'), 1);
+    assert.equal(reloaded.get('ありがとう', '繁體中文'), '謝謝');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  // 2. Plan A Workspace structure: 4-step workflow bar, 3-tab settings panel with Glossary moved into #tab-main, log filter/copy
+  const webUi = readModularWebUi();
+  const idxHtml = webUi.html;
+  const mainEnd = idxHtml.indexOf('<section id="tab-editor"');
+  const mainSection = idxHtml.slice(0, mainEnd);
+  assert.ok(mainSection.includes('id="workflow-stepper"'), 'Workspace must include 4-step workflow bar');
+  assert.ok(mainSection.includes('id="wf-step-1"') && mainSection.includes('id="wf-step-4"'));
+  assert.ok(mainSection.includes('id="ws-pane-model"'));
+  assert.ok(mainSection.includes('id="ws-pane-api"'));
+  assert.ok(mainSection.includes('id="ws-pane-glossary"'));
+  assert.ok(mainSection.includes('id="glossary_raw"'), 'Glossary textarea must live inside Workspace (#tab-main)');
+  assert.ok(mainSection.includes('id="btn-log-warn"'));
+  assert.ok(mainSection.includes('id="btn-copy-logs"'));
+
+  // 3. Plan B Editor structure: batch action bar, select-all checkbox, live metrics, control-code guard, keyboard shortcuts
+  assert.ok(idxHtml.includes('id="ed-batch-bar"'));
+  assert.ok(idxHtml.includes('id="ed-select-all"'));
+  assert.ok(idxHtml.includes('id="edit-live-metrics"'));
+  assert.ok(idxHtml.includes('id="edit-code-guard"'));
+  assert.ok(webUi.combined.includes('/api/editor/batch_reset'));
+  assert.ok(webUi.combined.includes('/api/editor/batch_polish'));
+  assert.ok(webUi.combined.includes('computeMissingControlCodes'));
+  assert.ok(webUi.combined.includes('insertMissingControlCode'));
+
+  // 4. Backend route registration check
+  const editorRouteSrc = fs.readFileSync(path.resolve(process.cwd(), 'src', 'routes', 'editor.ts'), 'utf8');
+  assert.ok(editorRouteSrc.includes("'/api/editor/batch_reset'"));
+  assert.ok(editorRouteSrc.includes("'/api/editor/batch_polish'"));
+});
+
+test('PC <-> FapTool bidirectional save sync: multi-dir mirroring, >64KB keepalive fix, force saves, and runtime UI refresh', async () => {
+  const {
+    resolveSaveLocations,
+    resolveSaveDir,
+    listSaveSlots,
+    readSaveBundle,
+    writeSaveSlot,
+    deleteSaveSlot,
+    renderSaveSyncBridgeJs,
+  } = await import('./saveSync');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-savesync-'));
+  const vmTimers: ReturnType<typeof setTimeout>[] = [];
+  try {
+    // 1. MV layout with package.json main="www/index.html", empty www/save/, and real PC save in root save/
+    const gameDir = path.join(tmpRoot, 'MV_SyncGame');
+    fs.mkdirSync(path.join(gameDir, 'www', 'data'), { recursive: true });
+    fs.mkdirSync(path.join(gameDir, 'www', 'save'), { recursive: true }); // empty dir
+    fs.mkdirSync(path.join(gameDir, 'save'), { recursive: true }); // PC Game.exe saves here
+    fs.writeFileSync(path.join(gameDir, 'package.json'), JSON.stringify({ main: 'www/index.html' }), 'utf8');
+    fs.writeFileSync(path.join(gameDir, 'www', 'index.html'), '<html></html>', 'utf8');
+    fs.writeFileSync(path.join(gameDir, 'www', 'data', 'System.json'), JSON.stringify({ gameTitle: 'MV Sync' }), 'utf8');
+    fs.writeFileSync(path.join(gameDir, 'save', 'file1.rpgsave'), 'PC-SAVE-1', 'utf8');
+
+    const loc = resolveSaveLocations(gameDir);
+    assert.equal(loc.engine, 'MV');
+    assert.equal(loc.saveDir, path.join(gameDir, 'save'), 'Must prefer dir that actually holds PC save files over empty www/save');
+    assert.equal(resolveSaveDir(gameDir).saveDir, path.join(gameDir, 'save'));
+    assert.ok(loc.mirrorDirs.includes(path.join(gameDir, 'www', 'save')), 'Must track existing www/save as mirror dir');
+
+    // Reading list/bundle finds PC save
+    const listed = listSaveSlots(gameDir);
+    assert.equal(listed.slots.length, 1);
+    assert.equal(listed.slots[0].slot, 'file1');
+
+    // Writing a new slot from FapTool writes to primary save/ AND mirrors to existing www/save/
+    const wr = writeSaveSlot(gameDir, 'file2', 'WEB-SAVE-2');
+    assert.equal(wr.slot, 'file2');
+    assert.equal(fs.readFileSync(path.join(gameDir, 'save', 'file2.rpgsave'), 'utf8'), 'WEB-SAVE-2');
+    assert.equal(fs.readFileSync(path.join(gameDir, 'www', 'save', 'file2.rpgsave'), 'utf8'), 'WEB-SAVE-2');
+
+    // Updating a save directly in www/save/ with a newer timestamp is picked up on merged read
+    fs.writeFileSync(path.join(gameDir, 'www', 'save', 'file3.rpgsave'), 'WWW-ONLY-SAVE-3', 'utf8');
+    const bundle = readSaveBundle(gameDir);
+    assert.equal(bundle.slots['file1'].data, 'PC-SAVE-1');
+    assert.equal(bundle.slots['file2'].data, 'WEB-SAVE-2');
+    assert.equal(bundle.slots['file3'].data, 'WWW-ONLY-SAVE-3');
+
+    // Deleting a slot removes it from BOTH primary and mirrored dirs
+    const del = deleteSaveSlot(gameDir, 'file2');
+    assert.equal(del, true);
+    assert.equal(fs.existsSync(path.join(gameDir, 'save', 'file2.rpgsave')), false);
+    assert.equal(fs.existsSync(path.join(gameDir, 'www', 'save', 'file2.rpgsave')), false);
+
+    // 2. Execute renderSaveSyncBridgeJs in VM to test >64KB keepalive fix, force flag, $dataSystem=null safety, and UI refresh
+    const bridgeCode = renderSaveSyncBridgeJs('gid-test', 'MZ', 'inst-1');
+
+    const fetchCalls: Array<{ url: string; init: any }> = [];
+    let globalInfoReloads = 0;
+    let listWindowRefreshes = 0;
+    let dataSystemReady = false;
+    let bundlePollCount = 0;
+    const localForageStore = new Map<string, string>();
+    const postedMessages: any[] = [];
+
+    const vmIntervals: ReturnType<typeof setInterval>[] = [];
+    const mockSandbox: Record<string, any> = {
+      console,
+      setTimeout: (fn: (...args: any[]) => void, ms?: number) => {
+        const id = setTimeout(fn, ms);
+        vmTimers.push(id);
+        return id;
+      },
+      clearTimeout,
+      setInterval: (fn: (...args: any[]) => void, ms?: number) => {
+        const id = setInterval(fn, ms);
+        vmIntervals.push(id);
+        return id;
+      },
+      clearInterval,
+      Promise,
+      Date,
+      Math,
+      JSON,
+      Object,
+      Array,
+      String,
+      Number,
+      Boolean,
+      RegExp,
+      Error,
+      encodeURIComponent,
+      decodeURIComponent,
+      $dataSystem: null,
+      // Simulate real Chrome/Safari/Firefox built-in Web Storage API constructor present BEFORE RPG Maker loads!
+      StorageManager: function BrowserNativeStorageManager() {},
+      DataManager: {
+        _globalInfo: [{ title: 'old' }],
+        loadGlobalInfo() {
+          globalInfoReloads++;
+          return Promise.resolve();
+        },
+      },
+      SceneManager: {
+        _scene: {
+          _listWindow: {
+            refresh() {
+              listWindowRefreshes++;
+            },
+          },
+        },
+      },
+      fetch: async (url: string, init: any = {}) => {
+        fetchCalls.push({ url, init });
+        if (url.includes('/api/saves/gid-test/bundle')) {
+          bundlePollCount++;
+          const slots: Record<string, { data: string; mtimeMs: number; size: number }> = {
+            file1: { data: 'INITIAL-PC-FILE1', mtimeMs: 1000, size: 16 },
+          };
+          if (bundlePollCount >= 2) {
+            slots.file3 = { data: 'NEW-PC-FILE3', mtimeMs: 2500, size: 12 };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              engine: 'MZ',
+              slots,
+              count: Object.keys(slots).length,
+              latestMtimeMs: bundlePollCount >= 2 ? 2500 : 1000,
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, mtimeMs: 2000 }),
+        };
+      },
+      document: {
+        visibilityState: 'visible',
+        addEventListener() {},
+      },
+      window: null as any,
+    };
+    mockSandbox.window = mockSandbox;
+    mockSandbox.window.location = { origin: 'http://localhost:3000' };
+    mockSandbox.window.parent = {
+      postMessage(msg: any) {
+        postedMessages.push(msg);
+      },
+    };
+    mockSandbox.window.addEventListener = () => {};
+
+    const ctx = vm.createContext(mockSandbox);
+    vm.runInContext(bridgeCode, ctx);
+
+    // Bridge MUST NOT falsely stamp __faptoolHooked onto the browser's built-in StorageManager constructor
+    assert.equal(mockSandbox.StorageManager.__faptoolHooked, undefined);
+
+    // Now simulate rmmz_managers.js loading AFTER __r18_save_sync.js while $dataSystem is still null
+    mockSandbox.StorageManager = {
+      _forageKeys: [] as string[],
+      forageKey(saveName: string) {
+        if (!dataSystemReady) throw new TypeError("Cannot read properties of null (reading 'advanced')");
+        return `rmmzsave.123.${saveName}`;
+      },
+      saveToForage(saveName: string, zip: string) {
+        localForageStore.set(saveName, zip);
+        return Promise.resolve();
+      },
+      loadFromForage(saveName: string) {
+        if (!localForageStore.has(saveName)) return Promise.reject(new Error('not found'));
+        return Promise.resolve(localForageStore.get(saveName));
+      },
+      forageExists(saveName: string) {
+        return this._forageKeys.includes(this.forageKey(saveName));
+      },
+      removeForage(saveName: string) {
+        localForageStore.delete(saveName);
+        return Promise.resolve();
+      },
+      updateForageKeys() {
+        return Promise.resolve();
+      },
+    };
+
+    // Wait a tick for hook installer + initial bundle fetch while $dataSystem is still null (must NOT crash!)
+    await new Promise((r) => setTimeout(r, 120));
+    for (const iv of vmIntervals) clearInterval(iv);
+    assert.equal(mockSandbox.StorageManager.__faptoolHooked, true, 'RPG Maker StorageManager must be hooked after replacing native browser StorageManager');
+    assert.ok(mockSandbox.window.__FAPTOOL_SAVE_SYNC__, 'Bridge API must initialize even when $dataSystem is null');
+
+    // Now simulate RPG Maker finishing boot ($dataSystem becomes available)
+    dataSystemReady = true;
+    mockSandbox.$dataSystem = { advanced: { gameId: 123 } };
+    assert.equal(mockSandbox.StorageManager.forageExists('file1'), true, 'Initial PC save file1 must be hydrated');
+    assert.equal(await mockSandbox.StorageManager.loadFromForage('file1'), 'INITIAL-PC-FILE1');
+
+    // Save a large >100 KB payload -> keepalive MUST be omitted, force MUST be true
+    const bigPayload = 'A'.repeat(110_000);
+    await mockSandbox.StorageManager.saveToForage('file2', bigPayload);
+    await new Promise((r) => setTimeout(r, 30));
+
+    const bigPut = fetchCalls.find((c) => c.url.endsWith('/api/saves/gid-test/file2'));
+    assert.ok(bigPut, 'Large save must issue PUT to /api/saves/:gid/file2');
+    assert.equal(bigPut.init.keepalive, undefined, 'Payloads >48KB must NOT set keepalive:true (browser 64KiB cap)');
+    const bigBody = JSON.parse(bigPut.init.body);
+    assert.equal(bigBody.force, true, 'Explicit in-game saves must set force:true');
+    assert.equal(bigBody.data.length, 110_000);
+
+    // Save a small payload -> keepalive IS set to true
+    await mockSandbox.StorageManager.saveToForage('config', '{"bgm":100}');
+    await new Promise((r) => setTimeout(r, 30));
+    const smallPut = fetchCalls.find((c) => c.url.endsWith('/api/saves/gid-test/config'));
+    assert.ok(smallPut);
+    assert.equal(smallPut.init.keepalive, true, 'Small saves <=48KB should keep keepalive:true');
+
+    // Pull new PC save from host -> must hydrate file3 AND refresh DataManager._globalInfo & Scene_File._listWindow
+    await mockSandbox.window.__FAPTOOL_SAVE_SYNC__.syncNow();
+    assert.equal(await mockSandbox.StorageManager.loadFromForage('file3'), 'NEW-PC-FILE3');
+    assert.ok(globalInfoReloads >= 1, 'Syncing changed PC saves must reload DataManager.loadGlobalInfo()');
+    assert.ok(listWindowRefreshes >= 1, 'Syncing changed PC saves must refresh open Scene_File._listWindow');
+    assert.ok(postedMessages.some((m) => m && m.type === 'faptool-save-sync'), 'Bridge must notify parent Play Shell');
+  } finally {
+    for (const id of vmTimers) clearTimeout(id);
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('QoL plugin, MenuTranslate multi-line hook, and Play Shell controls all operate reliably', async () => {
+  const { analyzeGameQolMetadata, renderQolPluginJs } = await import('./qolPlugin');
+  const { renderPlayShellHtml } = await import('./lanPortal');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-qol-verify-'));
+  const vmTimers: ReturnType<typeof setTimeout>[] = [];
+  try {
+    // 1. Metadata analyzer discovers translated TC/SC recollection maps & CommonEvents Transfer(201) targets
+    const gameDir = path.join(tmpRoot, 'QoLGame');
+    fs.mkdirSync(path.join(gameDir, 'data'), { recursive: true });
+    fs.writeFileSync(
+      path.join(gameDir, 'data', 'System.json'),
+      JSON.stringify({
+        gameTitle: 'QoL Test',
+        switches: ['', 'CG_Scene_01', '回憶相簿解鎖', '劇情自動開關'],
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(gameDir, 'data', 'MapInfos.json'),
+      JSON.stringify([
+        null,
+        { id: 1, name: '開始村莊' },
+        { id: 2, name: 'MAP002' },
+        { id: 3, name: '特典畫廊' },
+      ]),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(gameDir, 'data', 'CommonEvents.json'),
+      JSON.stringify([
+        null,
+        {
+          id: 1,
+          name: '前往回憶房',
+          trigger: 0,
+          switchId: 0,
+          list: [{ code: 201, indent: 0, parameters: [0, 2, 7, 9, 2, 0] }],
+        },
+      ]),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(gameDir, 'data', 'Map002.json'),
+      JSON.stringify({ width: 15, height: 15, events: [null] }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(gameDir, 'data', 'Map003.json'),
+      JSON.stringify({ width: 15, height: 15, events: [null] }),
+      'utf8',
+    );
+
+    const meta = analyzeGameQolMetadata(gameDir);
+    assert.ok(meta.recollectionMaps.some((m) => m.id === 2 && m.spawnX === 7 && m.spawnY === 9), 'Must detect recollection map via CommonEvent Transfer(201)');
+    assert.ok(meta.recollectionMaps.some((m) => m.id === 3), 'Must detect TC translated recollection map 特典畫廊');
+    assert.ok(meta.safeRecollectionSwitches.includes(1) && meta.safeRecollectionSwitches.includes(2), 'Must include CG & 回憶相簿 switches');
+
+    // 2. Run R18Translator_QoL.js inside VM (Play Shell mode -> no standalone floating overlay)
+    const { code: qolCode } = renderQolPluginJs(gameDir);
+    const parentPosts: any[] = [];
+    const switchesState: Record<number, boolean> = {};
+    let transferredTo: any = null;
+    let battleEndChecks = 0;
+    let commandSelectionEnded = false;
+    let statusRefreshed = 0;
+
+    let currentMapId = 1;
+    function Game_Player() {}
+    Game_Player.prototype.isDebugThrough = () => false;
+    Game_Player.prototype.realMoveSpeed = () => 4;
+    Game_Player.prototype.reserveTransfer = (mapId: number, x: number, y: number) => {
+      transferredTo = { mapId, x, y };
+      currentMapId = mapId;
+    };
+
+    function Game_BattlerBase(this: any) {
+      this._hp = 100;
+      this._states = [] as number[];
+    }
+    Game_BattlerBase.prototype.setHp = function (hp: number) {
+      this._hp = hp;
+    };
+    Game_BattlerBase.prototype.die = function () {
+      this._hp = 0;
+    };
+    Game_BattlerBase.prototype.deathStateId = () => 1;
+    Game_BattlerBase.prototype.isActor = () => true;
+    Game_BattlerBase.prototype.recoverAll = function () {
+      this._hp = 100;
+    };
+
+    function Game_Battler(this: any) {
+      Game_BattlerBase.call(this);
+    }
+    Game_Battler.prototype = Object.create(Game_BattlerBase.prototype);
+    Game_Battler.prototype.addState = function (stateId: number) {
+      this._states.push(stateId);
+    };
+
+    function Game_Actor(this: any) {
+      Game_Battler.call(this);
+    }
+    Game_Actor.prototype = Object.create(Game_Battler.prototype);
+    Game_Actor.prototype.gainHp = function (v: number) {
+      this._hp += v;
+    };
+
+    function Scene_Map(this: any) {
+      this.menuCalling = false;
+      this._statusWindow = { refresh: () => { statusRefreshed++; } };
+    }
+    Scene_Map.prototype.onMapLoaded = function () {};
+    Scene_Map.prototype.isMenuEnabled = () => true;
+
+    const actor1 = new (Game_Actor as any)();
+    actor1._hp = 0; // start dead to verify godMode revives actor
+    const enemy1 = {
+      _hp: 500,
+      isAlive() { return this._hp > 0; },
+      die() { this._hp = 0; },
+      setHp(v: number) { this._hp = v; },
+    };
+    const activeScene = new (Scene_Map as any)();
+
+    const qolSandbox: Record<string, any> = {
+      console,
+      setTimeout: (fn: (...args: any[]) => void, ms?: number) => {
+        const id = setTimeout(fn, ms);
+        vmTimers.push(id);
+        return id;
+      },
+      clearTimeout,
+      setInterval: () => 0,
+      clearInterval: () => {},
+      Math,
+      JSON,
+      Object,
+      Array,
+      String,
+      Number,
+      Boolean,
+      RegExp,
+      Error,
+      Game_Player,
+      Game_BattlerBase,
+      Game_Battler,
+      Game_Actor,
+      Scene_Map,
+      SceneManager: { _scene: activeScene },
+      BattleManager: {
+        checkBattleEnd() {
+          battleEndChecks++;
+        },
+      },
+      Input: { _currentState: {} as Record<string, boolean>, _latestButton: null, _pressedTime: 0 },
+      $gamePlayer: Object.assign(new (Game_Player as any)(), { x: 3, y: 4, direction: () => 2 }),
+      $gameMap: { mapId: () => currentMapId },
+      $gameSwitches: {
+        value: (id: number) => !!switchesState[id],
+        setValue: (id: number, v: boolean) => { switchesState[id] = !!v; },
+      },
+      $gameParty: {
+        _gold: 0,
+        _inBattle: true,
+        inBattle() { return this._inBattle; },
+        members: () => [actor1],
+        gainGold(n: number) { this._gold += n; },
+      },
+      $gameTroop: {
+        members: () => [enemy1],
+      },
+      $dataSystem: { switches: ['', 'CG_Scene_01', '回憶相簿解鎖', '劇情自動開關'] },
+      $dataMapInfos: [null, { id: 1, name: '開始村莊' }, { id: 2, name: 'MAP002' }, { id: 3, name: '特典畫廊' }],
+      document: {
+        title: 'QoL Test',
+        body: { appendChild() {} },
+        getElementById: () => null,
+        createElement: () => ({ style: {}, addEventListener() {}, appendChild() {}, querySelectorAll: () => [] }),
+        addEventListener() {},
+        dispatchEvent() {},
+      },
+      window: null as any,
+    };
+    qolSandbox.window = qolSandbox;
+    qolSandbox.window.location = { origin: 'http://localhost:3000' };
+    qolSandbox.window.focus = () => {};
+    qolSandbox.window.addEventListener = () => {};
+    qolSandbox.window.dispatchEvent = () => {};
+    qolSandbox.window.parent = {
+      __R18_QOL_OUTER__: true,
+      postMessage(msg: any) {
+        parentPosts.push(msg);
+      },
+    };
+
+    const qolCtx = vm.createContext(qolSandbox);
+    vm.runInContext(qolCode, qolCtx);
+    await new Promise((r) => setTimeout(r, 40));
+
+    const api = qolSandbox.window.__R18_QOL_API__;
+    assert.ok(api, 'QoL API must be exported on window.__R18_QOL_API__');
+
+    // God mode revives dead actor and blocks gainHp(-999), setHp(0), die(), and instant-death addState(1)
+    api.toggleGodMode();
+    assert.equal(api.getState().godMode, true);
+    assert.ok(actor1._hp >= 1, 'Enabling godMode must revive dead actor');
+    actor1.gainHp(-999);
+    assert.ok(actor1._hp >= 1, 'godMode must block negative gainHp');
+    actor1.setHp(0);
+    assert.ok(actor1._hp >= 1, 'godMode must clamp setHp(0) to >=1');
+    actor1.die();
+    assert.ok(actor1._hp >= 1, 'godMode must block die()');
+    actor1.addState(1);
+    assert.equal(actor1._states.includes(1), false, 'godMode must block deathStateId via addState');
+
+    // Instant win battle ends command selection, kills enemy, calls checkBattleEnd
+    activeScene.endCommandSelection = () => { commandSelectionEnded = true; };
+    api.instantWinBattle();
+    assert.equal(commandSelectionEnded, true);
+    assert.equal(enemy1._hp, 0);
+    assert.equal(battleEndChecks, 1);
+
+    // Give gold & heal refreshes status window
+    api.giveGoldAndHeal();
+    assert.equal(qolSandbox.$gameParty._gold, 999999);
+    assert.ok(statusRefreshed >= 1);
+
+    // Trigger menu on Scene_Map directly sets menuCalling = true
+    api.triggerMenu();
+    assert.equal(activeScene.menuCalling, true);
+
+    // Unlock & restore CG switches updates state + posts to parent
+    api.unlockAllSwitches();
+    assert.equal(api.getState().switchesUnlocked, true);
+    assert.equal(switchesState[1], true);
+    assert.equal(switchesState[2], true);
+    api.unlockAllSwitches();
+    assert.equal(api.getState().switchesUnlocked, false);
+    assert.equal(switchesState[1], false);
+
+    // Recollection warp cycles through all detected recollection rooms (Map 3 -> Map 2) and then returns to original Map 1
+    qolSandbox.$gameParty._inBattle = false;
+    api.warpRecollection();
+    assert.equal(api.getState().inRecollection, true);
+    assert.equal(transferredTo.mapId, 3);
+    api.warpRecollection();
+    assert.equal(api.getState().inRecollection, true);
+    assert.equal(transferredTo.mapId, 2);
+    api.warpRecollection();
+    assert.equal(api.getState().inRecollection, false);
+    assert.equal(transferredTo.mapId, 1);
+    assert.ok(parentPosts.some((p) => p && p.type === 'faptool-qol-state' && 'switchesUnlocked' in p && 'inRecollection' in p));
+
+    // 3. MenuTranslate plugin translates multi-line strings line-by-line while preserving addCommand symbol/ext
+    const menuJs = renderMenuHookPluginJs({
+      'ニューゲーム': '新遊戲',
+      'セーブする': '儲存進度',
+      '現在の状態を記録します。': '記錄目前的進度。',
+    });
+    const addedCommands: any[] = [];
+    const helpTexts: string[] = [];
+    function Window_Command() {}
+    Window_Command.prototype.addCommand = function (name: string, symbol: string, enabled?: boolean, ext?: any) {
+      addedCommands.push({ name, symbol, enabled, ext });
+    };
+    function Window_Help() {}
+    Window_Help.prototype.setText = function (text: string) {
+      helpTexts.push(text);
+    };
+    const menuSandbox: Record<string, any> = {
+      Window_Command,
+      Window_Help,
+      window: null as any,
+      setTimeout: (fn: (...args: any[]) => void, ms?: number) => {
+        const id = setTimeout(fn, ms);
+        vmTimers.push(id);
+        return id;
+      },
+    };
+    menuSandbox.window = menuSandbox;
+    vm.runInContext(menuJs, vm.createContext(menuSandbox));
+    await new Promise((r) => setTimeout(r, 20));
+    new (Window_Command as any)().addCommand('ニューゲーム', 'newGame', true, { slot: 1 });
+    assert.deepEqual(addedCommands[0], { name: '新遊戲', symbol: 'newGame', enabled: true, ext: { slot: 1 } });
+    new (Window_Help as any)().setText('セーブする\n現在の状態を記録します。');
+    assert.equal(helpTexts[0], '儲存進度\n記錄目前的進度。');
+
+    // 4. Play Shell HTML contract check
+    const shellHtml = renderPlayShellHtml('g1', 'Demo', { engine: 'MZ', initialSaveCount: 1 });
+    assert.ok(shellHtml.includes('id="btn-qol-warp"'), 'Play Shell must include btn-qol-warp');
+    assert.ok(shellHtml.includes('id="btn-qol-cg"'), 'Play Shell must include btn-qol-cg');
+    assert.ok(shellHtml.includes('AUTO_CLOSE_ACTS'), 'Play Shell must auto-close panel on immediate screen actions');
+    assert.ok(shellHtml.indexOf('focusGameFrame();') < shellHtml.indexOf('api[act]()'), 'Play Shell must focus game iframe BEFORE invoking api[act]()');
+  } finally {
+    for (const id of vmTimers) clearTimeout(id);
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+
+
+
 
 
 

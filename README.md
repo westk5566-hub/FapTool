@@ -6,11 +6,12 @@
 
 ## 從 GitHub 直接下載使用（Windows 免安裝版）
 
-1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.10.4-win-x64-portable.zip`**。
+1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.10.5-win-x64-portable.zip`**。
 2. 解壓縮至任意資料夾（例如 `D:\Tools\FapTool\`），直接雙擊 **`FapTool.exe`** 啟動。
 3. 系統匣常駐圖示與獨立工作台視窗會自動開啟，所有個人設定與金鑰皆存放於同目錄 `./data/` 內，不寫入系統登錄檔。
 
 ## 核心亮點
+- **本機／FapTool 存檔雙向同步修復、外掛全面強化與介面大改版（v2.10.5）**：徹底修復 RPG Maker MV/MZ 透過 FapTool 開啟與直接由電腦資料夾啟動遊戲的存檔雙向同步（修復瀏覽器內建 `window.StorageManager` 碰撞、突破 64 KiB `keepalive` 限制支援最大 16 MB 存檔、多目錄 `save/` 與 `www/save/` 自動鏡像寫入與即時刷新遊戲內存檔清單）；全面強化 QoL 外掛與選單翻譯（支援穿牆、倍速、回想傳送與返回、安全全 CG 切換與還原、無敵防即死、戰鬥秒勝、滿血加錢、選單與虛擬手把，本機直接開遊戲亦可點擊懸浮控制鈕，選單插件預設開啟並支援多行翻譯）；開放主力／潤色／備援模型支援各家熱門 AI 模型；後端與介面全面模組化加速掃描、新增拖入遊戲 `.exe` 自動掃描資料夾，並重新設計簡潔的工作台（內建 4 步驟進度條與術語表）與雙欄校對器（支援批次操作與控制碼即時防呆）。
 - **轉區執行（Locale Emulator）實機相容性修復與 Gemini 思考等級自動適配（v2.10.4）**：全面修正 Windows 轉區啟動（修正 `.le.config` 的 `IsAdvancedRedirection=true` 與標準 UUID 讓 UI 語言與登錄檔完整切換至 `ja-JP`、改採直接傳入主程式模式避免誤彈 LEGUI、預先寫入 `LEConfig.xml`、啟動前檢查 `LoaderDll.dll`/`LocaleEmulator.dll` 是否遭防毒隔離、批次檔補齊 `/D "%~dp0"` 工作目錄，並自動辨識 64 位元主程式改為直接啟動不崩潰）；修復 Gemini 新模型回傳 `Thinking level MINIMAL is not supported`（HTTP 400）被誤判授權失敗並改交 DeepSeek 的問題，改由 Gemini 本身自動降階學習最適思考等級並保留介面批次使用者設定。
 - **WOLF RPG `Data.wolf` 全自動解包與原封包備份還原（v2.10.3）**：掃描未解包的 `Data.wolf`（或 `Data/*.wolf`）時，於 Windows 端自動下載官方 `UberWolfCli`（含 `WolfDec` 自動備援與執行檔驗證）、自動解包並正規化為標準 `Data/` 目錄、安全移轉原封包至 `faptool_wolf_backup/archives/` 讓遊戲直接讀取繁體 `Data/`（點擊「還原備份」自動復原原封包），並於工作台提供「一鍵自動解包並掃描」按鈕。
 - **遠端僅限遊玩安全鎖定、WOLF RPG 支援與商業作轉區修復（v2.10.2）**：遠端連線（區網／外網通道／反向代理）現已於伺服器端嚴格鎖定為僅開放遊戲書庫遊玩與存檔同步，封鎖所有管理／設定／磁碟瀏覽介面並隱藏工作台入口；新增 **WOLF RPG Editor（v2 Shift-JIS→Big5 與 v3 UTF-8）** 完整翻譯、寫回與還原支援；強化 Lilith／Miel 等商業 ADV 作品的免轉區修補（自動修補 TJS 區碼檢查、注入 `Override.tjs` 並產生 Locale Emulator 設定與免轉區啟動檔）。

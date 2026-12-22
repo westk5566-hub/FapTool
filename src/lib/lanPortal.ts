@@ -945,12 +945,12 @@ export function renderPlayShellHtml(
       <button class="qol-btn qol-span2" type="button" id="btn-sync-now">立即同步主機存檔</button>
       <button class="qol-btn" type="button" id="btn-qol-walk" data-act="toggleWalkThrough" title="切換穿牆移動 (Ins)">穿牆開關</button>
       <button class="qol-btn" type="button" id="btn-qol-speed" data-act="cycleSpeed" title="切換 1x~3x 倍速與快顯對話 (F6)">倍速 1x (F6)</button>
-      <button class="qol-btn" type="button" data-act="warpRecollection" title="智慧傳送回想房內部安全點，再按返回原地圖 (F7)">回想傳送</button>
-      <button class="qol-btn" type="button" data-act="unlockAllSwitches" title="安全解鎖回想開關，排除自動事件防卡死，再按可還原 (F8)">安全全CG</button>
+      <button class="qol-btn" type="button" id="btn-qol-warp" data-act="warpRecollection" title="智慧傳送回想房內部安全點，再按返回原地圖 (F7)">回想傳送</button>
+      <button class="qol-btn" type="button" id="btn-qol-cg" data-act="unlockAllSwitches" title="安全解鎖回想開關，排除自動事件防卡死，再按可還原 (F8)">安全全CG</button>
       <button class="qol-btn" type="button" id="btn-qol-god" data-act="toggleGodMode" title="切換主角無敵不扣血 (F9)">主角無敵</button>
       <button class="qol-btn" type="button" data-act="instantWinBattle" title="戰鬥中直接勝利 (F10)">戰鬥秒勝</button>
       <button class="qol-btn" type="button" data-act="giveGoldAndHeal" title="金幣 +999,999 與全隊滿狀態 (F11)">滿血加錢</button>
-      <button class="qol-btn" type="button" data-act="triggerMenu" title="模擬按下 ESC 鍵開啟選單或取消">選單 (ESC)</button>
+      <button class="qol-btn" type="button" data-act="triggerMenu" title="開啟遊戲選單或取消 (ESC)">選單 (ESC)</button>
       <button class="qol-btn" type="button" id="btn-fullscreen">切換全螢幕</button>
       <button class="qol-btn" type="button" id="btn-vpad-panel-toggle">顯示虛擬手把</button>
       <div class="opacity-row" id="vpad-opacity-row">
@@ -1006,6 +1006,9 @@ export function renderPlayShellHtml(
     var qolSpeedBtn = document.getElementById("btn-qol-speed");
     var qolWalkBtn = document.getElementById("btn-qol-walk");
     var qolGodBtn = document.getElementById("btn-qol-god");
+    var qolWarpBtn = document.getElementById("btn-qol-warp");
+    var qolCgBtn = document.getElementById("btn-qol-cg");
+    var fullscreenBtn = document.getElementById("btn-fullscreen");
     var toastEl = document.getElementById("outer-toast");
     var syncBox = document.getElementById("sync-status-box");
     var syncStateEl = document.getElementById("sync-state-label");
@@ -1038,6 +1041,14 @@ export function renderPlayShellHtml(
       if (qolGodBtn && typeof st.godMode === "boolean") {
         qolGodBtn.classList.toggle("active", st.godMode);
         qolGodBtn.textContent = st.godMode ? "無敵：開" : "主角無敵";
+      }
+      if (qolCgBtn && typeof st.switchesUnlocked === "boolean") {
+        qolCgBtn.classList.toggle("active", st.switchesUnlocked);
+        qolCgBtn.textContent = st.switchesUnlocked ? "全CG：開 (還原)" : "安全全CG";
+      }
+      if (qolWarpBtn && typeof st.inRecollection === "boolean") {
+        qolWarpBtn.classList.toggle("active", st.inRecollection);
+        qolWarpBtn.textContent = st.inRecollection ? "返回原圖 (F7)" : "回想傳送";
       }
     }
 
@@ -1081,6 +1092,9 @@ export function renderPlayShellHtml(
       setTimeout(syncQolStateFromFrame, 1200);
     });
     document.addEventListener("fullscreenchange", function () {
+      if (fullscreenBtn) {
+        fullscreenBtn.textContent = document.fullscreenElement ? "退出全螢幕" : "切換全螢幕";
+      }
       setTimeout(focusGameFrame, 60);
     });
 
@@ -1106,7 +1120,8 @@ export function renderPlayShellHtml(
     toggleBtn.addEventListener("click", function () {
       var willOpen = !panel.classList.contains("open");
       panel.classList.toggle("open", willOpen);
-      if (!willOpen) focusGameFrame();
+      if (willOpen) syncQolStateFromFrame();
+      else focusGameFrame();
     });
     vpadToggleBtn.addEventListener("click", function () {
       vpadVisible = !vpadVisible;
@@ -1299,7 +1314,8 @@ export function renderPlayShellHtml(
       if (msg.detail) syncDetailEl.textContent = msg.detail;
     });
 
-    document.getElementById("btn-sync-now").addEventListener("click", function () {
+    var syncNowBtn = document.getElementById("btn-sync-now");
+    syncNowBtn.addEventListener("click", function () {
       try {
         var cw = frame.contentWindow;
         var bridge = cw && cw.__FAPTOOL_SAVE_SYNC__;
@@ -1308,15 +1324,27 @@ export function renderPlayShellHtml(
           focusGameFrame();
           return;
         }
-        bridge.syncNow().then(function () {
-          showOuterToast("已與主機完成雙向存檔同步");
+        syncNowBtn.disabled = true;
+        syncNowBtn.textContent = "同步中...";
+        bridge.syncNow().then(function (ok) {
+          var cnt = typeof bridge.getSlotCount === "function" ? bridge.getSlotCount() : 0;
+          showOuterToast(ok ? ("已與電腦完成雙向存檔同步 (" + cnt + " 筆)") : "連線不穩，存檔已暫存並將於連線恢復後補傳");
+        }).catch(function (err) {
+          showOuterToast("同步失敗：" + err);
+        }).finally(function () {
+          syncNowBtn.disabled = false;
+          syncNowBtn.textContent = "立即同步主機存檔";
           focusGameFrame();
         });
       } catch (err) {
+        syncNowBtn.disabled = false;
+        syncNowBtn.textContent = "立即同步主機存檔";
         showOuterToast("同步失敗：" + err);
         focusGameFrame();
       }
     });
+
+    var AUTO_CLOSE_ACTS = { triggerMenu: true, warpRecollection: true, instantWinBattle: true };
 
     function runQolAction(act) {
       try {
@@ -1327,6 +1355,11 @@ export function renderPlayShellHtml(
           focusGameFrame();
           return;
         }
+        if (AUTO_CLOSE_ACTS[act] && panel.classList.contains("open")) {
+          panel.classList.remove("open");
+        }
+        // Focus game iframe FIRST so RPG Maker Input._onLostFocus never clears synthetic Escape/menu triggers!
+        focusGameFrame();
         if (typeof api.ensureHooks === "function") {
           api.ensureHooks();
         }
@@ -1334,7 +1367,6 @@ export function renderPlayShellHtml(
         if (typeof api.getState === "function") {
           applyQolUiState(api.getState());
         }
-        focusGameFrame();
       } catch (err) {
         showOuterToast("操作失敗：" + err);
         focusGameFrame();
@@ -1362,10 +1394,18 @@ export function renderPlayShellHtml(
       try {
         var cw = frame.contentWindow;
         if (!cw) return;
+        if (pressed && inputName === "escape") {
+          var api = cw.__R18_QOL_API__;
+          if (api && typeof api.triggerMenu === "function" && cw.SceneManager && cw.SceneManager._scene && cw.Scene_Map && cw.SceneManager._scene instanceof cw.Scene_Map) {
+            api.triggerMenu();
+            return;
+          }
+        }
         if (cw.Input && cw.Input._currentState) {
           cw.Input._currentState[inputName] = Boolean(pressed);
-          if (pressed && inputName === "escape" && cw.TouchInput) {
-            // Also trigger standard cancel for games listening to Escape keydown
+          if (pressed) {
+            cw.Input._latestButton = inputName;
+            cw.Input._pressedTime = 0;
           }
         }
         var evType = pressed ? "keydown" : "keyup";

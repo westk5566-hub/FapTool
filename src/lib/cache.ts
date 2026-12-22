@@ -1,5 +1,6 @@
 /**
- * Strictly per-game JSON-file translation cache with built-in anti-pollution filtering.
+ * Strictly per-game JSON-file translation cache with built-in anti-pollution filtering,
+ * debounced write coalescing, and in-memory shared instance reuse.
  */
 
 import crypto from 'node:crypto';
@@ -17,17 +18,118 @@ export interface CacheRecord {
   failReason?: string;
 }
 
+export interface TranslationCacheOptions {
+  /**
+   * When > 0, coalesces disk writes using a debounce timer (plus dirty-count threshold)
+   * so high-concurrency translation batches avoid rewriting the full JSON file on every write.
+   * Defaults to 0 (immediate atomic flush) for strict backward compatibility.
+   */
+  flushDelayMs?: number;
+  /** Flush immediately once this many writes accumulate while debouncing. Default: 40. */
+  maxDirtyWrites?: number;
+}
+
+const SHARED_CACHES = new Map<string, { cache: TranslationCache; mtimeMs: number; size: number }>();
+const LIVE_CACHES = new Set<TranslationCache>();
+let EXIT_HOOK_REGISTERED = false;
+
+function ensureExitFlushHook(): void {
+  if (EXIT_HOOK_REGISTERED) return;
+  EXIT_HOOK_REGISTERED = true;
+  process.on('beforeExit', () => {
+    flushAllTranslationCaches();
+  });
+}
+
+export function flushAllTranslationCaches(): void {
+  for (const cache of LIVE_CACHES) {
+    try {
+      cache.flush();
+    } catch {
+      // ignore flush error during shutdown
+    }
+  }
+}
+
+export function invalidateSharedCache(cacheFilePath?: string): void {
+  if (!cacheFilePath) {
+    for (const entry of SHARED_CACHES.values()) {
+      entry.cache.flush();
+    }
+    SHARED_CACHES.clear();
+    return;
+  }
+  const resolved = path.resolve(cacheFilePath);
+  const existing = SHARED_CACHES.get(resolved);
+  if (existing) {
+    existing.cache.flush();
+    SHARED_CACHES.delete(resolved);
+  }
+}
+
+/**
+ * Returns a reused TranslationCache instance for the given cache file path,
+ * reloading from disk only if the underlying file's mtime/size changed externally.
+ */
+export function getSharedTranslationCache(
+  cacheFilePath: string,
+  options: TranslationCacheOptions = { flushDelayMs: 250, maxDirtyWrites: 40 },
+): TranslationCache {
+  const resolved = path.resolve(cacheFilePath);
+  let mtimeMs = 0;
+  let size = 0;
+  try {
+    const st = fs.statSync(resolved);
+    mtimeMs = st.mtimeMs;
+    size = st.size;
+  } catch {
+    mtimeMs = 0;
+    size = 0;
+  }
+
+  const cached = SHARED_CACHES.get(resolved);
+  if (cached) {
+    if (cached.cache.hasPendingWrites() || (cached.mtimeMs === mtimeMs && cached.size === size)) {
+      return cached.cache;
+    }
+    cached.cache.flush();
+    LIVE_CACHES.delete(cached.cache);
+  }
+
+  const instance = new TranslationCache(resolved, options);
+  SHARED_CACHES.set(resolved, { cache: instance, mtimeMs, size });
+  return instance;
+}
+
 export class TranslationCache {
   private readonly filePath: string;
+  private readonly flushDelayMs: number;
+  private readonly maxDirtyWrites: number;
   private records = new Map<string, CacheRecord>();
+  private dirty = false;
+  private dirtyWrites = 0;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private diskWritesCount = 0;
 
-  constructor(cacheFilePath: string) {
+  constructor(cacheFilePath: string, options: TranslationCacheOptions = {}) {
     this.filePath = path.resolve(cacheFilePath);
+    this.flushDelayMs = Math.max(0, Number(options.flushDelayMs ?? 0));
+    this.maxDirtyWrites = Math.max(1, Number(options.maxDirtyWrites ?? 40));
     this.loadFromDisk();
+    LIVE_CACHES.add(this);
+    ensureExitFlushHook();
   }
 
   get path(): string {
     return this.filePath;
+  }
+
+  get flushCount(): number {
+    return this.diskWritesCount;
+  }
+
+  hasPendingWrites(): boolean {
+    return this.dirty;
   }
 
   static hashText(text: string): string {
@@ -82,14 +184,32 @@ export class TranslationCache {
     }
   }
 
+  private updateSharedStat(): void {
+    const entry = SHARED_CACHES.get(this.filePath);
+    if (!entry || entry.cache !== this) return;
+    try {
+      const st = fs.statSync(this.filePath);
+      entry.mtimeMs = st.mtimeMs;
+      entry.size = st.size;
+    } catch {
+      // ignore stat failure
+    }
+  }
+
   private saveToDisk(): void {
     const tmpPath = `${this.filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
     try {
       const dir = path.dirname(this.filePath);
       fs.mkdirSync(dir, { recursive: true });
       const data = Array.from(this.records.values());
-      fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+      // Use compact JSON for large caches (>1000 entries) to speed up serialization & cut disk I/O
+      const serialized = data.length > 1000 ? JSON.stringify(data) : JSON.stringify(data, null, 2);
+      fs.writeFileSync(tmpPath, serialized, 'utf8');
       fs.renameSync(tmpPath, this.filePath);
+      this.diskWritesCount++;
+      this.dirty = false;
+      this.dirtyWrites = 0;
+      this.updateSharedStat();
     } catch {
       try {
         if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
@@ -97,6 +217,37 @@ export class TranslationCache {
         // ignore cleanup error
       }
     }
+  }
+
+  private scheduleSave(immediate = false): void {
+    this.dirty = true;
+    this.dirtyWrites++;
+    if (immediate || this.flushDelayMs <= 0 || this.dirtyWrites >= this.maxDirtyWrites) {
+      this.flush();
+      return;
+    }
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+    }
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      if (this.dirty) {
+        this.saveToDisk();
+      }
+    }, this.flushDelayMs);
+    // Avoid blocking Node process exit solely due to a pending debounce timer
+    if (typeof this.flushTimer.unref === 'function') {
+      this.flushTimer.unref();
+    }
+  }
+
+  flush(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (!this.dirty) return;
+    this.saveToDisk();
   }
 
   get(sourceText: string, targetLang: string): string | null {
@@ -129,10 +280,11 @@ export class TranslationCache {
       ...(failReason ? { failReason } : {}),
     };
     this.records.set(TranslationCache.makeKey(h, targetLang), rec);
-    this.saveToDisk();
+    this.scheduleSave(model === 'manual_edit');
   }
 
   setMany(items: Array<[string, string]>, targetLang: string, model = ''): void {
+    if (items.length === 0) return;
     const now = Date.now() / 1000;
     for (const [src, dst] of items) {
       const h = TranslationCache.hashText(src);
@@ -145,7 +297,7 @@ export class TranslationCache {
         updatedAt: now,
       });
     }
-    this.saveToDisk();
+    this.scheduleSave(false);
   }
 
   /**
@@ -166,7 +318,7 @@ export class TranslationCache {
         cleaned++;
       }
     }
-    if (cleaned > 0) this.saveToDisk();
+    if (cleaned > 0) this.scheduleSave(true);
     return cleaned;
   }
 
@@ -249,6 +401,19 @@ export class TranslationCache {
     return n;
   }
 
+  deleteMany(sourceTexts: string[], targetLang: string): number {
+    let removed = 0;
+    for (const src of sourceTexts) {
+      if (typeof src !== 'string' || !src) continue;
+      const h = TranslationCache.hashText(src);
+      if (this.records.delete(TranslationCache.makeKey(h, targetLang))) {
+        removed++;
+      }
+    }
+    if (removed > 0) this.scheduleSave(true);
+    return removed;
+  }
+
   clearLanguage(targetLang: string): number {
     let removed = 0;
     for (const [k, rec] of this.records.entries()) {
@@ -257,12 +422,16 @@ export class TranslationCache {
         removed++;
       }
     }
-    if (removed > 0) this.saveToDisk();
+    if (removed > 0) this.scheduleSave(true);
     return removed;
   }
 
   close(): void {
-    // No-op for JSON-backed cache
+    this.flush();
+    const shared = SHARED_CACHES.get(this.filePath);
+    if (!shared || shared.cache !== this) {
+      LIVE_CACHES.delete(this);
+    }
   }
 }
 
