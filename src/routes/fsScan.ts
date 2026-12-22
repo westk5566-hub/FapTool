@@ -20,6 +20,7 @@ import {
   detectLocaleEmulator,
   detectMojibakeFilenames,
   detectPeArchitecture,
+  findNonShiftJisChars,
   findPrimaryGameExe,
   LOCALE_LAUNCHER_BAT_NAME,
 } from '../lib/localeFixer';
@@ -308,6 +309,7 @@ export function registerFsAndScanRoutes(app: Express, ctx: ServerContext): void 
                 primary_exe_arch: primaryExe ? detectPeArchitecture(primaryExe) : 'unknown',
                 le_status: leStatus,
                 mojibake_filenames: mojibakeFiles,
+                non_sjis_path_chars: findNonShiftJisChars(primaryExe || gameDir),
                 has_launcher_bat: hasLauncherBat,
               },
             }

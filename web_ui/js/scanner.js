@@ -386,22 +386,36 @@ async function scanGame() {
         if (moji.length > 0) {
           html += `<div style="color:#fbbf24;margin-top:6px">⚠ 偵測到解壓亂碼檔名（${escapeHtml(moji.slice(0, 3).join("、"))}${moji.length > 3 ? ` 等 ${moji.length} 筆` : ""}）：建議使用 7-Zip 指定 <code>Shift-JIS (CP932)</code> 或 Bandizip 日文編碼重新解壓，避免圖片／語音遺失。</div>`;
         }
+        const nonSjis = Array.isArray(loc.non_sjis_path_chars) ? loc.non_sjis_path_chars : [];
+        if (nonSjis.length > 0) {
+          html += `<div style="color:#93c5fd;margin-top:6px">ℹ 目錄路徑含非日文 Shift-JIS 字元（<code>${escapeHtml(nonSjis.slice(0, 6).join(""))}</code>），點擊「免轉區啟動」時將自動建立純英文路徑連結執行，無須移動原資料夾。</div>`;
+        }
+        if (le.utf8_beta_enabled) {
+          html += `<div style="color:#fbbf24;margin-top:6px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">` +
+            `<span>⚠ 偵測到 Windows 已啟用 <strong>Beta：使用 Unicode UTF-8 (CP65001)</strong>，啟動時會自動改用 Locale Remulator；若舊版 KiriKiri2 仍跳出 ANSI/UNICODE 錯誤，請取消勾選 UTF-8 Beta 並重開機。</span>` +
+            `<button type="button" class="btn btn-sm" onclick="openWindowsRegionSettings()">開啟 Windows 地區設定</button>` +
+            `</div>`;
+        }
         const missingDlls = Array.isArray(le.missing_core_dlls) ? le.missing_core_dlls : [];
         const exeArch = loc.primary_exe_arch || "unknown";
-        const leBadge = exeArch === "x64"
-          ? `<span style="color:#93c5fd">64 位元原生 Unicode 主程式（直接啟動免 LE 注入）</span>`
-          : le.installed
-            ? `<span style="color:#34d399">已偵測 Locale Emulator（核心 DLL 完整）</span>`
-            : missingDlls.length > 0
-              ? `<span style="color:#fca5a5">轉區元件缺少 ${escapeHtml(missingDlls.join(", "))}（可能遭防毒隔離，請重新安裝）</span>`
-              : le.platform_supported
-                ? `<span style="color:#fbbf24">尚未安裝 Locale Emulator（可一鍵自動下載）</span>`
-                : `<span style="color:var(--muted)">免轉區設定檔已支援 Windows 端</span>`;
+        const leBadge = le.utf8_beta_enabled
+          ? (le.remulator_installed
+            ? `<span style="color:#34d399">已就緒 Locale Remulator（支援 UTF-8 系統 CP932 轉區）</span>`
+            : `<span style="color:#fbbf24">將自動安裝 Locale Remulator（因應 Windows UTF-8 系統）</span>`)
+          : exeArch === "x64"
+            ? `<span style="color:#93c5fd">64 位元原生 Unicode 主程式（直接啟動免 LE 注入）</span>`
+            : le.installed
+              ? `<span style="color:#34d399">已偵測 Locale Emulator（核心 DLL 完整）</span>`
+              : missingDlls.length > 0
+                ? `<span style="color:#fca5a5">轉區元件缺少 ${escapeHtml(missingDlls.join(", "))}（可能遭防毒隔離，請重新安裝）</span>`
+                : le.platform_supported
+                  ? `<span style="color:#fbbf24">尚未安裝 Locale Emulator（可一鍵自動下載）</span>`
+                  : `<span style="color:var(--muted)">免轉區設定檔已支援 Windows 端</span>`;
         const batNote = loc.has_launcher_bat
           ? ` · 已就緒 <code>FapTool_免轉區啟動.bat</code>`
           : ` · 寫回時將自動建立 <code>.le.config</code> 與 <code>FapTool_免轉區啟動.bat</code>`;
         const launchBtn = exeName
-          ? `<button type="button" class="btn btn-sm btn-primary" onclick='launchWithLocale(${jsAttr(gDir)})' data-tip="自動以日本區碼 (ja-JP / CP932) 啟動遊戲，解決 Lilith / Miel / WOLF 等商業作開啟跳區碼錯誤或亂碼">${exeArch === "x64" ? "直接啟動" : "免轉區啟動"} (${escapeHtml(exeName)})</button>`
+          ? `<button type="button" class="btn btn-sm btn-primary" onclick='launchWithLocale(${jsAttr(gDir)})' data-tip="自動以日本區碼 (ja-JP / CP932) 啟動遊戲，解決 Lilith / Miel / WOLF 等商業作開啟跳區碼錯誤或亂碼">${exeArch === "x64" && !le.utf8_beta_enabled ? "直接啟動" : "免轉區啟動"} (${escapeHtml(exeName)})</button>`
           : "";
         const setupBtn = !le.installed && le.platform_supported && exeArch !== "x64"
           ? `<button type="button" class="btn btn-sm" id="btn-le-setup" onclick="setupLocaleEmulator()" data-tip="自動從官方 GitHub 下載 Locale Emulator 至 FapTool 工具目錄，免修改 Windows 系統語系">${missingDlls.length > 0 ? "修復轉區元件 (LE)" : "安裝轉區元件 (LE)"}</button>`
@@ -685,16 +699,33 @@ async function setupLocaleEmulator() {
   }
 }
 
+async function openWindowsRegionSettings() {
+  try {
+    await api("/api/locale/open_region_settings", "POST", {});
+    showToast("已開啟 Windows 地區設定（管理 → 變更系統地區設定 → 取消勾選 UTF-8 Beta）", "info");
+  } catch (e) {
+    showNotice(e.message, "開啟 Windows 地區設定失敗");
+  }
+}
+
 async function launchWithLocale(gameDir) {
   const targetDir = (gameDir || (document.getElementById("game_dir") ? document.getElementById("game_dir").value : "") || "").trim();
   if (!targetDir) return showToast("請先選擇遊戲目錄", "err");
   try {
-    showToast("正在啟動遊戲（自動檢查日本區碼設定）...", "info");
+    showToast("正在啟動遊戲（自動檢查日本區碼與路徑相容性）...", "info");
     const res = await api("/api/locale/launch", "POST", { game_dir: targetDir });
     showToast(
       res.note ? res.note : `已免轉區啟動：${res.exe_name || "遊戲"}`,
       "ok",
     );
+    if (res.utf8_beta_warning) {
+      showModal(
+        "已啟動（偵測到 Windows UTF-8 Beta 設定）",
+        `<p style="margin:0;white-space:pre-wrap;line-height:1.65">${escapeHtml(res.utf8_beta_warning)}</p>`,
+        `<button type="button" class="btn btn-primary" onclick="openWindowsRegionSettings()">開啟 Windows 地區設定</button>` +
+        `<button type="button" class="btn" onclick="closeModal()">關閉</button>`,
+      );
+    }
   } catch (e) {
     showNotice(e.message, "免轉區啟動失敗");
   }

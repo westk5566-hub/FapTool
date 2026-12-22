@@ -23,6 +23,7 @@ import {
   detectLocaleEmulator,
   installLocaleEmulator,
   launchGameWithLocaleEmulator,
+  openWindowsRegionSettings,
 } from '../lib/localeFixer';
 import {
   installMenuHookPlugin,
@@ -478,12 +479,27 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
         return;
       }
       const launched = await launchGameWithLocaleEmulator(rawDir, ctx.toolsDir, { autoInstall: true });
-      ctx.appendLog(
+      const modeDesc =
         launched.mode === 'direct_x64'
-          ? `已啟動 64 位元原生 Unicode 遊戲：${launched.exe_name}（無需 32 位元 LE 注入）`
-          : `已透過日本區碼 (ja-JP / CP932) 啟動遊戲：${launched.exe_name}`,
-      );
+          ? `已啟動 64 位元原生 Unicode 遊戲：${launched.exe_name}`
+          : launched.mode === 'locale_remulator'
+            ? `已透過 Locale Remulator (CP932 / UTF-8 系統相容) 啟動遊戲：${launched.exe_name}`
+            : `已透過日本區碼 (ja-JP / CP932) 啟動遊戲：${launched.exe_name}`;
+      const jDesc = launched.used_ascii_junction ? '（已使用純英文路徑連結）' : '';
+      ctx.appendLog(`${modeDesc}${jDesc}`);
       res.json(launched);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/locale/open_region_settings', (req: Request, res: Response) => {
+    if (!ctx.isLocalAdmin(req)) {
+      res.status(403).json({ error: '僅限本機主機開啟 Windows 地區設定' });
+      return;
+    }
+    try {
+      res.json(openWindowsRegionSettings());
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }

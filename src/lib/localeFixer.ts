@@ -23,8 +23,10 @@
  *      direct game launch from FapTool on Windows.
  */
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 
@@ -42,6 +44,10 @@ export interface LocaleEmulatorStatus {
   source: 'managed' | 'system' | 'none';
   platform_supported: boolean;
   missing_core_dlls?: string[];
+  remulator_installed?: boolean;
+  lr_proc_path?: string;
+  system_acp?: number | null;
+  utf8_beta_enabled?: boolean;
 }
 
 const LE_CORE_FILES = [
@@ -50,8 +56,14 @@ const LE_CORE_FILES = [
   'LoaderDll.dll',
   'LocaleEmulator.dll',
 ] as const;
+const LR_CORE_FILES = [
+  'LRProc.exe',
+  'LRHookx32.dll',
+  'LRHookx64.dll',
+  'LRSubMenus.dll',
+] as const;
 const DOTNET_CLR_UNHANDLED_EXIT_CODES = new Set([3762504530, -532462766]);
-const LE_PROFILE_GUID = '8f3c6a21-9b7e-4d52-a10f-3e8c4b7a2d19';
+export const LE_PROFILE_GUID = '8f3c6a21-9b7e-4d52-a10f-3e8c4b7a2d19';
 const ALLOWED_LE_DOWNLOAD_HOSTS = new Set([
   'github.com',
   'api.github.com',
@@ -106,10 +118,9 @@ export function detectPeArchitecture(exePath: string): PeArchitecture {
   }
 }
 
-function getMissingLeCoreDlls(leProcPath: string): string[] {
-  const dir = path.dirname(leProcPath);
+function getMissingFilesInDir(dir: string, files: readonly string[]): string[] {
   const missing: string[] = [];
-  for (const name of LE_CORE_FILES) {
+  for (const name of files) {
     const full = path.join(dir, name);
     try {
       const st = fs.statSync(full);
@@ -121,6 +132,212 @@ function getMissingLeCoreDlls(leProcPath: string): string[] {
     }
   }
   return missing;
+}
+
+function getMissingLeCoreDlls(leProcPath: string): string[] {
+  return getMissingFilesInDir(path.dirname(leProcPath), LE_CORE_FILES);
+}
+
+let cachedShiftJisCharSet: Set<string> | null = null;
+
+function getShiftJisCharSet(): Set<string> {
+  if (cachedShiftJisCharSet) return cachedShiftJisCharSet;
+  const set = new Set<string>();
+  const dec = new TextDecoder('shift_jis');
+  for (let b = 0x00; b <= 0x7e; b++) set.add(String.fromCharCode(b));
+  for (let b = 0xa1; b <= 0xdf; b++) set.add(dec.decode(Uint8Array.of(b)));
+  for (let lead = 0x81; lead <= 0xfc; lead++) {
+    if (lead >= 0xa0 && lead <= 0xdf) continue;
+    for (let trail = 0x40; trail <= 0xfc; trail++) {
+      if (trail === 0x7f) continue;
+      const ch = dec.decode(Uint8Array.of(lead, trail));
+      if (ch.length === 1 && ch !== '\uFFFD') set.add(ch);
+    }
+  }
+  cachedShiftJisCharSet = set;
+  return set;
+}
+
+/**
+ * Returns unique characters in `text` that cannot be represented in Japanese Shift-JIS (CP932)
+ * — e.g. Simplified Chinese `风` (U+98CE) or Traditional Chinese chars absent from JIS X 0208.
+ * Legacy KiriKiri2 / WOLF RPG executables convert file paths via CP932 and fail when these appear.
+ */
+export function findNonShiftJisChars(text: string): string[] {
+  if (!text) return [];
+  const sjis = getShiftJisCharSet();
+  const seen = new Set<string>();
+  const bad: string[] = [];
+  for (const ch of text) {
+    if (!sjis.has(ch) && !seen.has(ch)) {
+      seen.add(ch);
+      bad.push(ch);
+    }
+  }
+  return bad;
+}
+
+export function isPureAsciiPath(p: string): boolean {
+  return /^[\x20-\x7e]+$/.test(p);
+}
+
+let cachedWindowsAcp: { checked: boolean; acp: number | null } = { checked: false, acp: null };
+
+/**
+ * Reads Windows' global ANSI Code Page (`HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage\ACP`).
+ * Returns `acp = 65001` (`utf8_beta_enabled = true`) when Windows 10/11 "Beta: Use Unicode UTF-8
+ * for worldwide language support" is turned on — a configuration that breaks classic Locale Emulator's
+ * PEB NLS swap and requires `Locale Remulator` (`MultiByteToWideChar` hooking) or disabling UTF-8 Beta.
+ */
+export function detectWindowsSystemCodePage(
+  platform: NodeJS.Platform = process.platform,
+  options: { bypassCache?: boolean } = {},
+): { acp: number | null; utf8_beta_enabled: boolean } {
+  if (platform !== 'win32') {
+    return { acp: null, utf8_beta_enabled: false };
+  }
+  if (!options.bypassCache && cachedWindowsAcp.checked) {
+    return { acp: cachedWindowsAcp.acp, utf8_beta_enabled: cachedWindowsAcp.acp === 65001 };
+  }
+  let acp: number | null = null;
+  try {
+    const out = execFileSync(
+      'reg',
+      ['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage', '/v', 'ACP'],
+      { encoding: 'utf8', timeout: 3000, windowsHide: true },
+    );
+    const m = out.match(/\bACP\s+REG_\w+\s+(\d+)/i);
+    if (m) {
+      const parsed = Number.parseInt(m[1], 10);
+      if (Number.isFinite(parsed) && parsed > 0) acp = parsed;
+    }
+  } catch {
+    acp = null;
+  }
+  cachedWindowsAcp = { checked: true, acp };
+  return { acp, utf8_beta_enabled: acp === 65001 };
+}
+
+/**
+ * Checks whether a PE executable already contains an embedded Win32 application manifest.
+ */
+export function hasEmbeddedPeManifest(exePath: string): boolean {
+  try {
+    const buf = fs.readFileSync(exePath);
+    return buf.includes('urn:schemas-microsoft-com:asm.v1');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Builds a Windows 11 side-by-side manifest (`<Game>.exe.manifest`) declaring
+ * `<activeCodePage>ja-JP</activeCodePage>` so Windows 11 natively grants the process
+ * Shift-JIS (CP932) even when global UTF-8 Beta (CP65001) is active.
+ */
+export function buildJapaneseActiveCodePageManifest(exeName: string): string {
+  const safeName = exeName
+    .replace(/\.exe$/i, '')
+    .replace(/[^A-Za-z0-9._-]/g, '_')
+    .slice(0, 48) || 'JapaneseGame';
+  return [
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+    '<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">',
+    `  <assemblyIdentity type="win32" name="FapTool.${safeName}" version="1.0.0.0" />`,
+    '  <application>',
+    '    <windowsSettings>',
+    '      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">ja-JP</activeCodePage>',
+    '    </windowsSettings>',
+    '  </application>',
+    '</assembly>',
+    '',
+  ].join('\r\n');
+}
+
+/**
+ * Creates a zero-copy, zero-admin pure-ASCII directory link (NTFS junction on Windows,
+ * symlink on POSIX tests) pointing to `targetDir`, allowing legacy Japanese engines to launch
+ * cleanly when the real folder path contains non-Shift-JIS characters (e.g. `风` U+98CE) or spaces.
+ */
+export function ensureAsciiLaunchDir(
+  targetDir: string,
+  toolsDir: string,
+  options: { platform?: NodeJS.Platform; prefix?: string } = {},
+): { launchDir: string; usedJunction: boolean } {
+  const root = path.resolve(targetDir);
+  const platform = options.platform ?? process.platform;
+  const prefix = options.prefix || 'g_';
+  const hash = crypto.createHash('sha1').update(root.toLowerCase()).digest('hex').slice(0, 10);
+
+  const candidateBases: string[] = [];
+  const toolsLinkBase = path.join(path.resolve(toolsDir), 'locale_links');
+  if (isPureAsciiPath(toolsLinkBase) && !/\s/.test(toolsLinkBase)) {
+    candidateBases.push(toolsLinkBase);
+  }
+  const tmpLinkBase = path.join(os.tmpdir(), 'faptool_le_links');
+  if (isPureAsciiPath(tmpLinkBase) && !/\s/.test(tmpLinkBase)) {
+    candidateBases.push(tmpLinkBase);
+  }
+  if (platform === 'win32') {
+    const driveRoot = path.parse(root).root;
+    if (driveRoot && isPureAsciiPath(driveRoot)) {
+      candidateBases.push(path.join(driveRoot, '.faptool_run'));
+    }
+  }
+  if (candidateBases.length === 0) {
+    candidateBases.push(toolsLinkBase);
+  }
+
+  for (const base of candidateBases) {
+    try {
+      fs.mkdirSync(base, { recursive: true });
+      const linkPath = path.join(base, `${prefix}${hash}`);
+      if (fs.existsSync(linkPath)) {
+        try {
+          const resolvedExisting = fs.realpathSync(linkPath);
+          const resolvedTarget = fs.realpathSync(root);
+          if (resolvedExisting.toLowerCase() === resolvedTarget.toLowerCase()) {
+            return { launchDir: linkPath, usedJunction: true };
+          }
+        } catch {
+          // stale link — recreate below
+        }
+        try {
+          fs.rmSync(linkPath, { recursive: true, force: true });
+        } catch {
+          try {
+            fs.unlinkSync(linkPath);
+          } catch {
+            continue;
+          }
+        }
+      }
+      fs.symlinkSync(root, linkPath, platform === 'win32' ? 'junction' : 'dir');
+      return { launchDir: linkPath, usedJunction: true };
+    } catch {
+      // try next base (e.g. exFAT/FAT32 or read-only drive root)
+    }
+  }
+  return { launchDir: root, usedJunction: false };
+}
+
+/**
+ * Opens Windows Region Settings directly on the Administrative tab (`intl.cpl,,2`) where users can
+ * toggle "Beta: Use Unicode UTF-8 for worldwide language support".
+ */
+export function openWindowsRegionSettings(
+  platform: NodeJS.Platform = process.platform,
+): { ok: boolean } {
+  if (platform !== 'win32') {
+    throw new Error('開啟 Windows 地區設定僅支援 Windows 電腦');
+  }
+  const child = spawn('rundll32.exe', ['shell32.dll,Control_RunDLL', 'intl.cpl,,2'], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: false,
+  });
+  child.unref();
+  return { ok: true };
 }
 
 function read7BitEncodedInt(buf: Buffer, ref: { pos: number }): number | null {
@@ -528,14 +745,186 @@ export function detectMojibakeFilenames(gameDir: string): string[] {
 }
 
 /**
- * Detects whether Locale Emulator (`LEProc.exe` + required core DLLs `LoaderDll.dll` &
- * `LocaleEmulator.dll`) is intact either in FapTool's managed tools dir or system directories.
+ * Detects whether Locale Remulator (`LRProc.exe` + `LRHookx32.dll` + `LRHookx64.dll` + `LRSubMenus.dll`)
+ * is intact inside `<toolsDir>/LocaleRemulator/`.
+ */
+export function detectLocaleRemulator(
+  toolsDir: string,
+  platform: NodeJS.Platform = process.platform,
+): { installed: boolean; lr_proc_path: string; missing_core_dlls: string[]; platform_supported: boolean } {
+  const platformSupported = platform === 'win32';
+  const lrDir = path.join(path.resolve(toolsDir), 'LocaleRemulator');
+  const lrExe = path.join(lrDir, 'LRProc.exe');
+  if (fs.existsSync(lrExe) && fs.statSync(lrExe).isFile()) {
+    const missing = getMissingFilesInDir(lrDir, LR_CORE_FILES);
+    return {
+      installed: missing.length === 0,
+      lr_proc_path: missing.length === 0 ? lrExe : '',
+      missing_core_dlls: missing,
+      platform_supported: platformSupported,
+    };
+  }
+  return {
+    installed: false,
+    lr_proc_path: '',
+    missing_core_dlls: [],
+    platform_supported: platformSupported,
+  };
+}
+
+/**
+ * Builds an official `LRConfig.xml` targeting Japanese Shift-JIS (CP932 / LCID 1041 / Tokyo Time)
+ * compatible with `InWILL/Locale_Remulator` (`LRProc.exe` + `LRSubMenus.dll`).
+ */
+export function buildLocaleRemulatorConfigXml(): string {
+  return [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<LRConfig>',
+    '  <Profiles Type="exe">',
+    `    <Profile Name="Run in Japanese (FapTool)" Guid="${LE_PROFILE_GUID}">`,
+    '      <Location>ja-JP</Location>',
+    '      <CodePage>932</CodePage>',
+    '      <LCID>1041</LCID>',
+    '      <TimeZone>Tokyo Standard Time</TimeZone>',
+    '      <Bias>540</Bias>',
+    '      <RunAsAdmin>false</RunAsAdmin>',
+    '      <HookIME>false</HookIME>',
+    '      <HookLCID>true</HookLCID>',
+    '    </Profile>',
+    '  </Profiles>',
+    '</LRConfig>',
+    '',
+  ].join('\r\n');
+}
+
+/**
+ * Downloads and installs official `InWILL/Locale_Remulator` into `<toolsDir>/LocaleRemulator/`.
+ * Unlike classic Locale Emulator, Locale Remulator directly detours `MultiByteToWideChar` &
+ * `WideCharToMultiByte` (forcing CP932 even when Windows 10/11 global UTF-8 Beta `CP65001` is on)
+ * and supports both x86 and x64 executables.
+ */
+export async function installLocaleRemulator(
+  toolsDir: string,
+  fetchFn: typeof fetch = fetch,
+  options: { forceReinstall?: boolean } = {},
+): Promise<{ ok: boolean; lr_proc_path: string; version: string }> {
+  const destDir = path.resolve(toolsDir, 'LocaleRemulator');
+  const existing = detectLocaleRemulator(toolsDir);
+  if (!options.forceReinstall && existing.installed && existing.lr_proc_path) {
+    const cfgPath = path.join(destDir, 'LRConfig.xml');
+    if (!fs.existsSync(cfgPath) || !fs.readFileSync(cfgPath, 'utf8').includes(LE_PROFILE_GUID)) {
+      fs.writeFileSync(cfgPath, buildLocaleRemulatorConfigXml(), 'utf8');
+    }
+    return { ok: true, lr_proc_path: existing.lr_proc_path, version: 'existing' };
+  }
+
+  const headers = {
+    'User-Agent': 'FapTool-LocaleHelper/2.10',
+    Accept: 'application/vnd.github+json',
+  };
+  const relResp = await fetchFn('https://api.github.com/repos/InWILL/Locale_Remulator/releases/latest', {
+    headers,
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!relResp.ok) {
+    throw new Error(`無法取得官方 Locale Remulator 發行資訊 (HTTP ${relResp.status})`);
+  }
+  const relJson = (await relResp.json()) as {
+    tag_name?: string;
+    assets?: Array<{ name?: string; browser_download_url?: string }>;
+  };
+  const version = String(relJson.tag_name || 'latest');
+  const zipAsset = (relJson.assets || []).find(
+    (a) => typeof a.name === 'string' && /\.zip$/i.test(a.name) && typeof a.browser_download_url === 'string',
+  );
+  if (!zipAsset?.browser_download_url) {
+    throw new Error('找不到官方 Locale Remulator ZIP 下載檔案');
+  }
+  if (!isAllowedLeDownloadUrl(zipAsset.browser_download_url)) {
+    throw new Error(`拒絕非官方 GitHub 下載來源：${zipAsset.browser_download_url}`);
+  }
+
+  const zipResp = await fetchFn(zipAsset.browser_download_url, {
+    headers: { 'User-Agent': 'FapTool-LocaleHelper/2.10' },
+    signal: AbortSignal.timeout(45000),
+  });
+  if (!zipResp.ok) {
+    throw new Error(`下載 Locale Remulator 失敗 (HTTP ${zipResp.status})`);
+  }
+  const zipBuf = Buffer.from(await zipResp.arrayBuffer());
+  const zip = await JSZip.loadAsync(zipBuf);
+
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const [entryName, entry] of Object.entries(zip.files)) {
+    if (entry.dir) continue;
+    const cleanRel = entryName.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!cleanRel || cleanRel.includes('..')) continue;
+    const outPath = path.resolve(destDir, cleanRel);
+    if (outPath !== destDir && !outPath.startsWith(destDir + path.sep)) {
+      throw new Error(`偵測到不安全的 ZIP 路徑：${entryName}`);
+    }
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    const bytes = await entry.async('nodebuffer');
+    fs.writeFileSync(outPath, bytes);
+  }
+
+  const foundProc = path.join(destDir, 'LRProc.exe');
+  if (!fs.existsSync(foundProc)) {
+    for (const ent of fs.readdirSync(destDir, { withFileTypes: true })) {
+      if (ent.isDirectory()) {
+        const sub = path.join(destDir, ent.name, 'LRProc.exe');
+        if (fs.existsSync(sub)) {
+          const subDir = path.join(destDir, ent.name);
+          for (const f of fs.readdirSync(subDir)) {
+            const target = path.join(destDir, f);
+            try {
+              if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true });
+            } catch {
+              // ignore
+            }
+            fs.renameSync(path.join(subDir, f), target);
+          }
+          try {
+            fs.rmdirSync(subDir);
+          } catch {
+            // ignore
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  const missingCore = getMissingFilesInDir(destDir, LR_CORE_FILES);
+  if (missingCore.length > 0) {
+    throw new Error(
+      `Locale Remulator 核心檔案不完整（缺少 ${missingCore.join(', ')}；若遭防毒軟體隔離，請將 ${destDir} 加入白名單後再試）`,
+    );
+  }
+
+  fs.writeFileSync(path.join(destDir, 'LRConfig.xml'), buildLocaleRemulatorConfigXml(), 'utf8');
+  return { ok: true, lr_proc_path: foundProc, version };
+}
+
+/**
+ * Detects whether Locale Emulator (`LEProc.exe` + required core DLLs `LECommonLibrary.dll`,
+ * `LoaderDll.dll` & `LocaleEmulator.dll`) and Locale Remulator are intact, along with Windows'
+ * global ANSI Code Page (`ACP = 65001` UTF-8 Beta check).
  */
 export function detectLocaleEmulator(
   toolsDir: string,
   platform: NodeJS.Platform = process.platform,
 ): LocaleEmulatorStatus {
   const platformSupported = platform === 'win32';
+  const lr = detectLocaleRemulator(toolsDir, platform);
+  const cpInfo = detectWindowsSystemCodePage(platform);
+  const extraStatus = {
+    remulator_installed: lr.installed,
+    lr_proc_path: lr.lr_proc_path,
+    system_acp: cpInfo.acp,
+    utf8_beta_enabled: cpInfo.utf8_beta_enabled,
+  };
+
   let partialMissing: string[] = [];
   const managedExe = path.join(path.resolve(toolsDir), 'LocaleEmulator', 'LEProc.exe');
   if (fs.existsSync(managedExe) && fs.statSync(managedExe).isFile()) {
@@ -547,6 +936,7 @@ export function detectLocaleEmulator(
         source: 'managed',
         platform_supported: platformSupported,
         missing_core_dlls: [],
+        ...extraStatus,
       };
     }
     partialMissing = missing;
@@ -595,6 +985,7 @@ export function detectLocaleEmulator(
             source: 'system',
             platform_supported: platformSupported,
             missing_core_dlls: [],
+            ...extraStatus,
           };
         }
         if (partialMissing.length === 0) partialMissing = missing;
@@ -610,18 +1001,19 @@ export function detectLocaleEmulator(
     source: 'none',
     platform_supported: platformSupported,
     ...(partialMissing.length > 0 ? { missing_core_dlls: partialMissing } : {}),
+    ...extraStatus,
   };
 }
 
 /**
- * Generates `<Game>.exe.le.config` and `FapTool_免轉區啟動.bat` inside `gameDir` for commercial
- * Japanese Windows executables (Lilith, Miel, KiriKiri, Artemis, WOLF RPG).
- * Returns relative paths of newly created files so backup manifests can clean them up on restore.
+ * Generates `<Game>.exe.le.config`, `FapTool_免轉區啟動.bat`, and (when the executable has no
+ * embedded Win32 manifest) a Windows 11 `<activeCodePage>ja-JP</activeCodePage>` side-by-side
+ * manifest inside `gameDir` for commercial Japanese Windows executables.
  */
 export function writeWindowsLocaleSupportFiles(
   gameDir: string,
   options: { managedLeProcPath?: string } = {},
-): { exeName?: string; leConfigRel?: string; launcherBatRel?: string; createdFiles: string[] } {
+): { exeName?: string; leConfigRel?: string; launcherBatRel?: string; manifestRel?: string; createdFiles: string[] } {
   const root = path.resolve(gameDir);
   const createdFiles: string[] = [];
   const exePath = findPrimaryGameExe(root);
@@ -643,10 +1035,24 @@ export function writeWindowsLocaleSupportFiles(
   fs.writeFileSync(launcherBatPath, buildLocaleLauncherBat(exeName, options.managedLeProcPath), 'utf8');
   if (!batExisted) createdFiles.push(LOCALE_LAUNCHER_BAT_NAME);
 
+  let manifestRel: string | undefined;
+  const candidateManifestRel = `${exeName}.manifest`;
+  const manifestPath = path.join(root, candidateManifestRel);
+  if (!fs.existsSync(manifestPath) && !hasEmbeddedPeManifest(exePath)) {
+    try {
+      fs.writeFileSync(manifestPath, buildJapaneseActiveCodePageManifest(exeName), 'utf8');
+      manifestRel = candidateManifestRel;
+      createdFiles.push(candidateManifestRel);
+    } catch {
+      // ignore
+    }
+  }
+
   return {
     exeName,
     leConfigRel,
     launcherBatRel: LOCALE_LAUNCHER_BAT_NAME,
+    ...(manifestRel ? { manifestRel } : {}),
     createdFiles,
   };
 }
@@ -787,16 +1193,18 @@ export async function installLocaleEmulator(
   return { ok: true, le_proc_path: foundProc, version };
 }
 
+export type LaunchMode = 'locale_emulator' | 'locale_remulator' | 'direct_x64';
+
 export type SpawnDetachedFn = (
   exePath: string,
   args: string[],
   cwd: string,
-  mode?: 'locale_emulator' | 'direct_x64',
+  mode?: LaunchMode,
 ) => Promise<void>;
 
 export function formatLaunchExitError(
   code: number,
-  mode: 'locale_emulator' | 'direct_x64' = 'locale_emulator',
+  mode: LaunchMode = 'locale_emulator',
   stderrText = '',
 ): string {
   const cleanStderr = stderrText
@@ -808,6 +1216,12 @@ export function formatLaunchExitError(
   const stderrHint = cleanStderr ? `（${cleanStderr}）` : '';
   if (mode === 'direct_x64') {
     return `遊戲主程式異常結束 (exit code ${code})${stderrHint}`;
+  }
+  if (mode === 'locale_remulator') {
+    if (code === 3221225781 || code === -1073741515) {
+      return `Locale Remulator 缺少系統執行元件 VCRUNTIME140.dll (exit code ${code})${stderrHint}，請安裝 Microsoft Visual C++ 2015–2022 轉散發套件`;
+    }
+    return `Locale Remulator 啟動異常 (exit code ${code})${stderrHint}，請確認 LRHookx32.dll / LRHookx64.dll 未被防毒軟體隔離`;
   }
   if (DOTNET_CLR_UNHANDLED_EXIT_CODES.has(code)) {
     return `Locale Emulator 啟動元件發生 .NET 執行期異常 (exit code ${code} / 0xE0434352)${stderrHint}，請確認 LECommonLibrary.dll 與 LoaderDll.dll 完整且未被防毒軟體隔離，或重新安裝轉區元件`;
@@ -824,7 +1238,7 @@ function defaultSpawnDetached(
   exePath: string,
   args: string[],
   cwd: string,
-  mode: 'locale_emulator' | 'direct_x64' = 'locale_emulator',
+  mode: LaunchMode = 'locale_emulator',
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -880,7 +1294,7 @@ function defaultSpawnDetached(
       if (typeof code === 'number' && code !== 0) {
         reject(new Error(formatLaunchExitError(code, mode, captured)));
       } else {
-        // LEProc.exe exits with code 0 immediately after spawning the target game process
+        // LEProc.exe / LRProc.exe exits with code 0 after spawning the target game process
         resolve();
       }
     });
@@ -888,11 +1302,14 @@ function defaultSpawnDetached(
 }
 
 /**
- * Launches a desktop Japanese game executable on Windows using Locale Emulator (`LEProc.exe`)
- * with pre-generated `<Game>.exe.le.config` (Japanese CP932 / ja-JP + `IsAdvancedRedirection=true`).
- * Automatically extracts missing `LECommonLibrary.dll` from `LEInstaller.exe`, detects 64-bit
- * PE32+ executables (launching them directly without 32-bit LEProc), and self-heals on .NET CLR
- * (`0xE0434352` / `3762504530`) crashes by switching to a fresh FapTool-managed LE installation.
+ * Launches a desktop Japanese game executable on Windows under Japanese CP932 / ja-JP locale:
+ * - Automatically detects non-Shift-JIS characters in the folder path (e.g. `风` U+98CE) and
+ *   mounts a zero-copy pure-ASCII NTFS junction so legacy KiriKiri2 / WOLF engines never fail on paths.
+ * - Automatically detects Windows 10/11 global UTF-8 Beta (`ACP = 65001`), which breaks classic
+ *   Locale Emulator's PEB swap, and automatically switches to `Locale Remulator` (`LRProc.exe` with
+ *   direct `MultiByteToWideChar`/`WideCharToMultiByte` CP932 detours + x86/x64 support).
+ * - Self-heals missing `LECommonLibrary.dll` from `LEInstaller.exe` and auto-retries on `.NET`
+ *   `0xE0434352` crashes.
  */
 export async function launchGameWithLocaleEmulator(
   gameDir: string,
@@ -900,6 +1317,7 @@ export async function launchGameWithLocaleEmulator(
   options: {
     autoInstall?: boolean;
     platform?: NodeJS.Platform;
+    systemAcp?: number | null;
     fetchFn?: typeof fetch;
     spawnFn?: SpawnDetachedFn;
   } = {},
@@ -907,9 +1325,13 @@ export async function launchGameWithLocaleEmulator(
   ok: boolean;
   exe_name: string;
   arch: PeArchitecture;
-  mode: 'locale_emulator' | 'direct_x64';
+  mode: LaunchMode;
   le_proc_path: string;
   le_config_rel?: string;
+  used_ascii_junction?: boolean;
+  non_sjis_chars?: string[];
+  utf8_beta_enabled?: boolean;
+  utf8_beta_warning?: string;
   note?: string;
 }> {
   const platform = options.platform ?? process.platform;
@@ -924,19 +1346,104 @@ export async function launchGameWithLocaleEmulator(
     throw new Error('在此遊戲資料夾找不到可執行的遊戲主程式 (.exe)');
   }
 
+  const exeName = path.basename(exePath);
   const arch = detectPeArchitecture(exePath);
   const spawnFn = options.spawnFn ?? defaultSpawnDetached;
+  const fetchFn = options.fetchFn ?? fetch;
+
+  const systemAcp =
+    options.systemAcp !== undefined ? options.systemAcp : detectWindowsSystemCodePage(platform).acp;
+  const utf8Beta = systemAcp === 65001;
+  const nonSjisChars = findNonShiftJisChars(exePath);
+
+  // If the folder path has characters unrepresentable in Shift-JIS (e.g. Simplified Chinese `风`)
+  // or spaces/non-ASCII under UTF-8 Beta, create a zero-copy pure-ASCII NTFS junction.
+  const needsAsciiJunction =
+    nonSjisChars.length > 0 || (utf8Beta && (!isPureAsciiPath(exePath) || /\s/.test(exePath)));
+  let launchDir = root;
+  let usedAsciiJunction = false;
+  if (needsAsciiJunction) {
+    const j = ensureAsciiLaunchDir(root, toolsDir, { platform });
+    launchDir = j.launchDir;
+    usedAsciiJunction = j.usedJunction;
+  }
+  const launchExePath = path.join(launchDir, exeName);
+
+  const junctionNote = usedAsciiJunction
+    ? nonSjisChars.length > 0
+      ? `（偵測到路徑含非日文字元「${nonSjisChars.slice(0, 4).join('')}」，已自動透過純英文路徑連結啟動）`
+      : '（已自動透過純英文路徑連結啟動）'
+    : '';
+
+  const utf8WarningText = utf8Beta
+    ? '偵測到您的 Windows 已勾選「Beta：使用 Unicode UTF-8 提供全球語言支援 (CP65001)」，該選項會與舊版日文遊戲（特別是 KiriKiri2）衝突並造成「ANSI 文字列を UNICODE に変換できません」亂碼錯誤。若遊戲仍跳出字碼錯誤，請點擊「開啟 Windows 地區設定」→「變更系統地區設定」取消勾選 UTF-8 Beta 後重新開機。'
+    : undefined;
+
+  // When Windows global UTF-8 Beta (CP65001) is enabled, classic Locale Emulator cannot override
+  // MultiByteToWideChar(CP_ACP); prefer Locale Remulator (direct CP932 API detours, supports x86 & x64).
+  if (utf8Beta) {
+    let lrStatus = detectLocaleRemulator(toolsDir, platform);
+    if (!lrStatus.installed && options.autoInstall !== false) {
+      try {
+        await installLocaleRemulator(toolsDir, fetchFn);
+        lrStatus = detectLocaleRemulator(toolsDir, platform);
+      } catch {
+        // fall through to classic LE / direct launch with clear UTF-8 warning
+      }
+    }
+    if (lrStatus.installed && lrStatus.lr_proc_path) {
+      const lrDir = path.dirname(lrStatus.lr_proc_path);
+      const lrCfg = path.join(lrDir, 'LRConfig.xml');
+      try {
+        if (!fs.existsSync(lrCfg) || !fs.readFileSync(lrCfg, 'utf8').includes(LE_PROFILE_GUID)) {
+          fs.writeFileSync(lrCfg, buildLocaleRemulatorConfigXml(), 'utf8');
+        }
+      } catch {
+        // ignore
+      }
+      // Guard against Locale Remulator Issue #89 (non-ASCII path to LRHookx64.dll under UTF-8)
+      let effectiveLrProc = lrStatus.lr_proc_path;
+      if (!isPureAsciiPath(lrDir) || /\s/.test(lrDir)) {
+        const jLr = ensureAsciiLaunchDir(lrDir, toolsDir, { platform, prefix: 'lr_' });
+        if (jLr.usedJunction) {
+          effectiveLrProc = path.join(jLr.launchDir, 'LRProc.exe');
+        }
+      }
+      const support = writeWindowsLocaleSupportFiles(root);
+      try {
+        await spawnFn(effectiveLrProc, [LE_PROFILE_GUID, launchExePath], launchDir, 'locale_remulator');
+        return {
+          ok: true,
+          exe_name: exeName,
+          arch,
+          mode: 'locale_remulator',
+          le_proc_path: effectiveLrProc,
+          ...(support.leConfigRel ? { le_config_rel: support.leConfigRel } : {}),
+          used_ascii_junction: usedAsciiJunction,
+          ...(nonSjisChars.length > 0 ? { non_sjis_chars: nonSjisChars } : {}),
+          utf8_beta_enabled: true,
+          utf8_beta_warning: utf8WarningText,
+          note: `偵測到 Windows UTF-8 Beta (CP65001)，已自動改用 Locale Remulator (CP932) 啟動 ${exeName}${junctionNote}`,
+        };
+      } catch {
+        // If LRProc failed (e.g. missing VCRUNTIME140.dll), fall through to LE / direct with warning
+      }
+    }
+  }
 
   // 64-bit Windows executables cannot be injected by 32-bit Locale Emulator v2.5.0.1
   if (arch === 'x64') {
-    await spawnFn(exePath, [], root, 'direct_x64');
+    await spawnFn(launchExePath, [], launchDir, 'direct_x64');
     return {
       ok: true,
-      exe_name: path.basename(exePath),
+      exe_name: exeName,
       arch,
       mode: 'direct_x64',
       le_proc_path: '',
-      note: '此遊戲主程式為 64 位元原生 Unicode 執行檔，已直接啟動（不需 32 位元 Locale Emulator 注入）',
+      used_ascii_junction: usedAsciiJunction,
+      ...(nonSjisChars.length > 0 ? { non_sjis_chars: nonSjisChars } : {}),
+      ...(utf8Beta ? { utf8_beta_enabled: true, utf8_beta_warning: utf8WarningText } : {}),
+      note: `此遊戲主程式為 64 位元原生 Unicode 執行檔，已直接啟動（不需 32 位元 Locale Emulator 注入）${junctionNote}`,
     };
   }
 
@@ -949,7 +1456,7 @@ export async function launchGameWithLocaleEmulator(
 
   let status = detectLocaleEmulator(toolsDir, platform);
   if (!status.installed && options.autoInstall !== false) {
-    await installLocaleEmulator(toolsDir, options.fetchFn ?? fetch);
+    await installLocaleEmulator(toolsDir, fetchFn);
     status = detectLocaleEmulator(toolsDir, platform);
   }
   if (!status.installed || !status.le_proc_path) {
@@ -962,7 +1469,6 @@ export async function launchGameWithLocaleEmulator(
 
   const prepareAndLaunch = async (leProcPath: string) => {
     const leDir = path.dirname(leProcPath);
-    // Ensure LEConfig.xml exists beside LEProc.exe if writable (prevents first-run prompts)
     try {
       const globalCfg = path.join(leDir, 'LEConfig.xml');
       if (!fs.existsSync(globalCfg)) {
@@ -972,10 +1478,7 @@ export async function launchGameWithLocaleEmulator(
       // ignore read-only Program Files install
     }
     const support = writeWindowsLocaleSupportFiles(root, { managedLeProcPath: leProcPath });
-    // Pass exePath directly (RunWithDefaultProfile): loads `<Game>.exe.le.config` FIRST and
-    // sets the game's working directory to `Path.GetDirectoryName(exePath)` internally, while
-    // running LEProc.exe with `cwd = leDir` ensures P/Invoke DLLs always resolve from LE's folder.
-    await spawnFn(leProcPath, [exePath], leDir, 'locale_emulator');
+    await spawnFn(leProcPath, [launchExePath], leDir, 'locale_emulator');
     return support;
   };
 
@@ -983,10 +1486,8 @@ export async function launchGameWithLocaleEmulator(
   try {
     support = await prepareAndLaunch(status.le_proc_path);
   } catch (err) {
-    // Auto-recover if LEProc crashed with .NET CLR exception (0xE0434352 / 3762504530)
-    // e.g., broken/MOTW-blocked system LE install or missing/damaged managed DLLs
     if (options.autoInstall !== false && isDotNetClrCrashError(err)) {
-      const repaired = await installLocaleEmulator(toolsDir, options.fetchFn ?? fetch, {
+      const repaired = await installLocaleEmulator(toolsDir, fetchFn, {
         forceReinstall: status.source === 'managed',
         preferManaged: true,
       });
@@ -1001,10 +1502,14 @@ export async function launchGameWithLocaleEmulator(
 
   return {
     ok: true,
-    exe_name: path.basename(exePath),
+    exe_name: exeName,
     arch,
     mode: 'locale_emulator',
     le_proc_path: status.le_proc_path,
     ...(support.leConfigRel ? { le_config_rel: support.leConfigRel } : {}),
+    used_ascii_junction: usedAsciiJunction,
+    ...(nonSjisChars.length > 0 ? { non_sjis_chars: nonSjisChars } : {}),
+    ...(utf8Beta ? { utf8_beta_enabled: true, utf8_beta_warning: utf8WarningText } : {}),
+    ...(junctionNote ? { note: `已透過日本區碼 (ja-JP / CP932) 啟動 ${exeName}${junctionNote}` } : {}),
   };
 }

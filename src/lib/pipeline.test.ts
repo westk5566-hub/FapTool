@@ -1636,11 +1636,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.10.6 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.10.7 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.10.6');
-  assert.equal(APP_VERSION, '2.10.6');
+  assert.equal(pkg.version, '2.10.7');
+  assert.equal(APP_VERSION, '2.10.7');
   assert.equal(RUNTIME_VERSION, '2');
 
   const webUi = readModularWebUi();
@@ -4950,7 +4950,7 @@ test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedR
 
     // 7. launchGameWithLocaleEmulator: x86 launches via LEProc.exe [exePath] with LE folder cwd & .le.config written
     const spawned: Array<{ exe: string; args: string[]; cwd: string; mode?: string }> = [];
-    const mockSpawn = async (exe: string, args: string[], cwd: string, mode?: 'locale_emulator' | 'direct_x64') => {
+    const mockSpawn = async (exe: string, args: string[], cwd: string, mode?: string) => {
       spawned.push({ exe, args, cwd, mode });
     };
 
@@ -6031,6 +6031,186 @@ test('QoL plugin, MenuTranslate multi-line hook, and Play Shell controls all ope
     assert.ok(shellHtml.indexOf('focusGameFrame();') < shellHtml.indexOf('api[act]()'), 'Play Shell must focus game iframe BEFORE invoking api[act]()');
   } finally {
     for (const id of vmTimers) clearTimeout(id);
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('UTF-8 Beta (CP65001) & non-Shift-JIS path fixes: Shift-JIS detector, ASCII junction, Win11 manifest, Locale Remulator auto-switch, and region settings firewall', async () => {
+  const {
+    findNonShiftJisChars,
+    isPureAsciiPath,
+    ensureAsciiLaunchDir,
+    buildLocaleRemulatorConfigXml,
+    buildJapaneseActiveCodePageManifest,
+    hasEmbeddedPeManifest,
+    writeWindowsLocaleSupportFiles,
+    installLocaleRemulator,
+    detectLocaleRemulator,
+    launchGameWithLocaleEmulator,
+    LE_PROFILE_GUID,
+  } = await import('./localeFixer');
+  const { classifyRemotePlayOnlyRequest } = await import('./mobileAccess');
+  const { default: JSZip } = await import('jszip');
+
+  const buildMockPe = (arch: 'x86' | 'x64', embedManifest = false): Buffer => {
+    const buf = Buffer.alloc(embedManifest ? 512 : 256, 0);
+    buf[0] = 0x4d;
+    buf[1] = 0x5a;
+    const peOff = 0x80;
+    buf.writeUInt32LE(peOff, 0x3c);
+    buf[peOff] = 0x50;
+    buf[peOff + 1] = 0x45;
+    buf.writeUInt16LE(arch === 'x64' ? 0x8664 : 0x014c, peOff + 4);
+    buf.writeUInt16LE(arch === 'x64' ? 0x020b : 0x010b, peOff + 24);
+    if (embedManifest) {
+      Buffer.from('<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">', 'utf8').copy(buf, 260);
+    }
+    return buf;
+  };
+
+  // 1. Shift-JIS (CP932) representability checker catches Simplified Chinese '风' (U+98CE) in user's real path
+  assert.deepEqual(
+    findNonShiftJisChars('F:\\DLsite\\対魔忍\\対魔忍ユキカゼ 雪风 Animation\\Lbk-30068.exe'),
+    ['风'],
+  );
+  assert.deepEqual(findNonShiftJisChars('F:\\DLsite\\対魔忍\\対魔忍ユキカゼ Animation'), []);
+  assert.equal(isPureAsciiPath('C:\\FapTool\\locale_links\\g_1234abcd\\Lbk-30068.exe'), true);
+  assert.equal(isPureAsciiPath('F:\\DLsite\\対魔忍\\Lbk-30068.exe'), false);
+
+  // 2. Locale Remulator XML & Win11 activeCodePage manifest contract
+  const lrXml = buildLocaleRemulatorConfigXml();
+  assert.ok(lrXml.includes('<Profiles Type="exe">'));
+  assert.ok(lrXml.includes(`Guid="${LE_PROFILE_GUID}"`));
+  assert.ok(lrXml.includes('<CodePage>932</CodePage>'));
+  assert.ok(lrXml.includes('<LCID>1041</LCID>'));
+  assert.ok(lrXml.includes('<Bias>540</Bias>'));
+  assert.ok(lrXml.includes('<HookLCID>true</HookLCID>'));
+
+  const win11Manifest = buildJapaneseActiveCodePageManifest('Lbk-30068.exe');
+  assert.ok(win11Manifest.includes('<activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">ja-JP</activeCodePage>'));
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-utf8-locale-'));
+  try {
+    // 3. Pure-ASCII directory junction for non-Shift-JIS path & idempotent reuse
+    const gameDir = path.join(tmpRoot, '対魔忍ユキカゼ 雪风 Animation');
+    const toolsDir = path.join(tmpRoot, 'tools');
+    fs.mkdirSync(gameDir, { recursive: true });
+    fs.mkdirSync(toolsDir, { recursive: true });
+
+    const gameExe = path.join(gameDir, 'Lbk-30068.exe');
+    fs.writeFileSync(gameExe, buildMockPe('x86', false));
+    assert.equal(hasEmbeddedPeManifest(gameExe), false);
+
+    const embeddedExe = path.join(tmpRoot, 'Embedded.exe');
+    fs.writeFileSync(embeddedExe, buildMockPe('x86', true));
+    assert.equal(hasEmbeddedPeManifest(embeddedExe), true);
+
+    // writeWindowsLocaleSupportFiles creates .manifest when exe has no embedded manifest
+    const support = writeWindowsLocaleSupportFiles(gameDir);
+    assert.ok(support.createdFiles.includes('Lbk-30068.exe.manifest'));
+    assert.ok(fs.existsSync(path.join(gameDir, 'Lbk-30068.exe.manifest')));
+
+    const link1 = ensureAsciiLaunchDir(gameDir, toolsDir, { platform: process.platform });
+    assert.equal(link1.usedJunction, true, 'Expected pure-ASCII directory link to be created');
+    assert.equal(isPureAsciiPath(link1.launchDir), true);
+    assert.equal(fs.existsSync(path.join(link1.launchDir, 'Lbk-30068.exe')), true);
+    const link2 = ensureAsciiLaunchDir(gameDir, toolsDir, { platform: process.platform });
+    assert.equal(link2.usedJunction, true);
+    assert.equal(link2.launchDir, link1.launchDir, 'Must reuse existing ASCII junction idempotently');
+
+    // 4. installLocaleRemulator extracts nested official ZIP, validates 4 core files, and writes LRConfig.xml
+    const lrZip = new JSZip();
+    lrZip.file('Locale_Remulator.1.6.0/LRProc.exe', buildMockPe('x86'));
+    lrZip.file('Locale_Remulator.1.6.0/LRHookx32.dll', Buffer.from('MZ-lr32'));
+    lrZip.file('Locale_Remulator.1.6.0/LRHookx64.dll', Buffer.from('MZ-lr64'));
+    lrZip.file('Locale_Remulator.1.6.0/LRSubMenus.dll', Buffer.from('MZ-lrsub'));
+    const lrZipBuf = await lrZip.generateAsync({ type: 'nodebuffer' });
+
+    const fakeLrFetch = (async (url: string | URL) => {
+      const s = String(url);
+      if (s.includes('InWILL/Locale_Remulator') && s.includes('/releases/latest')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v1.6.0',
+            assets: [
+              {
+                name: 'Locale_Remulator.1.6.0.zip',
+                browser_download_url:
+                  'https://github.com/InWILL/Locale_Remulator/releases/download/v1.6.0/Locale_Remulator.1.6.0.zip',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (s.includes('Locale_Remulator')) {
+        return new Response(new Uint8Array(lrZipBuf), { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const lrInstalled = await installLocaleRemulator(toolsDir, fakeLrFetch);
+    assert.equal(lrInstalled.ok, true);
+    assert.equal(lrInstalled.version, 'v1.6.0');
+    const lrStatus = detectLocaleRemulator(toolsDir);
+    assert.equal(lrStatus.installed, true);
+    assert.deepEqual(lrStatus.missing_core_dlls, []);
+    assert.ok(fs.existsSync(path.join(toolsDir, 'LocaleRemulator', 'LRConfig.xml')));
+
+    // 5. launchGameWithLocaleEmulator under Windows UTF-8 Beta (ACP = 65001) + '雪风' path:
+    //    auto-uses pure-ASCII junction + Locale Remulator (LRProc.exe [GUID, asciiExe]) + surfaces utf8_beta_warning
+    const spawned: Array<{ exe: string; args: string[]; cwd: string; mode?: string }> = [];
+    const mockSpawn = async (exe: string, args: string[], cwd: string, mode?: string) => {
+      spawned.push({ exe, args, cwd, mode });
+    };
+
+    const resUtf8 = await launchGameWithLocaleEmulator(gameDir, toolsDir, {
+      platform: 'win32',
+      systemAcp: 65001,
+      fetchFn: fakeLrFetch,
+      spawnFn: mockSpawn,
+    });
+    assert.equal(resUtf8.ok, true);
+    assert.equal(resUtf8.mode, 'locale_remulator');
+    assert.equal(resUtf8.utf8_beta_enabled, true);
+    assert.equal(resUtf8.used_ascii_junction, true);
+    assert.deepEqual(resUtf8.non_sjis_chars, ['风']);
+    assert.ok(String(resUtf8.utf8_beta_warning || '').includes('UTF-8'));
+    assert.equal(spawned.length, 1);
+    assert.equal(path.basename(spawned[0].exe), 'LRProc.exe');
+    assert.equal(spawned[0].args[0], LE_PROFILE_GUID);
+    assert.equal(isPureAsciiPath(spawned[0].args[1]), true, 'Launched exe path under junction must be pure ASCII');
+    assert.equal(spawned[0].args[1].includes('风'), false);
+    assert.equal(isPureAsciiPath(spawned[0].cwd), true);
+    assert.equal(spawned[0].mode, 'locale_remulator');
+
+    // 6. launchGameWithLocaleEmulator under normal Big5 (ACP = 950) + '雪风' path:
+    //    uses classic LEProc.exe with pure-ASCII junction so Shift-JIS game never sees '风'
+    const leDir = path.join(toolsDir, 'LocaleEmulator');
+    fs.mkdirSync(leDir, { recursive: true });
+    fs.writeFileSync(path.join(leDir, 'LEProc.exe'), buildMockPe('x86'));
+    fs.writeFileSync(path.join(leDir, 'LECommonLibrary.dll'), Buffer.from('MZ-cl'));
+    fs.writeFileSync(path.join(leDir, 'LoaderDll.dll'), Buffer.from('MZ-ld'));
+    fs.writeFileSync(path.join(leDir, 'LocaleEmulator.dll'), Buffer.from('MZ-le'));
+
+    const resBig5 = await launchGameWithLocaleEmulator(gameDir, toolsDir, {
+      platform: 'win32',
+      systemAcp: 950,
+      spawnFn: mockSpawn,
+    });
+    assert.equal(resBig5.ok, true);
+    assert.equal(resBig5.mode, 'locale_emulator');
+    assert.equal(Boolean(resBig5.utf8_beta_enabled), false);
+    assert.equal(resBig5.used_ascii_junction, true);
+    assert.deepEqual(resBig5.non_sjis_chars, ['风']);
+    assert.equal(spawned.length, 2);
+    assert.equal(path.basename(spawned[1].exe), 'LEProc.exe');
+    assert.equal(isPureAsciiPath(spawned[1].args[0]), true);
+    assert.equal(spawned[1].args[0].includes('风'), false);
+
+    // 7. Security: remote LAN/cloud clients are strictly blocked from opening Windows Region Settings
+    assert.equal(classifyRemotePlayOnlyRequest('POST', '/api/locale/open_region_settings'), 'deny_json');
+  } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
