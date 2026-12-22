@@ -223,6 +223,36 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const REASONING_FALLBACK_CACHE = new Map<string, string>();
+
+export function clearReasoningFallbackCache(): void {
+  REASONING_FALLBACK_CACHE.clear();
+}
+
+export function resolveUiBatchReasoningEffort(userEffort: string): string {
+  const norm = String(userEffort || '').trim().toLowerCase();
+  if (norm === 'high' || norm === 'medium') return 'low';
+  return norm || 'low';
+}
+
+export function isUnsupportedThinkingError(status: number, errText: string): boolean {
+  if (status !== 400) return false;
+  return (
+    /thinking\s*level|thinking[_ ]?budget|thinking[_ ]?config|reasoning[_ ]?effort/i.test(errText) &&
+    /not supported|unsupported|invalid|must be|cannot be|range|retry with other/i.test(errText)
+  );
+}
+
+export function nextReasoningEffortFallback(current: string): string | null {
+  const norm = String(current || '').trim().toLowerCase();
+  if (!norm || norm === 'default') return null;
+  if (norm === 'none') return 'minimal';
+  if (norm === 'minimal') return 'low';
+  if (norm === 'low') return '';
+  if (norm === 'medium' || norm === 'high') return 'low';
+  return '';
+}
+
 async function callChatCompletion(opts: {
   apiBase: string;
   apiKey: string;
@@ -271,14 +301,30 @@ async function callChatCompletion(opts: {
     payload.temperature = opts.temperature;
   }
   // Never send Gemini/OpenAI reasoning_effort parameter to DeepSeek endpoints
-  if (!isDeepSeek && opts.reasoningEffort && opts.reasoningEffort !== 'default') {
-    payload.reasoning_effort = opts.reasoningEffort;
-  }
+  const requestedEffort = !isDeepSeek ? String(opts.reasoningEffort || '').trim().toLowerCase() : '';
+  const cacheKey = requestedEffort && requestedEffort !== 'default'
+    ? `${url}::${opts.model.trim().toLowerCase()}::${requestedEffort}`
+    : '';
+  let activeEffort =
+    cacheKey && REASONING_FALLBACK_CACHE.has(cacheKey)
+      ? REASONING_FALLBACK_CACHE.get(cacheKey)!
+      : requestedEffort;
+
+  const applyEffortToPayload = (effort: string) => {
+    if (!isDeepSeek && effort && effort !== 'default') {
+      payload.reasoning_effort = effort;
+    } else {
+      delete payload.reasoning_effort;
+    }
+  };
+  applyEffortToPayload(activeEffort);
+
   if (useJsonMode) {
     payload.response_format = { type: 'json_object' };
   }
 
   let lastErr: unknown = null;
+  let thinkingFallbackSteps = 0;
   for (let attempt = 0; attempt < opts.maxRetries; attempt++) {
     if (opts.stopSignal?.stopped) {
       throw new Error('已暫停翻譯');
@@ -294,10 +340,25 @@ async function callChatCompletion(opts: {
       });
       if (!resp.ok) {
         const errText = await resp.text();
+        // Auto-adapt when a model (e.g. gemini-4-hydrogen / gemini-3.1-pro) rejects a thinking level like MINIMAL/none
+        if (!isDeepSeek && thinkingFallbackSteps < 4 && isUnsupportedThinkingError(resp.status, errText)) {
+          const nextEffort = nextReasoningEffortFallback(activeEffort);
+          if (nextEffort !== null) {
+            activeEffort = nextEffort;
+            thinkingFallbackSteps++;
+            applyEffortToPayload(activeEffort);
+            if (cacheKey) {
+              REASONING_FALLBACK_CACHE.set(cacheKey, activeEffort);
+            }
+            attempt--;
+            continue;
+          }
+        }
         const isAuthError =
           resp.status === 401 ||
           resp.status === 403 ||
-          (resp.status === 400 && /api[_ ]?key|invalid_argument|permission_denied|unauthenticated/i.test(errText));
+          (resp.status === 400 &&
+            /api[_ ]?key|permission_denied|unauthenticated|key.*invalid|invalid.*key/i.test(errText));
         const nonRetryable =
           isAuthError || (resp.status >= 400 && resp.status < 500 && resp.status !== 429 && resp.status !== 408);
         throw new ApiRequestError(`HTTP ${resp.status}: ${errText.slice(0, 200)}`, {
@@ -528,8 +589,8 @@ export async function translateEntries(
       if (keys.length > 0) {
         let mainAuthFailed = false;
         try {
-          // Speedup: UI strings skip deep thinking for lower latency
-          const batchReasoning = mode === 'ui' ? 'none' : config.reasoningEffort;
+          // Speedup: UI strings step down heavy thinking (high/medium -> low) without forcing unsupported 'none'/MINIMAL
+          const batchReasoning = mode === 'ui' ? resolveUiBatchReasoningEffort(config.reasoningEffort) : config.reasoningEffort;
           const raw = await callChatCompletion({
             apiBase: config.apiBase,
             apiKey: nextKey(),

@@ -2175,7 +2175,7 @@
               <select id="model" onchange="onModelChange()"></select>
             </div>
             <div class="field">
-              <label class="field-label" for="reasoning_effort" data-tip="控制主力模型推理深度。UI 批次會自動使用關閉以加速；劇情翻譯建議 low">主力思考</label>
+              <label class="field-label" for="reasoning_effort" data-tip="控制主力模型推理深度。UI 批次會自動以低思考加速並自動相容模型上限；劇情翻譯建議 low">主力思考</label>
               <select id="reasoning_effort">
                 <option value="default">預設</option>
                 <option value="none">關閉</option>
@@ -3271,7 +3271,7 @@ function openUsageGuideModal(chapterIdx = 0) {
   const ch = USAGE_GUIDE_CHAPTERS[safeIdx];
   const ver = (typeof UPDATE_STATE !== "undefined" && UPDATE_STATE && UPDATE_STATE.current_version)
     ? `v${UPDATE_STATE.current_version}`
-    : "v2.10.3";
+    : "v2.10.4";
 
   const navHtml = USAGE_GUIDE_CHAPTERS.map((c, idx) => `
     <button type="button" class="guide-tab ${idx === safeIdx ? "active" : ""}" data-guide-idx="${idx}" onclick="openUsageGuideModal(${idx})">${escapeHtml(c.tab)}</button>
@@ -3493,19 +3493,25 @@ async function scanGame() {
         if (moji.length > 0) {
           html += `<div style="color:#fbbf24;margin-top:6px">⚠ 偵測到解壓亂碼檔名（${escapeHtml(moji.slice(0, 3).join("、"))}${moji.length > 3 ? ` 等 ${moji.length} 筆` : ""}）：建議使用 7-Zip 指定 <code>Shift-JIS (CP932)</code> 或 Bandizip 日文編碼重新解壓，避免圖片／語音遺失。</div>`;
         }
-        const leBadge = le.installed
-          ? `<span style="color:#34d399">已偵測 Locale Emulator</span>`
-          : le.platform_supported
-            ? `<span style="color:#fbbf24">尚未安裝 Locale Emulator（可一鍵自動下載）</span>`
-            : `<span style="color:var(--muted)">免轉區設定檔已支援 Windows 端</span>`;
+        const missingDlls = Array.isArray(le.missing_core_dlls) ? le.missing_core_dlls : [];
+        const exeArch = loc.primary_exe_arch || "unknown";
+        const leBadge = exeArch === "x64"
+          ? `<span style="color:#93c5fd">64 位元原生 Unicode 主程式（直接啟動免 LE 注入）</span>`
+          : le.installed
+            ? `<span style="color:#34d399">已偵測 Locale Emulator（核心 DLL 完整）</span>`
+            : missingDlls.length > 0
+              ? `<span style="color:#fca5a5">轉區元件缺少 ${escapeHtml(missingDlls.join(", "))}（可能遭防毒隔離，請重新安裝）</span>`
+              : le.platform_supported
+                ? `<span style="color:#fbbf24">尚未安裝 Locale Emulator（可一鍵自動下載）</span>`
+                : `<span style="color:var(--muted)">免轉區設定檔已支援 Windows 端</span>`;
         const batNote = loc.has_launcher_bat
           ? ` · 已就緒 <code>FapTool_免轉區啟動.bat</code>`
           : ` · 寫回時將自動建立 <code>.le.config</code> 與 <code>FapTool_免轉區啟動.bat</code>`;
         const launchBtn = exeName
-          ? `<button type="button" class="btn btn-sm btn-primary" onclick='launchWithLocale(${jsAttr(gDir)})' data-tip="自動以日本區碼 (ja-JP / CP932) 啟動遊戲，解決 Lilith / Miel / WOLF 等商業作開啟跳區碼錯誤或亂碼">免轉區啟動 (${escapeHtml(exeName)})</button>`
+          ? `<button type="button" class="btn btn-sm btn-primary" onclick='launchWithLocale(${jsAttr(gDir)})' data-tip="自動以日本區碼 (ja-JP / CP932) 啟動遊戲，解決 Lilith / Miel / WOLF 等商業作開啟跳區碼錯誤或亂碼">${exeArch === "x64" ? "直接啟動" : "免轉區啟動"} (${escapeHtml(exeName)})</button>`
           : "";
-        const setupBtn = !le.installed && le.platform_supported
-          ? `<button type="button" class="btn btn-sm" id="btn-le-setup" onclick="setupLocaleEmulator()" data-tip="自動從官方 GitHub 下載 Locale Emulator 至 FapTool 工具目錄，免修改 Windows 系統語系">安裝轉區元件 (LE)</button>`
+        const setupBtn = !le.installed && le.platform_supported && exeArch !== "x64"
+          ? `<button type="button" class="btn btn-sm" id="btn-le-setup" onclick="setupLocaleEmulator()" data-tip="自動從官方 GitHub 下載 Locale Emulator 至 FapTool 工具目錄，免修改 Windows 系統語系">${missingDlls.length > 0 ? "修復轉區元件 (LE)" : "安裝轉區元件 (LE)"}</button>`
           : "";
         html += `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">` +
           `<div><strong>商業作區碼與字型防護：</strong>${leBadge}${batNote}</div>` +
@@ -3790,9 +3796,12 @@ async function launchWithLocale(gameDir) {
   const targetDir = (gameDir || (document.getElementById("game_dir") ? document.getElementById("game_dir").value : "") || "").trim();
   if (!targetDir) return showToast("請先選擇遊戲目錄", "err");
   try {
-    showToast("正在套用日本區碼 (ja-JP) 啟動遊戲...", "info");
+    showToast("正在啟動遊戲（自動檢查日本區碼設定）...", "info");
     const res = await api("/api/locale/launch", "POST", { game_dir: targetDir });
-    showToast(`已免轉區啟動：${res.exe_name || "遊戲"}`, "ok");
+    showToast(
+      res.note ? res.note : `已免轉區啟動：${res.exe_name || "遊戲"}`,
+      "ok",
+    );
   } catch (e) {
     showNotice(e.message, "免轉區啟動失敗");
   }
@@ -5820,7 +5829,7 @@ function renderUpdateModal() {
       <div class="meta-line" style="line-height:1.65;display:block">
         1. <strong>軌道 1（快速核心更新，約 2 MB）</strong>：平日只改翻譯／介面／後端時，下載 <code>faptool-core-v*.zip</code> 並原子替換 <code>app/</code>，約 3 秒自動重啟，異常自動回滾 <code>app.bak</code>。<br/>
         2. <strong>軌道 2（完整隨身版更新）</strong>：升級 <code>FapTool.exe</code>、<code>node.exe</code> 或 <code>cloudflared.exe</code> 時自動切換，完整保留 <code>./data/</code> 與 <code>portable.flag</code>。<br/>
-        3. <strong>推送新版本</strong>：在您的私人 GitHub 倉庫推送變更或標籤（如 <code>git tag v2.10.3 &amp;&amp; git push origin v2.10.3</code>），雲端即自動產出雙軌檔案與 <code>update-manifest.json</code>。
+        3. <strong>推送新版本</strong>：在您的私人 GitHub 倉庫推送變更或標籤（如 <code>git tag v2.10.4 &amp;&amp; git push origin v2.10.4</code>），雲端即自動產出雙軌檔案與 <code>update-manifest.json</code>。
       </div>
     </div>
   `;

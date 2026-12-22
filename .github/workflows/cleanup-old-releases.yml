@@ -1,0 +1,178 @@
+name: Cleanup Old GitHub Releases & Tags
+
+on:
+  workflow_dispatch:
+    inputs:
+      keep_count:
+        description: '保留最新的 Release 數量（預設 1 = 僅保留最新版，刪除前面所有舊版本）'
+        required: false
+        default: '1'
+      delete_tags:
+        description: '同時刪除舊版對應的 Git Tags（v*.*.*）'
+        type: boolean
+        required: false
+        default: true
+      delete_old_artifacts:
+        description: '同時清理舊版 Actions 建置產物（Artifacts）'
+        type: boolean
+        required: false
+        default: true
+      dry_run:
+        description: '僅預覽將刪除項目（不實際執行刪除）'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: faptool-cleanup-old-releases
+  cancel-in-progress: false
+
+jobs:
+  cleanup-old-releases:
+    name: Delete Previous GitHub Releases & Tags
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Cleanup Previous Releases, Tags & Artifacts
+        uses: actions/github-script@v7
+        env:
+          KEEP_COUNT: ${{ github.event.inputs.keep_count || '1' }}
+          DELETE_TAGS: ${{ github.event.inputs.delete_tags }}
+          DELETE_OLD_ARTIFACTS: ${{ github.event.inputs.delete_old_artifacts }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const keepCount = Math.max(1, Number.parseInt(process.env.KEEP_COUNT || '1', 10) || 1);
+            const deleteTags = process.env.DELETE_TAGS !== 'false';
+            const deleteOldArtifacts = process.env.DELETE_OLD_ARTIFACTS !== 'false';
+            const dryRun = process.env.DRY_RUN === 'true';
+
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner,
+              repo,
+              per_page: 100,
+            });
+
+            const sorted = releases.sort((a, b) => {
+              const ta = Date.parse(a.published_at || a.created_at || 0) || 0;
+              const tb = Date.parse(b.published_at || b.created_at || 0) || 0;
+              return tb - ta;
+            });
+
+            const keptReleases = sorted.slice(0, keepCount);
+            const keptTags = new Set(keptReleases.map((r) => r.tag_name).filter(Boolean));
+            const toDelete = sorted.slice(keepCount);
+
+            let deletedReleases = 0;
+            let deletedTags = 0;
+            let deletedArtifacts = 0;
+
+            core.info(`Keeping ${keptReleases.length} latest release(s): ${[...keptTags].join(', ') || '(none)'}`);
+
+            for (const rel of toDelete) {
+              if (dryRun) {
+                core.info(`[DRY RUN] Would delete release: ${rel.tag_name || rel.id}`);
+              } else {
+                try {
+                  await github.rest.repos.deleteRelease({
+                    owner,
+                    repo,
+                    release_id: rel.id,
+                  });
+                  deletedReleases++;
+                  core.info(`Deleted release: ${rel.tag_name || rel.id}`);
+                } catch (err) {
+                  core.warning(`Failed to delete release ${rel.tag_name || rel.id}: ${err.message}`);
+                }
+              }
+
+              if (deleteTags && rel.tag_name && !keptTags.has(rel.tag_name)) {
+                if (dryRun) {
+                  core.info(`[DRY RUN] Would delete tag: ${rel.tag_name}`);
+                } else {
+                  try {
+                    await github.rest.git.deleteRef({
+                      owner,
+                      repo,
+                      ref: `tags/${rel.tag_name}`,
+                    });
+                    deletedTags++;
+                    core.info(`Deleted tag: ${rel.tag_name}`);
+                  } catch (err) {
+                    if (err.status !== 422 && err.status !== 404) {
+                      core.warning(`Failed to delete tag ${rel.tag_name}: ${err.message}`);
+                    }
+                  }
+                }
+              }
+            }
+
+            if (deleteTags) {
+              const tags = await github.paginate(github.rest.repos.listTags, {
+                owner,
+                repo,
+                per_page: 100,
+              });
+              for (const t of tags) {
+                if (!/^v\d+\./i.test(t.name) || keptTags.has(t.name)) continue;
+                if (dryRun) {
+                  core.info(`[DRY RUN] Would delete orphan version tag: ${t.name}`);
+                } else {
+                  try {
+                    await github.rest.git.deleteRef({
+                      owner,
+                      repo,
+                      ref: `tags/${t.name}`,
+                    });
+                    deletedTags++;
+                    core.info(`Deleted orphan version tag: ${t.name}`);
+                  } catch (err) {
+                    if (err.status !== 422 && err.status !== 404) {
+                      core.warning(`Failed to delete orphan tag ${t.name}: ${err.message}`);
+                    }
+                  }
+                }
+              }
+            }
+
+            if (deleteOldArtifacts) {
+              const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, {
+                owner,
+                repo,
+                per_page: 100,
+              });
+              for (const art of artifacts) {
+                if (!/^FapTool-Windows-x64-Portable-v/i.test(art.name)) continue;
+                if ([...keptTags].some((tag) => art.name === `FapTool-Windows-x64-Portable-${tag}`)) continue;
+                if (dryRun) {
+                  core.info(`[DRY RUN] Would delete artifact: ${art.name}`);
+                } else {
+                  try {
+                    await github.rest.actions.deleteArtifact({
+                      owner,
+                      repo,
+                      artifact_id: art.id,
+                    });
+                    deletedArtifacts++;
+                    core.info(`Deleted artifact: ${art.name}`);
+                  } catch (err) {
+                    core.warning(`Failed to delete artifact ${art.name}: ${err.message}`);
+                  }
+                }
+              }
+            }
+
+            core.summary
+              .addHeading(dryRun ? '舊版本清理預覽 (Dry Run)' : '舊版本清理完成', 3)
+              .addList([
+                `保留的最新版本：${[...keptTags].map((t) => `\`${t}\``).join('、') || '無'}`,
+                `處理舊版 Release：${dryRun ? toDelete.length : deletedReleases} 個`,
+                `清理舊版 Git Tag：${deletedTags} 個`,
+                `清理舊版 Artifacts：${deletedArtifacts} 個`,
+              ]);
+            await core.summary.write();

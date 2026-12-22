@@ -17,6 +17,10 @@ on:
         type: boolean
         required: false
         default: false
+      keep_previous_releases:
+        description: '保留幾個舊版本（預設 0 = 僅保留本次最新發行版並刪除前面所有舊版）'
+        required: false
+        default: '0'
   push:
     branches:
       - main
@@ -26,6 +30,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: faptool-release-windows
@@ -199,3 +204,134 @@ jobs:
             release/faptool-core-v*.zip
             release/update-manifest.json
             release/SHA256SUMS.txt
+
+      - name: Prune Previous GitHub Releases, Tags & Old Artifacts
+        if: ${{ github.event.inputs.draft != 'true' && github.event.inputs.prerelease != 'true' }}
+        uses: actions/github-script@v7
+        env:
+          CURRENT_TAG: ${{ steps.ver.outputs.tag }}
+          KEEP_PREVIOUS: ${{ github.event.inputs.keep_previous_releases || '0' }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const currentTag = (process.env.CURRENT_TAG || '').trim();
+            const keepPrev = Math.max(0, Number.parseInt(process.env.KEEP_PREVIOUS || '0', 10) || 0);
+            if (!currentTag) {
+              core.warning('CURRENT_TAG is empty; skipping cleanup.');
+              return;
+            }
+
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner,
+              repo,
+              per_page: 100,
+            });
+
+            // Sort newest first; always keep currentTag plus optional keepPrev older releases
+            const sorted = releases
+              .filter((r) => r.tag_name !== currentTag)
+              .sort((a, b) => {
+                const ta = Date.parse(a.published_at || a.created_at || 0) || 0;
+                const tb = Date.parse(b.published_at || b.created_at || 0) || 0;
+                return tb - ta;
+              });
+
+            const keptTags = new Set([currentTag]);
+            for (const rel of sorted.slice(0, keepPrev)) {
+              if (rel.tag_name) keptTags.add(rel.tag_name);
+            }
+
+            const toDelete = sorted.slice(keepPrev);
+            let deletedReleases = 0;
+            let deletedTags = 0;
+
+            for (const rel of toDelete) {
+              try {
+                await github.rest.repos.deleteRelease({
+                  owner,
+                  repo,
+                  release_id: rel.id,
+                });
+                deletedReleases++;
+                core.info(`Deleted previous release: ${rel.tag_name || rel.id}`);
+              } catch (err) {
+                core.warning(`Failed to delete release ${rel.tag_name || rel.id}: ${err.message}`);
+              }
+
+              if (rel.tag_name && !keptTags.has(rel.tag_name)) {
+                try {
+                  await github.rest.git.deleteRef({
+                    owner,
+                    repo,
+                    ref: `tags/${rel.tag_name}`,
+                  });
+                  deletedTags++;
+                  core.info(`Deleted previous tag: ${rel.tag_name}`);
+                } catch (err) {
+                  if (err.status !== 422 && err.status !== 404) {
+                    core.warning(`Failed to delete tag ${rel.tag_name}: ${err.message}`);
+                  }
+                }
+              }
+            }
+
+            // Also prune orphan version tags (v*.*.*) not associated with any kept release
+            const tags = await github.paginate(github.rest.repos.listTags, {
+              owner,
+              repo,
+              per_page: 100,
+            });
+            for (const t of tags) {
+              if (!/^v\d+\./i.test(t.name) || keptTags.has(t.name)) continue;
+              try {
+                await github.rest.git.deleteRef({
+                  owner,
+                  repo,
+                  ref: `tags/${t.name}`,
+                });
+                deletedTags++;
+                core.info(`Deleted orphan version tag: ${t.name}`);
+              } catch (err) {
+                if (err.status !== 422 && err.status !== 404) {
+                  core.warning(`Failed to delete orphan tag ${t.name}: ${err.message}`);
+                }
+              }
+            }
+
+            // Prune older FapTool portable build artifacts from earlier workflow runs
+            let deletedArtifacts = 0;
+            try {
+              const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, {
+                owner,
+                repo,
+                per_page: 100,
+              });
+              for (const art of artifacts) {
+                if (!/^FapTool-Windows-x64-Portable-v/i.test(art.name)) continue;
+                if (art.workflow_run && art.workflow_run.id === context.runId) continue;
+                if ([...keptTags].some((tag) => art.name === `FapTool-Windows-x64-Portable-${tag}`)) continue;
+                try {
+                  await github.rest.actions.deleteArtifact({
+                    owner,
+                    repo,
+                    artifact_id: art.id,
+                  });
+                  deletedArtifacts++;
+                } catch (err) {
+                  core.warning(`Failed to delete artifact ${art.name}: ${err.message}`);
+                }
+              }
+            } catch (err) {
+              core.warning(`Skipping old artifact cleanup: ${err.message}`);
+            }
+
+            core.summary
+              .addHeading('舊版本自動清理完成', 3)
+              .addList([
+                `保留目前最新發行版：\`${currentTag}\``,
+                `已刪除舊版 Release：${deletedReleases} 個`,
+                `已刪除舊版 Git Tag：${deletedTags} 個`,
+                `已清理舊版建置產物 (Artifacts)：${deletedArtifacts} 個`,
+              ]);
+            await core.summary.write();
+

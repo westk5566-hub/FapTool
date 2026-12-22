@@ -34,11 +34,86 @@ export const KIRIKIRI_OVERRIDE_TJS_NAME = 'Override.tjs';
 const EXCLUDED_EXE_RE =
   /^(?:unins\d*|uninstall|setup|install|config|cfg|setting|settings|option|options|crash|reporter|update|updater|patch|patcher|faptool|dxsetup|vcredist|redist|check|envcheck|savedata|manual|readme|leproc|leinstaller|legui).*\.exe$/i;
 
+export type PeArchitecture = 'x86' | 'x64' | 'unknown';
+
 export interface LocaleEmulatorStatus {
   installed: boolean;
   le_proc_path: string;
   source: 'managed' | 'system' | 'none';
   platform_supported: boolean;
+  missing_core_dlls?: string[];
+}
+
+const LE_CORE_FILES = ['LEProc.exe', 'LoaderDll.dll', 'LocaleEmulator.dll'] as const;
+const LE_PROFILE_GUID = '8f3c6a21-9b7e-4d52-a10f-3e8c4b7a2d19';
+const ALLOWED_LE_DOWNLOAD_HOSTS = new Set([
+  'github.com',
+  'api.github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'github-releases.githubusercontent.com',
+]);
+
+function isAllowedLeDownloadUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    return ALLOWED_LE_DOWNLOAD_HOSTS.has(host) || host.endsWith('.githubusercontent.com');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Inspects a Windows PE executable header to determine whether it is 32-bit (x86) or 64-bit (x64).
+ * Locale Emulator v2.5.0.1 (`LoaderDll.dll` / `LocaleEmulator.dll`) only injects into 32-bit (x86)
+ * processes; attempting to run LEProc against a 64-bit PE32+ executable fails on Windows.
+ */
+export function detectPeArchitecture(exePath: string): PeArchitecture {
+  try {
+    if (!fs.existsSync(exePath) || !fs.statSync(exePath).isFile()) return 'unknown';
+    const fd = fs.openSync(exePath, 'r');
+    try {
+      const dos = Buffer.alloc(64);
+      const nDos = fs.readSync(fd, dos, 0, 64, 0);
+      if (nDos < 64 || dos[0] !== 0x4d || dos[1] !== 0x5a) return 'unknown'; // 'MZ'
+      const peOffset = dos.readUInt32LE(0x3c);
+      if (peOffset < 64 || peOffset > 16 * 1024 * 1024) return 'unknown';
+      const peHead = Buffer.alloc(26);
+      const nPe = fs.readSync(fd, peHead, 0, 26, peOffset);
+      if (nPe < 26) return 'unknown';
+      // Signature "PE\0\0"
+      if (peHead[0] !== 0x50 || peHead[1] !== 0x45 || peHead[2] !== 0x00 || peHead[3] !== 0x00) {
+        return 'unknown';
+      }
+      const machine = peHead.readUInt16LE(4);
+      const optMagic = peHead.readUInt16LE(24);
+      if (machine === 0x8664 || machine === 0xaa64 || optMagic === 0x020b) return 'x64';
+      if (machine === 0x014c || optMagic === 0x010b) return 'x86';
+      return 'unknown';
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return 'unknown';
+  }
+}
+
+function getMissingLeCoreDlls(leProcPath: string): string[] {
+  const dir = path.dirname(leProcPath);
+  const missing: string[] = [];
+  for (const name of LE_CORE_FILES) {
+    const full = path.join(dir, name);
+    try {
+      if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
+        missing.push(name);
+      }
+    } catch {
+      missing.push(name);
+    }
+  }
+  return missing;
 }
 
 export interface CommercialLocaleFixResult {
@@ -184,8 +259,10 @@ export function findPrimaryGameExe(gameDir: string): string | null {
 }
 
 /**
- * Builds a Locale Emulator per-executable XML configuration (`<Game>.exe.le.config`)
- * targeting Japanese (ja-JP / Shift-JIS CP932 / Tokyo Standard Time) with registry & UI language hooks.
+ * Builds a Locale Emulator XML configuration (`<Game>.exe.le.config` or global `LEConfig.xml`)
+ * targeting Japanese (ja-JP / Shift-JIS CP932 / Tokyo Standard Time) with registry redirection
+ * and `IsAdvancedRedirection=true` (which is the actual field LEProc.exe reads to enable
+ * `HookUILanguageAPI = 1` + full Japanese registry hooks).
  */
 export function buildLocaleEmulatorConfigXml(exeName: string): string {
   const safeName = exeName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -193,13 +270,13 @@ export function buildLocaleEmulatorConfigXml(exeName: string): string {
     '<?xml version="1.0" encoding="utf-8"?>',
     '<LEConfig>',
     '  <Profiles>',
-    `    <Profile Name="${safeName} (FapTool Japanese Locale)" Guid="faptool-ja-jp-locale" MainMenu="false">`,
+    `    <Profile Name="${safeName} (FapTool Japanese Locale)" Guid="${LE_PROFILE_GUID}" MainMenu="false">`,
     '      <Parameter></Parameter>',
     '      <Location>ja-JP</Location>',
     '      <Timezone>Tokyo Standard Time</Timezone>',
     '      <RunAsAdmin>false</RunAsAdmin>',
     '      <RedirectRegistry>true</RedirectRegistry>',
-    '      <IsAdvancedRedirection>false</IsAdvancedRedirection>',
+    '      <IsAdvancedRedirection>true</IsAdvancedRedirection>',
     '      <RunWithSuspend>false</RunWithSuspend>',
     '      <HookUILanguageAPI>true</HookUILanguageAPI>',
     '    </Profile>',
@@ -211,18 +288,20 @@ export function buildLocaleEmulatorConfigXml(exeName: string): string {
 
 /**
  * Builds a portable, zero-config Windows batch launcher (`FapTool_免轉區啟動.bat`)
- * that auto-locates Locale Emulator (`LEProc.exe`) and launches the game in Japanese locale
- * without requiring manual right-click context menu setup.
+ * that auto-locates Locale Emulator (`LEProc.exe` + `LoaderDll.dll`) and launches the game
+ * in Japanese locale with explicit working directory `/D "%~dp0"`.
  */
 export function buildLocaleLauncherBat(exeName: string, managedLeProcPath?: string): string {
   const safeExe = exeName.replace(/["%\r\n]/g, '');
-  const managedLine = managedLeProcPath
-    ? `if not defined LEPROC if exist "${managedLeProcPath.replace(/["\r\n]/g, '')}" set "LEPROC=${managedLeProcPath.replace(/["\r\n]/g, '')}"`
+  const cleanManaged = managedLeProcPath ? managedLeProcPath.replace(/["\r\n]/g, '') : '';
+  const managedLine = cleanManaged
+    ? `if not defined LEPROC if exist "${cleanManaged}" set "LEPROC=${cleanManaged}"`
     : '';
   const lines = [
     '@echo off',
     'chcp 65001 >nul',
     'setlocal EnableExtensions',
+    'cd /d "%~dp0"',
     `set "GAME_EXE=%~dp0${safeExe}"`,
     'if not exist "%GAME_EXE%" (',
     `  echo [FapTool] 找不到遊戲主程式：${safeExe}`,
@@ -242,14 +321,20 @@ export function buildLocaleLauncherBat(exeName: string, managedLeProcPath?: stri
     '  for /f "delims=" %%I in (\'where LEProc.exe 2^>nul\') do if not defined LEPROC set "LEPROC=%%I"',
     ')',
     'if defined LEPROC (',
+    '  for %%D in ("%LEPROC%") do set "LEDIR=%%~dpD"',
+    '  if not exist "%LEDIR%LoaderDll.dll" (',
+    '    echo [FapTool] 偵測到 Locale Emulator 核心檔案 LoaderDll.dll 遺失（可能被防毒軟體隔離），請將 tools\\LocaleEmulator 加入防毒白名單後於 FapTool 重新安裝。',
+    '    pause',
+    '    exit /b 1',
+    '  )',
     '  echo [FapTool] 正在以日本區碼 (ja-JP / CP932) 啟動遊戲...',
-    '  start "" "%LEPROC%" -run "%GAME_EXE%"',
+    '  start "" /D "%~dp0" "%LEPROC%" "%GAME_EXE%"',
     '  exit /b 0',
     ')',
     'echo [FapTool] 尚未在本機偵測到 Locale Emulator (LEProc.exe)。',
-    'echo 請在 FapTool 工作台點擊「一鍵免轉區啟動」自動下載安裝，或手動安裝 Locale Emulator 後再執行本批次檔。',
+    'echo 請在 FapTool 工作台點擊「免轉區啟動」或「安裝轉區元件 (LE)」自動下載安裝後再執行本批次檔。',
     'echo 目前將嘗試直接啟動原主程式...',
-    'start "" "%GAME_EXE%"',
+    'start "" /D "%~dp0" "%GAME_EXE%"',
     'exit /b 0',
     '',
   ];
@@ -282,19 +367,28 @@ export function detectMojibakeFilenames(gameDir: string): string[] {
 }
 
 /**
- * Detects whether Locale Emulator (`LEProc.exe`) is available either in FapTool's managed tools dir
- * or installed elsewhere on the Windows system.
+ * Detects whether Locale Emulator (`LEProc.exe` + required core DLLs `LoaderDll.dll` &
+ * `LocaleEmulator.dll`) is intact either in FapTool's managed tools dir or system directories.
  */
-export function detectLocaleEmulator(toolsDir: string): LocaleEmulatorStatus {
-  const platformSupported = process.platform === 'win32';
+export function detectLocaleEmulator(
+  toolsDir: string,
+  platform: NodeJS.Platform = process.platform,
+): LocaleEmulatorStatus {
+  const platformSupported = platform === 'win32';
+  let partialMissing: string[] = [];
   const managedExe = path.join(path.resolve(toolsDir), 'LocaleEmulator', 'LEProc.exe');
   if (fs.existsSync(managedExe) && fs.statSync(managedExe).isFile()) {
-    return {
-      installed: true,
-      le_proc_path: managedExe,
-      source: 'managed',
-      platform_supported: platformSupported,
-    };
+    const missing = getMissingLeCoreDlls(managedExe);
+    if (missing.length === 0) {
+      return {
+        installed: true,
+        le_proc_path: managedExe,
+        source: 'managed',
+        platform_supported: platformSupported,
+        missing_core_dlls: [],
+      };
+    }
+    partialMissing = missing;
   }
 
   const sysCandidates: string[] = [];
@@ -332,12 +426,17 @@ export function detectLocaleEmulator(toolsDir: string): LocaleEmulatorStatus {
   for (const cand of sysCandidates) {
     try {
       if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
-        return {
-          installed: true,
-          le_proc_path: cand,
-          source: 'system',
-          platform_supported: platformSupported,
-        };
+        const missing = getMissingLeCoreDlls(cand);
+        if (missing.length === 0) {
+          return {
+            installed: true,
+            le_proc_path: cand,
+            source: 'system',
+            platform_supported: platformSupported,
+            missing_core_dlls: [],
+          };
+        }
+        if (partialMissing.length === 0) partialMissing = missing;
       }
     } catch {
       // ignore permission errors
@@ -349,6 +448,7 @@ export function detectLocaleEmulator(toolsDir: string): LocaleEmulatorStatus {
     le_proc_path: '',
     source: 'none',
     platform_supported: platformSupported,
+    ...(partialMissing.length > 0 ? { missing_core_dlls: partialMissing } : {}),
   };
 }
 
@@ -392,7 +492,8 @@ export function writeWindowsLocaleSupportFiles(
 
 /**
  * Downloads and installs the official open-source Locale Emulator (`xupefei/Locale-Emulator`)
- * into `<toolsDir>/LocaleEmulator/` with strict Zip-Slip confinement.
+ * into `<toolsDir>/LocaleEmulator/` with strict HTTPS host allowlist, Zip-Slip confinement,
+ * core-DLL verification (`LoaderDll.dll` & `LocaleEmulator.dll`), and pre-seeded `LEConfig.xml`.
  */
 export async function installLocaleEmulator(
   toolsDir: string,
@@ -429,6 +530,9 @@ export async function installLocaleEmulator(
   if (!zipAsset?.browser_download_url) {
     throw new Error('找不到官方 Locale Emulator ZIP 下載檔案');
   }
+  if (!isAllowedLeDownloadUrl(zipAsset.browser_download_url)) {
+    throw new Error(`拒絕非官方 GitHub 下載來源：${zipAsset.browser_download_url}`);
+  }
   downloadUrl = zipAsset.browser_download_url;
 
   const zipResp = await fetchFn(downloadUrl, {
@@ -458,13 +562,12 @@ export async function installLocaleEmulator(
   }
 
   // Locate LEProc.exe (either at destDir root or inside a single versioned subfolder)
-  let foundProc = path.join(destDir, 'LEProc.exe');
+  const foundProc = path.join(destDir, 'LEProc.exe');
   if (!fs.existsSync(foundProc)) {
     for (const ent of fs.readdirSync(destDir, { withFileTypes: true })) {
       if (ent.isDirectory()) {
         const sub = path.join(destDir, ent.name, 'LEProc.exe');
         if (fs.existsSync(sub)) {
-          // Hoist files to destDir root so standard paths always find LEProc.exe
           const subDir = path.join(destDir, ent.name);
           for (const f of fs.readdirSync(subDir)) {
             fs.renameSync(path.join(subDir, f), path.join(destDir, f));
@@ -480,24 +583,98 @@ export async function installLocaleEmulator(
     }
   }
 
-  if (!fs.existsSync(foundProc)) {
-    throw new Error('解壓縮後找不到 LEProc.exe，請改用手動安裝 Locale Emulator');
+  const missingCore = getMissingLeCoreDlls(foundProc);
+  if (missingCore.length > 0) {
+    throw new Error(
+      `Locale Emulator 核心檔案不完整（缺少 ${missingCore.join(', ')}；若遭 Windows Defender / 防毒軟體隔離，請將 ${destDir} 加入白名單後再試）`,
+    );
+  }
+
+  // Pre-seed global LEConfig.xml with Japanese profile so LEProc.exe never prompts or fails on read-only paths
+  const globalCfgPath = path.join(destDir, 'LEConfig.xml');
+  if (!fs.existsSync(globalCfgPath)) {
+    fs.writeFileSync(globalCfgPath, buildLocaleEmulatorConfigXml('Run in Japanese'), 'utf8');
   }
 
   return { ok: true, le_proc_path: foundProc, version };
 }
 
+export type SpawnDetachedFn = (
+  exePath: string,
+  args: string[],
+  cwd: string,
+) => Promise<void>;
+
+function defaultSpawnDetached(exePath: string, args: string[], cwd: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const child = spawn(exePath, args, {
+      cwd,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+    });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.unref();
+      resolve();
+    }, 350);
+
+    child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+
+    child.once('exit', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (typeof code === 'number' && code !== 0) {
+        reject(
+          new Error(
+            `啟動程式異常結束 (exit code ${code})，請確認 Locale Emulator 核心 DLL 未被防毒軟體隔離`,
+          ),
+        );
+      } else {
+        // LEProc.exe exits with code 0 immediately after spawning the target game process
+        resolve();
+      }
+    });
+  });
+}
+
 /**
- * Launches a desktop Japanese game executable on Windows using Locale Emulator (`LEProc.exe -run`)
- * with pre-generated `<Game>.exe.le.config` for Japanese CP932 / ja-JP environment.
+ * Launches a desktop Japanese game executable on Windows using Locale Emulator (`LEProc.exe`)
+ * with pre-generated `<Game>.exe.le.config` (Japanese CP932 / ja-JP + `IsAdvancedRedirection=true`).
+ * Automatically detects 64-bit PE32+ executables (which 32-bit Locale Emulator cannot inject) and
+ * launches them directly without crashing LEProc.
  */
 export async function launchGameWithLocaleEmulator(
   gameDir: string,
   toolsDir: string,
-  options: { autoInstall?: boolean } = {},
-): Promise<{ ok: boolean; exe_name: string; le_proc_path: string; le_config_rel?: string }> {
-  if (process.platform !== 'win32') {
-    throw new Error('一鍵免轉區啟動僅支援 Windows 電腦本機執行（已為您生成 FapTool_免轉區啟動.bat 與 .le.config 供 Windows 直接雙擊使用）');
+  options: {
+    autoInstall?: boolean;
+    platform?: NodeJS.Platform;
+    fetchFn?: typeof fetch;
+    spawnFn?: SpawnDetachedFn;
+  } = {},
+): Promise<{
+  ok: boolean;
+  exe_name: string;
+  arch: PeArchitecture;
+  mode: 'locale_emulator' | 'direct_x64';
+  le_proc_path: string;
+  le_config_rel?: string;
+  note?: string;
+}> {
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'win32') {
+    throw new Error(
+      '一鍵免轉區啟動僅支援 Windows 電腦本機執行（已為您生成 FapTool_免轉區啟動.bat 與 .le.config 供 Windows 直接雙擊使用）',
+    );
   }
   const root = path.resolve(gameDir);
   const exePath = findPrimaryGameExe(root);
@@ -505,27 +682,55 @@ export async function launchGameWithLocaleEmulator(
     throw new Error('在此遊戲資料夾找不到可執行的遊戲主程式 (.exe)');
   }
 
-  let status = detectLocaleEmulator(toolsDir);
+  const arch = detectPeArchitecture(exePath);
+  const spawnFn = options.spawnFn ?? defaultSpawnDetached;
+
+  // 64-bit Windows executables cannot be injected by 32-bit Locale Emulator v2.5.0.1
+  if (arch === 'x64') {
+    await spawnFn(exePath, [], root);
+    return {
+      ok: true,
+      exe_name: path.basename(exePath),
+      arch,
+      mode: 'direct_x64',
+      le_proc_path: '',
+      note: '此遊戲主程式為 64 位元原生 Unicode 執行檔，已直接啟動（不需 32 位元 Locale Emulator 注入）',
+    };
+  }
+
+  let status = detectLocaleEmulator(toolsDir, platform);
   if (!status.installed && options.autoInstall !== false) {
-    await installLocaleEmulator(toolsDir);
-    status = detectLocaleEmulator(toolsDir);
+    await installLocaleEmulator(toolsDir, options.fetchFn ?? fetch);
+    status = detectLocaleEmulator(toolsDir, platform);
   }
   if (!status.installed || !status.le_proc_path) {
-    throw new Error('尚未安裝 Locale Emulator (LEProc.exe)，請先點擊安裝或手動安裝後再試');
+    const missHint =
+      status.missing_core_dlls && status.missing_core_dlls.length > 0
+        ? `（缺少 ${status.missing_core_dlls.join(', ')}，請檢查防毒軟體是否隔離）`
+        : '';
+    throw new Error(`尚未完整安裝 Locale Emulator (LEProc.exe)${missHint}，請先點擊「安裝轉區元件 (LE)」後再試`);
+  }
+
+  // Ensure LEConfig.xml exists beside LEProc.exe if writable (prevents first-run prompts)
+  try {
+    const globalCfg = path.join(path.dirname(status.le_proc_path), 'LEConfig.xml');
+    if (!fs.existsSync(globalCfg)) {
+      fs.writeFileSync(globalCfg, buildLocaleEmulatorConfigXml('Run in Japanese'), 'utf8');
+    }
+  } catch {
+    // ignore read-only Program Files install
   }
 
   const support = writeWindowsLocaleSupportFiles(root, { managedLeProcPath: status.le_proc_path });
-  const child = spawn(status.le_proc_path, ['-run', exePath], {
-    cwd: root,
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: false,
-  });
-  child.unref();
+  // Pass exePath directly (RunWithDefaultProfile): loads `<Game>.exe.le.config` FIRST and
+  // gracefully falls back to global LEConfig.xml / ja-JP instead of popping up LEGUI editor!
+  await spawnFn(status.le_proc_path, [exePath], root);
 
   return {
     ok: true,
     exe_name: path.basename(exePath),
+    arch,
+    mode: 'locale_emulator',
     le_proc_path: status.le_proc_path,
     ...(support.leConfigRel ? { le_config_rel: support.leConfigRel } : {}),
   };

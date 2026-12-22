@@ -1583,11 +1583,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.10.3 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.10.4 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.10.3');
-  assert.equal(APP_VERSION, '2.10.3');
+  assert.equal(pkg.version, '2.10.4');
+  assert.equal(APP_VERSION, '2.10.4');
   assert.equal(RUNTIME_VERSION, '2');
 
   const html = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'index.html'), 'utf8');
@@ -1613,6 +1613,21 @@ test('v2.10.3 release readiness: version alignment, Usage Guide chapters, and Gi
   assert.ok(workflow.includes('release/update-manifest.json'));
   assert.ok(workflow.includes('release/SHA256SUMS.txt'));
   assert.ok(workflow.includes('RELEASE_NOTES_INPUT'));
+  assert.ok(workflow.includes('actions: write'));
+  assert.ok(workflow.includes('Prune Previous GitHub Releases, Tags & Old Artifacts'));
+  assert.ok(workflow.includes('github.rest.repos.deleteRelease'));
+  assert.ok(workflow.includes('github.rest.git.deleteRef'));
+
+  const cleanupWorkflow = fs
+    .readFileSync(path.resolve(process.cwd(), '.github', 'workflows', 'cleanup-old-releases.yml'), 'utf8')
+    .replace(/\r\n/g, '\n');
+  assert.ok(cleanupWorkflow.includes('workflow_dispatch:'));
+  assert.ok(cleanupWorkflow.includes('keep_count:'));
+  assert.ok(cleanupWorkflow.includes('dry_run:'));
+  assert.ok(cleanupWorkflow.includes('contents: write'));
+  assert.ok(cleanupWorkflow.includes('actions: write'));
+  assert.ok(cleanupWorkflow.includes('github.rest.repos.deleteRelease'));
+  assert.ok(cleanupWorkflow.includes('github.rest.git.deleteRef'));
 });
 
 test('DeepSeek fallback model rescues failed main translations and hands off to Pass 2 Polish Model cleanly', async () => {
@@ -4487,6 +4502,335 @@ test('WOLF RPG automatic Data.wolf unpacker: UberWolfCli + WolfDec fallback, PE/
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('Gemini unsupported Thinking level MINIMAL fix: UI batches preserve low effort, auto-fallback & cache on 400 INVALID_ARGUMENT, without false auth fallback', async () => {
+  const {
+    clearReasoningFallbackCache,
+    isUnsupportedThinkingError,
+    nextReasoningEffortFallback,
+    resolveUiBatchReasoningEffort,
+  } = await import('./translator');
+
+  assert.equal(resolveUiBatchReasoningEffort('low'), 'low');
+  assert.equal(resolveUiBatchReasoningEffort('high'), 'low');
+  assert.equal(resolveUiBatchReasoningEffort('medium'), 'low');
+  assert.equal(resolveUiBatchReasoningEffort('minimal'), 'minimal');
+  assert.equal(resolveUiBatchReasoningEffort('none'), 'none');
+  assert.equal(nextReasoningEffortFallback('none'), 'minimal');
+  assert.equal(nextReasoningEffortFallback('minimal'), 'low');
+  assert.equal(nextReasoningEffortFallback('low'), '');
+  assert.equal(nextReasoningEffortFallback(''), null);
+  assert.equal(
+    isUnsupportedThinkingError(
+      400,
+      '[{"error":{"code":400,"message":"Thinking level MINIMAL is not supported for this model. Please retry with other thinking level.","status":"INVALID_ARGUMENT"}}]',
+    ),
+    true,
+  );
+  assert.equal(
+    isUnsupportedThinkingError(400, '{"error":{"message":"API key not valid","status":"INVALID_ARGUMENT"}}'),
+    false,
+  );
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-thinking-fix-'));
+  const origFetch = globalThis.fetch;
+  clearReasoningFallbackCache();
+  try {
+    const cache = new TranslationCache(path.join(tmpRoot, 'cache.json'));
+    const recordedEfforts: Array<string | undefined> = [];
+    let deepseekHits = 0;
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body || '{}'));
+      if (url.includes('deepseek')) {
+        deepseekHits++;
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: '{"items":[{"id":0,"text":"備援譯文"}]}' } }] }),
+          { status: 200 },
+        );
+      }
+      recordedEfforts.push(body.reasoning_effort);
+      // Simulate gemini-4-hydrogen rejecting 'none' and 'minimal' with exact Gemini HTTP 400 error
+      if (body.reasoning_effort === 'none' || body.reasoning_effort === 'minimal') {
+        return new Response(
+          JSON.stringify([
+            {
+              error: {
+                code: 400,
+                message: 'Thinking level MINIMAL is not supported for this model. Please retry with other thinking level.',
+                status: 'INVALID_ARGUMENT',
+              },
+            },
+          ]),
+          { status: 400 },
+        );
+      }
+      const userObj = JSON.parse(body.messages[1].content);
+      const outItems = (userObj.items || []).map((it: { id: number; text: string }) => ({
+        id: it.id,
+        text: `繁譯:${it.text}`,
+      }));
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items: outItems }) } }] }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    // Case A: User selects reasoningEffort='low' -> UI batch MUST send 'low' directly (zero 400 errors, zero DeepSeek calls!)
+    const resLow = await translateEntries(
+      [{ text: '聖女の薬草', category: 'ui' }],
+      {
+        apiBase: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        apiKeys: ['AIzaFakeTestKey1234567890'],
+        fallbackApiKeys: ['sk-fake-deepseek-key'],
+        model: 'gemini-4-hydrogen',
+        polishModel: 'gemini-4-hydrogen',
+        reasoningEffort: 'low',
+        polishReasoningEffort: 'low',
+        targetLang: '繁體中文',
+        batchSize: 10,
+        concurrency: 1,
+        temperature: 0.3,
+        maxRetries: 2,
+        timeoutSec: 15,
+        twoPass: false,
+        glossary: {},
+      },
+      cache,
+    );
+    assert.equal(resLow['聖女の薬草'], '繁譯:聖女の薬草');
+    assert.deepEqual(recordedEfforts, ['low']);
+    assert.equal(deepseekHits, 0, 'Must NOT trigger DeepSeek fallback when main model works with low effort');
+
+    // Case B: User explicitly selects reasoningEffort='none' -> auto-steps none -> minimal -> low, succeeds on Gemini, and caches 'low' for next batch!
+    recordedEfforts.length = 0;
+    const resNone1 = await translateEntries(
+      [{ text: '勇者の大剣', category: 'ui' }],
+      {
+        apiBase: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        apiKeys: ['AIzaFakeTestKey1234567890'],
+        fallbackApiKeys: ['sk-fake-deepseek-key'],
+        model: 'gemini-4-hydrogen',
+        polishModel: 'gemini-4-hydrogen',
+        reasoningEffort: 'none',
+        polishReasoningEffort: 'none',
+        targetLang: '繁體中文',
+        batchSize: 10,
+        concurrency: 1,
+        temperature: 0.3,
+        maxRetries: 2,
+        timeoutSec: 15,
+        twoPass: false,
+        glossary: {},
+      },
+      cache,
+    );
+    assert.equal(resNone1['勇者の大剣'], '繁譯:勇者の大剣');
+    assert.deepEqual(recordedEfforts, ['none', 'minimal', 'low']);
+    assert.equal(deepseekHits, 0, 'Unsupported thinking level must auto-adapt on Gemini instead of falling back to DeepSeek');
+
+    // Next batch with same model + 'none' uses cached 'low' immediately with zero 400 round-trips!
+    recordedEfforts.length = 0;
+    const resNone2 = await translateEntries(
+      [{ text: '魔法の盾', category: 'ui' }],
+      {
+        apiBase: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        apiKeys: ['AIzaFakeTestKey1234567890'],
+        fallbackApiKeys: ['sk-fake-deepseek-key'],
+        model: 'gemini-4-hydrogen',
+        polishModel: 'gemini-4-hydrogen',
+        reasoningEffort: 'none',
+        polishReasoningEffort: 'none',
+        targetLang: '繁體中文',
+        batchSize: 10,
+        concurrency: 1,
+        temperature: 0.3,
+        maxRetries: 2,
+        timeoutSec: 15,
+        twoPass: false,
+        glossary: {},
+      },
+      cache,
+    );
+    assert.equal(resNone2['魔法の盾'], '繁譯:魔法の盾');
+    assert.deepEqual(recordedEfforts, ['low'], 'Subsequent batch must hit learned cache immediately');
+  } finally {
+    globalThis.fetch = origFetch;
+    clearReasoningFallbackCache();
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedRedirection XML, core DLL verification, safe install, and direct/LEProc launch', async () => {
+  const {
+    detectPeArchitecture,
+    buildLocaleEmulatorConfigXml,
+    buildLocaleLauncherBat,
+    detectLocaleEmulator,
+    installLocaleEmulator,
+    launchGameWithLocaleEmulator,
+    LOCALE_LAUNCHER_BAT_NAME,
+  } = await import('./localeFixer');
+  const { default: JSZip } = await import('jszip');
+
+  const buildMockPe = (arch: 'x86' | 'x64'): Buffer => {
+    const buf = Buffer.alloc(256, 0);
+    buf[0] = 0x4d; // 'M'
+    buf[1] = 0x5a; // 'Z'
+    const peOff = 0x80;
+    buf.writeUInt32LE(peOff, 0x3c);
+    buf[peOff] = 0x50; // 'P'
+    buf[peOff + 1] = 0x45; // 'E'
+    buf[peOff + 2] = 0x00;
+    buf[peOff + 3] = 0x00;
+    buf.writeUInt16LE(arch === 'x64' ? 0x8664 : 0x014c, peOff + 4);
+    buf.writeUInt16LE(arch === 'x64' ? 0x020b : 0x010b, peOff + 24);
+    return buf;
+  };
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-le-v2104-'));
+  try {
+    // 1. PE architecture detection (x86 / x64 / unknown)
+    const x86GameDir = path.join(tmpRoot, 'LilithGame32');
+    const x64GameDir = path.join(tmpRoot, 'ModernGame64');
+    fs.mkdirSync(x86GameDir, { recursive: true });
+    fs.mkdirSync(x64GameDir, { recursive: true });
+    const x86Exe = path.join(x86GameDir, 'Game.exe');
+    const x64Exe = path.join(x64GameDir, 'Game.exe');
+    const textFile = path.join(tmpRoot, 'not_pe.exe');
+    fs.writeFileSync(x86Exe, buildMockPe('x86'));
+    fs.writeFileSync(x64Exe, buildMockPe('x64'));
+    fs.writeFileSync(textFile, 'plain text');
+
+    assert.equal(detectPeArchitecture(x86Exe), 'x86');
+    assert.equal(detectPeArchitecture(x64Exe), 'x64');
+    assert.equal(detectPeArchitecture(textFile), 'unknown');
+
+    // 2. LEConfig XML uses real RFC-4122 UUID + IsAdvancedRedirection=true (actual HookUILanguageAPI flag in LEProc)
+    const xml = buildLocaleEmulatorConfigXml('Game.exe');
+    assert.match(xml, /Guid="[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"/i);
+    assert.ok(xml.includes('<Location>ja-JP</Location>'));
+    assert.ok(xml.includes('<RedirectRegistry>true</RedirectRegistry>'));
+    assert.ok(xml.includes('<IsAdvancedRedirection>true</IsAdvancedRedirection>'));
+
+    // 3. Batch launcher validates LoaderDll.dll, sets working dir /D "%~dp0", and invokes LEProc without -run
+    const bat = buildLocaleLauncherBat('Game.exe', 'D:\\Tools\\LocaleEmulator\\LEProc.exe');
+    assert.ok(bat.includes('cd /d "%~dp0"'));
+    assert.ok(bat.includes('LoaderDll.dll'));
+    assert.ok(bat.includes('start "" /D "%~dp0" "%LEPROC%" "%GAME_EXE%"'));
+    assert.equal(bat.includes(' -run '), false);
+
+    // 4. detectLocaleEmulator catches missing LoaderDll.dll / LocaleEmulator.dll (antivirus quarantine scenario)
+    const partialTools = path.join(tmpRoot, 'tools-partial');
+    const partialLeDir = path.join(partialTools, 'LocaleEmulator');
+    fs.mkdirSync(partialLeDir, { recursive: true });
+    fs.writeFileSync(path.join(partialLeDir, 'LEProc.exe'), buildMockPe('x86'));
+    const partialStatus = detectLocaleEmulator(partialTools, 'win32');
+    assert.equal(partialStatus.installed, false);
+    assert.deepEqual(partialStatus.missing_core_dlls, ['LoaderDll.dll', 'LocaleEmulator.dll']);
+
+    // 5. installLocaleEmulator rejects untrusted non-GitHub hosts
+    const untrustedTools = path.join(tmpRoot, 'tools-untrusted');
+    await assert.rejects(
+      () =>
+        installLocaleEmulator(untrustedTools, (async () =>
+          new Response(
+            JSON.stringify({
+              tag_name: 'v2.5.0.1',
+              assets: [{ name: 'Locale.Emulator.zip', browser_download_url: 'https://evil.example.com/le.zip' }],
+            }),
+            { status: 200 },
+          )) as typeof fetch),
+      /拒絕非官方 GitHub 下載來源/,
+    );
+
+    // 6. installLocaleEmulator extracts nested official ZIP, verifies all 3 core files, and pre-seeds LEConfig.xml
+    const goodZip = new JSZip();
+    goodZip.file('Locale.Emulator.2.5.0.1/LEProc.exe', buildMockPe('x86'));
+    goodZip.file('Locale.Emulator.2.5.0.1/LoaderDll.dll', Buffer.from('MZ-loader'));
+    goodZip.file('Locale.Emulator.2.5.0.1/LocaleEmulator.dll', Buffer.from('MZ-le'));
+    const goodZipBuf = await goodZip.generateAsync({ type: 'nodebuffer' });
+
+    const toolsDir = path.join(tmpRoot, 'tools-good');
+    const fakeLeFetch = (async (url: string | URL) => {
+      const s = String(url);
+      if (s.includes('/releases/latest')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v2.5.0.1',
+            assets: [
+              {
+                name: 'Locale.Emulator.2.5.0.1.zip',
+                browser_download_url: 'https://github.com/xupefei/Locale-Emulator/releases/download/v2.5.0.1/Locale.Emulator.2.5.0.1.zip',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(new Uint8Array(goodZipBuf), { status: 200 });
+    }) as typeof fetch;
+
+    const installed = await installLocaleEmulator(toolsDir, fakeLeFetch);
+    assert.equal(installed.ok, true);
+    assert.equal(installed.version, 'v2.5.0.1');
+    assert.ok(fs.existsSync(path.join(toolsDir, 'LocaleEmulator', 'LEConfig.xml')));
+    const verifiedStatus = detectLocaleEmulator(toolsDir, 'win32');
+    assert.equal(verifiedStatus.installed, true);
+    assert.deepEqual(verifiedStatus.missing_core_dlls, []);
+
+    // 7. launchGameWithLocaleEmulator: x86 launches via LEProc.exe [exePath] with game cwd & .le.config written
+    const spawned: Array<{ exe: string; args: string[]; cwd: string }> = [];
+    const mockSpawn = async (exe: string, args: string[], cwd: string) => {
+      spawned.push({ exe, args, cwd });
+    };
+
+    const resX86 = await launchGameWithLocaleEmulator(x86GameDir, toolsDir, {
+      platform: 'win32',
+      spawnFn: mockSpawn,
+    });
+    assert.equal(resX86.ok, true);
+    assert.equal(resX86.mode, 'locale_emulator');
+    assert.equal(resX86.arch, 'x86');
+    assert.equal(resX86.le_config_rel, 'Game.exe.le.config');
+    assert.equal(spawned.length, 1);
+    assert.equal(path.basename(spawned[0].exe), 'LEProc.exe');
+    assert.deepEqual(spawned[0].args, [x86Exe]);
+    assert.equal(spawned[0].cwd, x86GameDir);
+    assert.ok(fs.existsSync(path.join(x86GameDir, 'Game.exe.le.config')));
+    assert.ok(fs.existsSync(path.join(x86GameDir, LOCALE_LAUNCHER_BAT_NAME)));
+
+    // 8. launchGameWithLocaleEmulator: x64 launches directly without invoking 32-bit LEProc.exe
+    const resX64 = await launchGameWithLocaleEmulator(x64GameDir, toolsDir, {
+      platform: 'win32',
+      spawnFn: mockSpawn,
+    });
+    assert.equal(resX64.ok, true);
+    assert.equal(resX64.mode, 'direct_x64');
+    assert.equal(resX64.arch, 'x64');
+    assert.ok(String(resX64.note || '').includes('64 位元'));
+    assert.equal(spawned.length, 2);
+    assert.equal(spawned[1].exe, x64Exe);
+    assert.deepEqual(spawned[1].args, []);
+    assert.equal(spawned[1].cwd, x64GameDir);
+
+    // 9. Spawn errors propagate cleanly to caller (no silent false-positive launch)
+    await assert.rejects(
+      () =>
+        launchGameWithLocaleEmulator(x86GameDir, toolsDir, {
+          platform: 'win32',
+          spawnFn: async () => {
+            throw new Error('啟動程式異常結束 (exit code 1)');
+          },
+        }),
+      /啟動程式異常結束/,
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 
 
 

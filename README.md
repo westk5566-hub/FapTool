@@ -6,11 +6,12 @@
 
 ## 從 GitHub 直接下載使用（Windows 免安裝版）
 
-1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.10.3-win-x64-portable.zip`**。
+1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.10.4-win-x64-portable.zip`**。
 2. 解壓縮至任意資料夾（例如 `D:\Tools\FapTool\`），直接雙擊 **`FapTool.exe`** 啟動。
 3. 系統匣常駐圖示與獨立工作台視窗會自動開啟，所有個人設定與金鑰皆存放於同目錄 `./data/` 內，不寫入系統登錄檔。
 
 ## 核心亮點
+- **轉區執行（Locale Emulator）實機相容性修復與 Gemini 思考等級自動適配（v2.10.4）**：全面修正 Windows 轉區啟動（修正 `.le.config` 的 `IsAdvancedRedirection=true` 與標準 UUID 讓 UI 語言與登錄檔完整切換至 `ja-JP`、改採直接傳入主程式模式避免誤彈 LEGUI、預先寫入 `LEConfig.xml`、啟動前檢查 `LoaderDll.dll`/`LocaleEmulator.dll` 是否遭防毒隔離、批次檔補齊 `/D "%~dp0"` 工作目錄，並自動辨識 64 位元主程式改為直接啟動不崩潰）；修復 Gemini 新模型回傳 `Thinking level MINIMAL is not supported`（HTTP 400）被誤判授權失敗並改交 DeepSeek 的問題，改由 Gemini 本身自動降階學習最適思考等級並保留介面批次使用者設定。
 - **WOLF RPG `Data.wolf` 全自動解包與原封包備份還原（v2.10.3）**：掃描未解包的 `Data.wolf`（或 `Data/*.wolf`）時，於 Windows 端自動下載官方 `UberWolfCli`（含 `WolfDec` 自動備援與執行檔驗證）、自動解包並正規化為標準 `Data/` 目錄、安全移轉原封包至 `faptool_wolf_backup/archives/` 讓遊戲直接讀取繁體 `Data/`（點擊「還原備份」自動復原原封包），並於工作台提供「一鍵自動解包並掃描」按鈕。
 - **遠端僅限遊玩安全鎖定、WOLF RPG 支援與商業作轉區修復（v2.10.2）**：遠端連線（區網／外網通道／反向代理）現已於伺服器端嚴格鎖定為僅開放遊戲書庫遊玩與存檔同步，封鎖所有管理／設定／磁碟瀏覽介面並隱藏工作台入口；新增 **WOLF RPG Editor（v2 Shift-JIS→Big5 與 v3 UTF-8）** 完整翻譯、寫回與還原支援；強化 Lilith／Miel 等商業 ADV 作品的免轉區修補（自動修補 TJS 區碼檢查、注入 `Override.tjs` 並產生 Locale Emulator 設定與免轉區啟動檔）。
 - **RPG Maker MV 開局 `$plugins is not defined` 徹底修復（v2.10.1）**：伺服器於提供 `js/plugins.js` 時一律自動處理 Shift-JIS（含 `0x5C` 跳脫字元）／UTF-16LE 編碼、缺少或損毀檔案（含自 `plugins.js.bak` 自動復原與安全保底）並於 404 判斷前優先回應合法 UTF-8 外掛清單；確保 MV `index.html` 必於 `js/main.js` 前同步載入 `js/plugins.js`、於瀏覽器端加入載入失敗同步重試防護，並修正錯誤診斷條保留第一筆根因錯誤而不被連帶錯誤覆蓋。

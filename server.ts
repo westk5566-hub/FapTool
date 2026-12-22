@@ -166,6 +166,7 @@ import {
 import {
   detectLocaleEmulator,
   detectMojibakeFilenames,
+  detectPeArchitecture,
   findPrimaryGameExe,
   installLocaleEmulator,
   launchGameWithLocaleEmulator,
@@ -2360,6 +2361,7 @@ app.post('/api/scan', async (req: Request, res: Response) => {
         ? {
             locale_info: {
               primary_exe: primaryExe ? path.basename(primaryExe) : '',
+              primary_exe_arch: primaryExe ? detectPeArchitecture(primaryExe) : 'unknown',
               le_status: leStatus,
               mojibake_filenames: mojibakeFiles,
               has_launcher_bat: hasLauncherBat,
@@ -2816,7 +2818,7 @@ app.get('/api/locale/status', (_req: Request, res: Response) => {
 });
 
 app.post('/api/locale/setup', async (req: Request, res: Response) => {
-  if (!isDirectLocalHostRequest(req)) {
+  if (!isLocalAdmin(req)) {
     res.status(403).json({ error: '僅限本機主機安裝轉區元件，遠端裝置無法執行' });
     return;
   }
@@ -2830,7 +2832,7 @@ app.post('/api/locale/setup', async (req: Request, res: Response) => {
 });
 
 app.post('/api/locale/launch', async (req: Request, res: Response) => {
-  if (!isDirectLocalHostRequest(req)) {
+  if (!isLocalAdmin(req)) {
     res.status(403).json({ error: '僅限本機主機啟動桌面遊戲，遠端裝置無法執行' });
     return;
   }
@@ -2841,7 +2843,11 @@ app.post('/api/locale/launch', async (req: Request, res: Response) => {
       return;
     }
     const launched = await launchGameWithLocaleEmulator(rawDir, TOOLS_DIR, { autoInstall: true });
-    appendLog(`已透過日本區碼 (ja-JP / CP932) 啟動遊戲：${launched.exe_name}`);
+    appendLog(
+      launched.mode === 'direct_x64'
+        ? `已啟動 64 位元原生 Unicode 遊戲：${launched.exe_name}（無需 32 位元 LE 注入）`
+        : `已透過日本區碼 (ja-JP / CP932) 啟動遊戲：${launched.exe_name}`,
+    );
     res.json(launched);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
