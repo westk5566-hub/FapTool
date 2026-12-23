@@ -10,6 +10,7 @@
  */
 
 import { execFile } from 'node:child_process';
+import https from 'node:https';
 import os from 'node:os';
 
 export type LanAdapterKind = 'physical_lan' | 'vpn_mesh' | 'virtual';
@@ -461,7 +462,7 @@ export async function probeHttpPing(
       error: instanceMatched ? '' : '主機識別碼不符（連到了其他 FapTool 實例）',
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const detail = extractFetchErrorDetail(err);
     const isAbort = err instanceof Error && err.name === 'AbortError';
     return {
       url: pingUrl,
@@ -469,11 +470,176 @@ export async function probeHttpPing(
       status_code: 0,
       latency_ms: null,
       instance_matched: false,
-      error: isAbort ? `連線逾時 (${timeoutMs}ms)` : msg,
+      error: isAbort ? `連線逾時 (${timeoutMs}ms)` : detail,
     };
   } finally {
     clearTimeout(timer);
   }
+}
+
+function extractFetchErrorDetail(err: unknown): string {
+  if (!(err instanceof Error)) return String(err || '連線失敗');
+  const cause = (err as Error & { cause?: unknown }).cause;
+  if (cause && typeof cause === 'object') {
+    const c = cause as { code?: unknown; message?: unknown };
+    const code = typeof c.code === 'string' ? c.code.trim() : '';
+    const msg = typeof c.message === 'string' ? c.message.trim() : '';
+    if (code && msg && !msg.includes(code)) return `${code}: ${msg}`;
+    if (code) return code;
+    if (msg) return msg;
+  }
+  return err.message || '連線失敗';
+}
+
+/**
+ * Probes `https://<hostname>/api/connect/ping` by connecting directly to a resolved
+ * Cloudflare edge IPv4 address with TLS SNI (`servername: hostname`) and `Host` header.
+ * Completely immune to OS/router/ISP negative DNS caching (`NXDOMAIN` / `ENOTFOUND`).
+ */
+export function probeHttpsViaIp(
+  baseUrl: string,
+  edgeIp: string,
+  expectedInstanceShort = '',
+  timeoutMs = 4500,
+): Promise<PingProbeResult> {
+  const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+  const cleanIp = String(edgeIp || '').trim();
+  if (!cleanBase || !isValidIpv4(cleanIp)) {
+    return Promise.resolve({
+      url: cleanBase,
+      reachable: false,
+      status_code: 0,
+      latency_ms: null,
+      instance_matched: false,
+      error: '無效的邊緣節點位址',
+    });
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(cleanBase);
+  } catch {
+    return Promise.resolve({
+      url: cleanBase,
+      reachable: false,
+      status_code: 0,
+      latency_ms: null,
+      instance_matched: false,
+      error: '無效的網址格式',
+    });
+  }
+  if (parsed.protocol !== 'https:') {
+    return Promise.resolve({
+      url: cleanBase,
+      reachable: false,
+      status_code: 0,
+      latency_ms: null,
+      instance_matched: false,
+      error: '僅支援 https 邊緣節點探測',
+    });
+  }
+
+  const pingUrl = `${parsed.origin}/api/connect/ping`;
+  const startMs = Date.now();
+
+  return new Promise<PingProbeResult>((resolve) => {
+    let settled = false;
+    const finish = (res: PingProbeResult) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+
+    const req = https.request(
+      {
+        host: cleanIp,
+        port: Number(parsed.port || 443),
+        path: '/api/connect/ping',
+        method: 'GET',
+        servername: parsed.hostname,
+        headers: {
+          Host: parsed.host,
+          Accept: 'application/json',
+          'Cache-Control': 'no-cache',
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on('data', (chunk: Buffer) => {
+          total += chunk.length;
+          if (total <= 65536) chunks.push(chunk);
+        });
+        res.on('end', () => {
+          const latency = Date.now() - startMs;
+          const status = res.statusCode || 0;
+          if (status < 200 || status >= 300) {
+            finish({
+              url: pingUrl,
+              reachable: false,
+              status_code: status,
+              latency_ms: latency,
+              instance_matched: false,
+              error: `HTTP ${status}`,
+            });
+            return;
+          }
+          let body: Record<string, unknown> = {};
+          try {
+            body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+          } catch {
+            finish({
+              url: pingUrl,
+              reachable: false,
+              status_code: status,
+              latency_ms: latency,
+              instance_matched: false,
+              error: '回應非預期 JSON（可能被其他服務或登入頁攔截）',
+            });
+            return;
+          }
+          const isFapTool = body.ok === true && body.service === 'faptool';
+          const inst = String(body.instance_short || '');
+          const instanceMatched = !expectedInstanceShort || inst === expectedInstanceShort;
+          if (!isFapTool) {
+            finish({
+              url: pingUrl,
+              reachable: false,
+              status_code: status,
+              latency_ms: latency,
+              instance_matched: false,
+              error: '連到了非 FapTool 服務',
+            });
+            return;
+          }
+          finish({
+            url: pingUrl,
+            reachable: instanceMatched,
+            status_code: status,
+            latency_ms: latency,
+            instance_matched: instanceMatched,
+            error: instanceMatched ? '' : '主機識別碼不符（連到了其他 FapTool 實例）',
+          });
+        });
+      },
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error(`連線逾時 (${timeoutMs}ms)`));
+    });
+    req.on('error', (err) => {
+      const code = (err as NodeJS.ErrnoException).code;
+      finish({
+        url: pingUrl,
+        reachable: false,
+        status_code: 0,
+        latency_ms: null,
+        instance_matched: false,
+        error: code ? `${code}: ${err.message}` : err.message || '邊緣連線失敗',
+      });
+    });
+    req.end();
+  });
 }
 
 /**

@@ -454,6 +454,10 @@ function startTunnelPhasePoll() {
       if (step1State && t.phase_label) {
         step1State.textContent = t.phase === "verifying" ? "實測外網中..." : t.phase === "downloading" ? "下載元件中..." : "開啟外網中...";
       }
+      const box = document.getElementById("lan-status-box");
+      if (box && t.phase_label) {
+        box.innerHTML = `狀態：<span class="status-dot-warn">${escapeHtml(t.phase_label)}</span>`;
+      }
       if (MOBILE_CONNECT_DATA) MOBILE_CONNECT_DATA.tunnel = t;
     } catch (_) {}
   }, 900);
@@ -1013,16 +1017,24 @@ function renderLanStatus(st) {
   if (step1Url) {
     if (isRunning || isTunnelOn) {
       step1Url.style.display = "block";
-      step1Url.innerHTML = `<a href="${escapeHtml(portalHref)}" target="_blank" rel="noopener">${escapeHtml(activeUrl)}</a>`;
+      const linkHref = isTunnelOn && tunnel.url ? activeUrl : portalHref;
+      step1Url.innerHTML = `<a href="${escapeHtml(linkHref)}" target="_blank" rel="noopener">${escapeHtml(activeUrl)}</a>`;
     } else {
       step1Url.style.display = "none";
       step1Url.textContent = "";
     }
   }
 
-  if (isTunnelOn) {
+  if (isTunnelStarting) {
+    box.innerHTML = `狀態：<span class="status-dot-warn">${escapeHtml(tunnel.phase_label || "正在建立外網加密通道...")}</span>`;
+  } else if (isTunnelOn) {
     const latStr = tunnel.latency_ms !== null && tunnel.latency_ms !== undefined ? ` · ${tunnel.latency_ms}ms` : "";
     box.innerHTML = `狀態：<span class="status-dot-ok">外網已開啟（4G/5G 可連${latStr}）</span><span class="meta-sep">·</span><span>點「顯示配對 QR」掃碼開玩</span>`;
+  } else if (!isTunnelOn && tunnel.phase === "error" && tunnel.error) {
+    const lanFallback = isRunning
+      ? `<span class="meta-sep">·</span><span>家裡 Wi-Fi 仍可用 (${escapeHtml(st.lan_ip || "")}:${escapeHtml(String(st.port || 3000))})</span>`
+      : "";
+    box.innerHTML = `狀態：<span class="st-failed">外網啟動失敗：${escapeHtml(tunnel.error)}</span>${lanFallback}`;
   } else if (isRunning) {
     const nicWarn = st.has_physical_lan === false ? ` <span class="status-dot-warn">（建議點「連線健檢」確認網卡）</span>` : "";
     box.innerHTML = `狀態：<span class="status-dot-ok">區網已開啟 (${escapeHtml(st.lan_ip || "")}:${escapeHtml(String(st.port || 3000))})</span>${nicWarn}<span class="meta-sep">·</span><span>點「顯示配對 QR」掃碼開玩</span>`;

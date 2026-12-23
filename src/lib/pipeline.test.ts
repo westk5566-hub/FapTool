@@ -1636,11 +1636,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.10.7 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.10.8 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.10.7');
-  assert.equal(APP_VERSION, '2.10.7');
+  assert.equal(pkg.version, '2.10.8');
+  assert.equal(APP_VERSION, '2.10.8');
   assert.equal(RUNTIME_VERSION, '2');
 
   const webUi = readModularWebUi();
@@ -6214,6 +6214,70 @@ test('UTF-8 Beta (CP65001) & non-Shift-JIS path fixes: Shift-JIS detector, ASCII
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('v2.10.8 one-click external tunnel fixes: zero-DNS-poisoning guards, corrupted binary auto-ignore, edge-IP probe validation, and Library UI status/link fixes', async () => {
+  const {
+    findCloudflaredBinary,
+    explainTunnelError,
+    resolveTryCloudflareAuthoritativeIps,
+    resolveViaPublicDoh,
+  } = await import('./tunnelManager');
+  const { probeHttpsViaIp } = await import('./networkManager');
+
+  // 1. Non-trycloudflare hosts are strictly rejected by authoritative NS & DoH helpers
+  assert.deepEqual(await resolveTryCloudflareAuthoritativeIps('example.com'), []);
+  assert.deepEqual(await resolveViaPublicDoh('example.com'), []);
+
+  // 2. probeHttpsViaIp validates IPv4 and HTTPS protocol cleanly
+  const badIp = await probeHttpsViaIp('https://abc.trycloudflare.com', 'not-an-ip', 'inst1', 500);
+  assert.equal(badIp.reachable, false);
+  assert.ok(badIp.error.includes('無效'));
+  const badProto = await probeHttpsViaIp('http://abc.trycloudflare.com', '104.16.230.132', 'inst1', 500);
+  assert.equal(badProto.reachable, false);
+  assert.ok(badProto.error.includes('https'));
+
+  // 3. explainTunnelError handles unwrapped undici network cause codes
+  assert.ok(explainTunnelError('ENOTFOUND: getaddrinfo ENOTFOUND x.trycloudflare.com').includes('DNS'));
+  assert.ok(explainTunnelError('ECONNRESET: socket hang up').includes('ECONNRESET'));
+  assert.ok(explainTunnelError('ETIMEDOUT').includes('逾時'));
+  assert.ok(explainTunnelError('UNABLE_TO_VERIFY_LEAF_SIGNATURE').includes('TLS'));
+
+  // 4. Corrupted / 0-byte auto-downloaded cloudflared binary in <dataDir>/bin is ignored so it self-heals
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-cf-corrupt-'));
+  try {
+    const binDir = path.join(tmpRoot, 'data', 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    const badBin = path.join(binDir, 'cloudflared.exe');
+    fs.writeFileSync(badBin, Buffer.alloc(128, 0));
+    const foundCorrupt = findCloudflaredBinary({
+      installRoot: path.join(tmpRoot, 'install'),
+      appRoot: path.join(tmpRoot, 'app'),
+      dataDir: path.join(tmpRoot, 'data'),
+      platform: 'win32',
+      env: { PATH: '' },
+    });
+    assert.equal(foundCorrupt, null, 'Truncated/corrupted auto-downloaded cloudflared.exe must be ignored');
+
+    // Valid-sized binary is accepted
+    fs.writeFileSync(badBin, Buffer.alloc(150_000, 0x4d));
+    const foundValid = findCloudflaredBinary({
+      installRoot: path.join(tmpRoot, 'install'),
+      appRoot: path.join(tmpRoot, 'app'),
+      dataDir: path.join(tmpRoot, 'data'),
+      platform: 'win32',
+      env: { PATH: '' },
+    });
+    assert.equal(foundValid, badBin);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  // 5. Library UI displays live tunnel phase_label, persists error text in #lan-status-box, and uses activeUrl href
+  const remoteLibJs = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'js', 'remoteLibrary.js'), 'utf8');
+  assert.ok(remoteLibJs.includes('const linkHref = isTunnelOn && tunnel.url ? activeUrl : portalHref;'));
+  assert.ok(remoteLibJs.includes('tunnel.phase === "error" && tunnel.error'));
+});
+
 
 
 

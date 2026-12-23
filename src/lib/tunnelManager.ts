@@ -20,9 +20,10 @@
  */
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import path from 'node:path';
-import { probeHttpPing, type PingProbeResult } from './networkManager';
+import { isValidIpv4, probeHttpPing, probeHttpsViaIp, type PingProbeResult } from './networkManager';
 
 export type TunnelStrategy = 'http2-v4' | 'quic-v4' | 'auto';
 export type TunnelPhase = 'idle' | 'downloading' | 'spawning' | 'verifying' | 'ready' | 'error';
@@ -100,16 +101,19 @@ export function explainTunnelError(rawText: string): string {
   if (/429|too many requests|rate limit/i.test(text)) {
     return 'Cloudflare 免費通道暫時限流（429），請稍候 1 分鐘再試，或改用家裡 Wi-Fi 連線。';
   }
-  if (/no such host|lookup .* failed|dns|nxdomain/i.test(text)) {
+  if (/no such host|lookup .* failed|dns|nxdomain|enotfound|eai_again/i.test(text)) {
     return 'DNS 解析失敗，無法連到 Cloudflare 伺服器（請檢查網路或 DNS 設定，例如改用 1.1.1.1 / 8.8.8.8）。';
   }
-  if (/context deadline exceeded|timeout|timed out|i\/o timeout/i.test(text)) {
+  if (/context deadline exceeded|timeout|timed out|i\/o timeout|etimedout/i.test(text)) {
     return '連線 Cloudflare 逾時，可能是防火牆、防毒軟體或網路環境阻擋連線。';
   }
-  if (/tls|x509|certificate|handshake/i.test(text)) {
+  if (/tls|x509|certificate|handshake|unable_to_verify/i.test(text)) {
     return 'TLS 加密交握失敗，請確認電腦系統時間是否正確或是否被公司/校園網路代理攔截。';
   }
-  if (/connection refused/i.test(text)) {
+  if (/econnreset|socket hang up/i.test(text)) {
+    return '連線被網路中途重設（ECONNRESET），可能是 VPN／代理軟體或 ISP 干擾所致。';
+  }
+  if (/connection refused|econnrefused/i.test(text)) {
     return '本機服務連線被拒絕，請先確認 FapTool 背景伺服器正常運行。';
   }
   if (/enoent|not found/i.test(text)) {
@@ -119,6 +123,106 @@ export function explainTunnelError(rawText: string): string {
     return 'cloudflared 執行權限不足或被防毒軟體攔截，請將 FapTool 資料夾加入防毒白名單。';
   }
   return text.slice(0, 180);
+}
+
+// Cloudflare authoritative nameserver IPs for trycloudflare.com (zero negative DNS caching)
+const FALLBACK_TRYCLOUDFLARE_AUTH_NS_IPS = [
+  '173.245.58.193',
+  '172.64.32.193',
+  '108.162.192.193',
+  '173.245.59.191',
+  '172.64.33.191',
+];
+
+let cachedTryCloudflareNsIps: { ips: string[]; fetchedAt: number } | null = null;
+
+async function getTryCloudflareAuthoritativeNsIps(): Promise<string[]> {
+  if (cachedTryCloudflareNsIps && Date.now() - cachedTryCloudflareNsIps.fetchedAt < 30 * 60 * 1000) {
+    return cachedTryCloudflareNsIps.ips;
+  }
+  try {
+    const nsHosts = await dns.resolveNs('trycloudflare.com');
+    const resolved = (
+      await Promise.all(nsHosts.slice(0, 4).map((h) => dns.resolve4(h).catch(() => [] as string[])))
+    )
+      .flat()
+      .filter((ip) => isValidIpv4(ip));
+    if (resolved.length > 0) {
+      cachedTryCloudflareNsIps = { ips: resolved, fetchedAt: Date.now() };
+      return resolved;
+    }
+  } catch {
+    // Fall back to known Cloudflare authoritative NS IPs
+  }
+  return FALLBACK_TRYCLOUDFLARE_AUTH_NS_IPS;
+}
+
+/**
+ * Resolves a `*.trycloudflare.com` hostname directly against Cloudflare's authoritative
+ * nameservers so we NEVER touch or negative-cache-poison the local OS / router / ISP DNS cache
+ * before the newly created quick-tunnel record has propagated.
+ */
+export async function resolveTryCloudflareAuthoritativeIps(
+  hostname: string,
+  timeoutMs = 2500,
+): Promise<string[]> {
+  const cleanHost = String(hostname || '').trim().toLowerCase();
+  if (!cleanHost.endsWith('.trycloudflare.com')) return [];
+  try {
+    const servers = await getTryCloudflareAuthoritativeNsIps();
+    const resolver = new dns.Resolver({ timeout: Math.min(2000, Math.max(800, timeoutMs)), tries: 1 });
+    resolver.setServers(servers);
+    const ips = await Promise.race([
+      resolver.resolve4(cleanHost).catch(() => [] as string[]),
+      new Promise<string[]>((resolve) => setTimeout(() => resolve([]), timeoutMs)),
+    ]);
+    return ips.filter((ip) => isValidIpv4(ip));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Fallback HTTPS DNS-over-HTTPS (DoH) lookup via Cloudflare 1.1.1.1 / Google 8.8.8.8
+ * when UDP port 53 to authoritative nameservers is blocked by a firewall/proxy.
+ * Only call AFTER a safe propagation delay so DoH recursive caches are not negative-poisoned.
+ */
+export async function resolveViaPublicDoh(
+  hostname: string,
+  timeoutMs = 3000,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const cleanHost = String(hostname || '').trim().toLowerCase();
+  if (!cleanHost.endsWith('.trycloudflare.com')) return [];
+  const endpoints = [
+    `https://1.1.1.1/dns-query?name=${encodeURIComponent(cleanHost)}&type=A`,
+    `https://dns.google/resolve?name=${encodeURIComponent(cleanHost)}&type=A`,
+  ];
+  for (const endpoint of endpoints) {
+    if (signal?.aborted) return [];
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const onAbort = () => ctrl.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      const resp = await fetch(endpoint, {
+        headers: { Accept: 'application/dns-json' },
+        signal: ctrl.signal,
+      });
+      if (!resp.ok) continue;
+      const json = (await resp.json()) as { Answer?: Array<{ type?: number; data?: string }> };
+      const ips = (json.Answer || [])
+        .filter((a) => a.type === 1 && typeof a.data === 'string' && isValidIpv4(a.data))
+        .map((a) => String(a.data));
+      if (ips.length > 0) return ips;
+    } catch {
+      // Try next DoH endpoint
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+  return [];
 }
 
 /**
@@ -198,13 +302,22 @@ export function findCloudflaredBinary(opts: FindBinaryOptions): string | null {
     }
   }
 
+  const managedAutoPath = path.resolve(path.join(opts.dataDir, 'bin', binName));
+  const useRealStatCheck = !opts.existsSync;
+
   const seen = new Set<string>();
   for (const cand of candidates) {
     const norm = path.resolve(cand);
     if (seen.has(norm)) continue;
     seen.add(norm);
     try {
-      if (exists(norm)) return norm;
+      if (!exists(norm)) continue;
+      // Guard against 0-byte or half-downloaded auto-managed binaries so they self-heal on retry
+      if (useRealStatCheck && norm === managedAutoPath) {
+        const st = fs.statSync(norm);
+        if (!st.isFile() || st.size < 100_000) continue;
+      }
+      return norm;
     } catch {
       // ignore
     }
@@ -257,6 +370,7 @@ export class TunnelManager {
   private startAbort: AbortController | null = null;
   private watchdogTimer: NodeJS.Timeout | null = null;
   private activeInstanceShort = '';
+  private activeEdgeIp = '';
 
   constructor(opts: FindBinaryOptions) {
     this.findOpts = opts;
@@ -332,12 +446,28 @@ export class TunnelManager {
     if (buf.length < 1_000_000) {
       throw new Error('下載的 cloudflared 檔案不完整，請稍後再試');
     }
+    if (platform === 'win32' && (buf[0] !== 0x4d || buf[1] !== 0x5a)) {
+      throw new Error('下載的 cloudflared.exe 檔頭異常（可能遭網路代理或防毒攔截），請稍後再試');
+    }
+    if (platform === 'linux' && (buf[0] !== 0x7f || buf[1] !== 0x45 || buf[2] !== 0x4c || buf[3] !== 0x46)) {
+      throw new Error('下載的 cloudflared 執行檔格式異常，請稍後再試');
+    }
     try {
       fs.writeFileSync(tmpPath, buf);
       if (platform !== 'win32') {
         fs.chmodSync(tmpPath, 0o755);
       }
-      fs.renameSync(tmpPath, destPath);
+      try {
+        fs.renameSync(tmpPath, destPath);
+      } catch {
+        // Windows antivirus real-time scan may hold a brief handle on tmpPath during rename
+        fs.copyFileSync(tmpPath, destPath);
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // ignore
+        }
+      }
     } catch (err) {
       try {
         if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
@@ -356,7 +486,10 @@ export class TunnelManager {
     }
   }
 
-  private startWatchdog(probeFn: (url: string, instanceShort: string, timeoutMs: number) => Promise<PingProbeResult>): void {
+  private startWatchdog(
+    probeFn: (url: string, instanceShort: string, timeoutMs: number) => Promise<PingProbeResult>,
+    useCustomProbe: boolean,
+  ): void {
     this.clearWatchdog();
     this.watchdogTimer = setInterval(() => {
       if (!this.child || !this.activeUrl || this.starting) {
@@ -364,7 +497,15 @@ export class TunnelManager {
         return;
       }
       const urlToCheck = this.activeUrl;
-      void probeFn(urlToCheck, this.activeInstanceShort, 6000)
+      const edgeIp = this.activeEdgeIp;
+      const runProbe = async (): Promise<PingProbeResult> => {
+        if (!useCustomProbe && edgeIp) {
+          const direct = await probeHttpsViaIp(urlToCheck, edgeIp, this.activeInstanceShort, 6000);
+          if (direct.reachable) return direct;
+        }
+        return probeFn(urlToCheck, this.activeInstanceShort, 6000);
+      };
+      void runProbe()
         .then((res) => {
           if (this.activeUrl !== urlToCheck) return;
           this.lastCheckedAt = new Date().toISOString();
@@ -390,11 +531,53 @@ export class TunnelManager {
     spawnTimeoutMs: number,
     signal: AbortSignal,
     spawnFn?: (command: string, args: string[]) => ChildProcess,
-  ): Promise<{ proc: ChildProcess; url: string }> {
+  ): Promise<{
+    proc: ChildProcess;
+    url: string;
+    isRegistered: () => boolean;
+    waitForRegistered: (maxWaitMs: number, waitSignal: AbortSignal) => Promise<boolean>;
+  }> {
     const args = buildCloudflaredArgs(port, strategy);
     return new Promise((resolve, reject) => {
       let settled = false;
+      let registered = false;
+      const registeredWaiters: Array<() => void> = [];
       const stderrLines: string[] = [];
+
+      const markRegistered = () => {
+        if (registered) return;
+        registered = true;
+        while (registeredWaiters.length > 0) {
+          const fn = registeredWaiters.shift();
+          try {
+            fn?.();
+          } catch {
+            // ignore
+          }
+        }
+      };
+
+      const waitForRegistered = (maxWaitMs: number, waitSignal: AbortSignal): Promise<boolean> => {
+        if (registered) return Promise.resolve(true);
+        return new Promise<boolean>((resWait) => {
+          if (waitSignal.aborted) {
+            resWait(false);
+            return;
+          }
+          let done = false;
+          const finish = (val: boolean) => {
+            if (done) return;
+            done = true;
+            clearTimeout(wt);
+            waitSignal.removeEventListener('abort', onWaitAbort);
+            resWait(val);
+          };
+          const onWaitAbort = () => finish(false);
+          const wt = setTimeout(() => finish(registered), maxWaitMs);
+          waitSignal.addEventListener('abort', onWaitAbort, { once: true });
+          registeredWaiters.push(() => finish(true));
+        });
+      };
 
       let proc: ChildProcess;
       try {
@@ -440,8 +623,11 @@ export class TunnelManager {
 
       let recentOutput = '';
       const onOutput = (buf: Buffer) => {
-        if (settled) return;
         const text = buf.toString('utf8');
+        if (!registered && /Registered tunnel connection|Connection [a-f0-9-]+ registered/i.test(text)) {
+          markRegistered();
+        }
+        if (settled) return;
         for (const rawLine of text.split(/\r?\n/)) {
           const line = rawLine.trim();
           if (line && /(err|error|failed|unable|refused|timeout|denied|429|tls|x509)/i.test(line)) {
@@ -454,7 +640,12 @@ export class TunnelManager {
         if (parsedUrl) {
           settled = true;
           cleanupListeners();
-          resolve({ proc, url: parsedUrl });
+          resolve({
+            proc,
+            url: parsedUrl,
+            isRegistered: () => registered,
+            waitForRegistered,
+          });
         }
       };
 
@@ -480,8 +671,13 @@ export class TunnelManager {
     proc: ChildProcess,
     signal: AbortSignal,
     probeFn: (url: string, instanceShort: string, timeoutMs: number) => Promise<PingProbeResult>,
-    verifyWindowMs = 18_000,
-  ): Promise<PingProbeResult> {
+    options: {
+      useCustomProbe: boolean;
+      waitForRegistered?: (maxWaitMs: number, waitSignal: AbortSignal) => Promise<boolean>;
+      verifyWindowMs?: number;
+    },
+  ): Promise<{ probe: PingProbeResult; edgeIp: string }> {
+    const verifyWindowMs = options.verifyWindowMs ?? (options.useCustomProbe ? 18_000 : 28_000);
     const deadline = Date.now() + verifyWindowMs;
     let lastProbe: PingProbeResult = {
       url: `${url}/api/connect/ping`,
@@ -492,25 +688,96 @@ export class TunnelManager {
       error: '等待 Cloudflare DNS 生效中',
     };
 
-    // Initial short grace period so trycloudflare.com edge record registers cleanly
-    await sleep(900, signal);
+    // Custom injected probeFn (used by unit tests): preserve fast direct probe loop
+    if (options.useCustomProbe) {
+      await sleep(900, signal);
+      while (Date.now() < deadline) {
+        if (signal.aborted) throw new Error('已取消開啟外網通道');
+        if (proc.exitCode !== null || proc.killed) {
+          throw new Error('外網通道進程在驗證期間意外中斷');
+        }
+        const remaining = Math.max(1800, Math.min(4500, deadline - Date.now()));
+        lastProbe = await probeFn(url, instanceShort, remaining);
+        if (lastProbe.reachable) {
+          return { probe: lastProbe, edgeIp: '' };
+        }
+        await sleep(1200, signal);
+      }
+      return { probe: lastProbe, edgeIp: '' };
+    }
+
+    // Real Cloudflare Quick Tunnel verification (ZERO OS DNS negative-cache poisoning):
+    // 1. Wait until cloudflared logs "Registered tunnel connection" (usually ~250ms after URL print).
+    if (options.waitForRegistered) {
+      this.phaseLabel = '已取得外網網址，正在等待 Cloudflare 邊緣節點註冊完成...';
+      await options.waitForRegistered(6000, signal);
+    }
+    if (signal.aborted) throw new Error('已取消開啟外網通道');
+    if (proc.exitCode !== null || proc.killed) {
+      throw new Error('外網通道進程在驗證期間意外中斷');
+    }
+
+    const hostname = new URL(url).hostname;
+    let resolvedEdgeIps: string[] = [];
+    const dnsWaitStart = Date.now();
+    let triedDoh = false;
+    this.phaseLabel = '正在等待 Cloudflare DNS 生效並實測手機連線...';
 
     while (Date.now() < deadline) {
-      if (signal.aborted) {
-        throw new Error('已取消開啟外網通道');
-      }
+      if (signal.aborted) throw new Error('已取消開啟外網通道');
       if (proc.exitCode !== null || proc.killed) {
         throw new Error('外網通道進程在驗證期間意外中斷');
       }
-      const remaining = Math.max(1800, Math.min(4500, deadline - Date.now()));
-      lastProbe = await probeFn(url, instanceShort, remaining);
-      if (lastProbe.reachable) {
-        return lastProbe;
+
+      // 2. Query Cloudflare authoritative NS directly (never poisons OS/router/ISP DNS negative cache!)
+      if (resolvedEdgeIps.length === 0) {
+        resolvedEdgeIps = await resolveTryCloudflareAuthoritativeIps(hostname, 2200);
+        // If UDP/53 to authoritative NS is blocked on this network, wait >=5.5s so Cloudflare's
+        // global DNS is already published BEFORE touching recursive DoH (1.1.1.1 / dns.google).
+        if (resolvedEdgeIps.length === 0 && !triedDoh && Date.now() - dnsWaitStart >= 5500) {
+          triedDoh = true;
+          resolvedEdgeIps = await resolveViaPublicDoh(hostname, 3000, signal);
+        }
       }
-      await sleep(1200, signal);
+
+      const remaining = Math.max(1800, Math.min(4500, deadline - Date.now()));
+
+      // 3. Once edge IP is known, probe directly via TLS SNI + Host header (immune to stale OS DNS cache)
+      if (resolvedEdgeIps.length > 0) {
+        this.phaseLabel = 'DNS 已生效，正在實測外網端對端 HTTPS 連通性...';
+        const edgeIp = resolvedEdgeIps[0];
+        const directProbe = await probeHttpsViaIp(url, edgeIp, instanceShort, remaining);
+        if (directProbe.reachable) {
+          return { probe: directProbe, edgeIp };
+        }
+        lastProbe = directProbe;
+
+        // If direct IP connect failed (e.g. corporate HTTP_PROXY), fall back to normal fetch (safe now that DNS exists!)
+        if (directProbe.status_code === 0) {
+          const osProbe = await probeFn(url, instanceShort, remaining);
+          if (osProbe.reachable) {
+            return { probe: osProbe, edgeIp };
+          }
+          lastProbe = osProbe;
+        }
+        await sleep(1000, signal);
+        continue;
+      }
+
+      // 4. If both UDP/53 and DoH are blocked (strict proxy), only fall back to OS fetch after >=7s propagation grace
+      if (Date.now() - dnsWaitStart >= 7000) {
+        const osProbe = await probeFn(url, instanceShort, remaining);
+        if (osProbe.reachable) {
+          return { probe: osProbe, edgeIp: '' };
+        }
+        lastProbe = osProbe;
+        await sleep(1500, signal);
+      } else {
+        await sleep(750, signal);
+      }
     }
 
-    return lastProbe;
+    return { probe: lastProbe, edgeIp: resolvedEdgeIps[0] || '' };
   }
 
   async start(port: number, optsOrTimeout: number | TunnelStartOptions = {}): Promise<TunnelStatus> {
@@ -574,7 +841,12 @@ export class TunnelManager {
               ? `正在建立外網加密通道 (${STRATEGY_LABELS[strategy]})...`
               : `正在切換備援協定重試 (${STRATEGY_LABELS[strategy]})...`;
 
-          let attempt: { proc: ChildProcess; url: string };
+          let attempt: {
+            proc: ChildProcess;
+            url: string;
+            isRegistered: () => boolean;
+            waitForRegistered: (maxWaitMs: number, waitSignal: AbortSignal) => Promise<boolean>;
+          };
           try {
             attempt = await this.spawnSingleAttempt(
               binPath,
@@ -595,18 +867,23 @@ export class TunnelManager {
           // Attach process to instance & verify end-to-end reachability before declaring ready
           this.child = attempt.proc;
           this.activeUrl = attempt.url;
+          this.activeEdgeIp = '';
+          const useCustomProbe = Boolean(opts.probeFn);
 
           if (!opts.skipVerify) {
             this.phase = 'verifying';
             this.phaseLabel = '已取得外網網址，正在驗證手機是否可實際連通...';
             try {
-              const probe = await this.verifyLiveUrl(
+              const { probe, edgeIp } = await this.verifyLiveUrl(
                 attempt.url,
                 instanceShort,
                 attempt.proc,
                 abortController.signal,
                 probeFn,
-                18_000,
+                {
+                  useCustomProbe,
+                  waitForRegistered: attempt.waitForRegistered,
+                },
               );
               if (!probe.reachable) {
                 attemptErrors.push(
@@ -617,6 +894,7 @@ export class TunnelManager {
               }
               this.verified = true;
               this.latencyMs = probe.latency_ms;
+              this.activeEdgeIp = edgeIp;
               this.lastCheckedAt = new Date().toISOString();
             } catch (err) {
               this.killChild();
@@ -638,6 +916,7 @@ export class TunnelManager {
               this.clearWatchdog();
               this.child = null;
               this.activeUrl = '';
+              this.activeEdgeIp = '';
               this.verified = false;
               this.latencyMs = null;
               this.startedAt = null;
@@ -656,12 +935,12 @@ export class TunnelManager {
           this.startAbort = null;
 
           if (!opts.skipVerify) {
-            this.startWatchdog(probeFn);
+            this.startWatchdog(probeFn, useCustomProbe);
           }
           return this.getStatus();
         }
 
-        const summary = attemptErrors.length > 0 ? attemptErrors[attemptErrors.length - 1] : '所有連線協定皆失敗';
+        const summary = attemptErrors.length > 0 ? attemptErrors[0] : '所有連線協定皆失敗';
         throw new Error(`外網通道無法建立：${summary}`);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -725,6 +1004,7 @@ export class TunnelManager {
     const proc = this.child;
     this.child = null;
     this.activeUrl = '';
+    this.activeEdgeIp = '';
     this.verified = false;
     this.latencyMs = null;
     this.startedAt = null;

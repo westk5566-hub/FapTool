@@ -12,7 +12,7 @@
 #>
 param(
   [string]$NodeVersion = "22.14.0",
-  [string]$CloudflaredVersion = "2025.2.1",
+  [string]$CloudflaredVersion = "2026.12.2",
   [string]$ReleaseNotes = ""
 )
 
