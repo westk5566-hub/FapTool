@@ -183,14 +183,18 @@ export function registerFsAndScanRoutes(app: Express, ctx: ServerContext): void 
       let wolfUnpackError = '';
       if (
         wolfInfo &&
-        wolfInfo.unpackedDataRequired &&
+        (wolfInfo.unpackedDataRequired || wolfInfo.hasProtectedDatFiles) &&
         body.auto_unpack_wolf !== false &&
         process.platform === 'win32'
       ) {
         try {
-          ctx.appendLog(
-            `偵測到未解包 WOLF RPG 封包 (${wolfInfo.wolfArchives.map((p) => path.basename(p)).join(', ')})，正在自動解包至 Data/...`,
-          );
+          if (wolfInfo.unpackedDataRequired) {
+            ctx.appendLog(
+              `偵測到未解包 WOLF RPG 封包 (${wolfInfo.wolfArchives.map((p) => path.basename(p)).join(', ')})，正在自動解包至 Data/...`,
+            );
+          } else {
+            ctx.appendLog('偵測到 WolfPro 保護的 BasicData 資料檔，正在自動解除保護...');
+          }
           const unpackRes = await unpackWolfGameArchives(gameDir, ctx.toolsDir, {
             backupArchives: true,
             onLog: ctx.appendLog,

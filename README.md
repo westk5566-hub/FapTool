@@ -6,11 +6,12 @@
 
 ## 從 GitHub 直接下載使用（Windows 免安裝版）
 
-1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.10.8-win-x64-portable.zip`**。
+1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.10.9-win-x64-portable.zip`**。
 2. 解壓縮至任意資料夾（例如 `D:\Tools\FapTool\`），直接雙擊 **`FapTool.exe`** 啟動。
 3. 系統匣常駐圖示與獨立工作台視窗會自動開啟，所有個人設定與金鑰皆存放於同目錄 `./data/` 內，不寫入系統登錄檔。
 
 ## 核心亮點
+- **WOLF RPG v3.1–v3.5+／WolfPro（`GamePro.exe`）LZ4 與加密資料全面支援、GitHub Release 免配額發行（v2.10.9）**：徹底解決新版 WOLF RPG Editor v3.1／v3.3／v3.5 與商業版 `GamePro.exe` 解包後僅抓到標題 1 句而漏掉地圖、資料庫與共用事件的問題；新增完整 **LZ4 區塊解壓縮與寫回重壓縮**（支援 `Map*.mps` `0x65+`、`CommonEvent.dat` `0x93`/`0xCC` 與 `*DataBase.dat` `0xC4`）、原生 **WolfPro `.dat` 解密與兩階段 `UberWolfCli` 解保護**、真實 `FE FF FF FF` 資料表標頭與 UTF-8 `0x55` 檔頭辨識、v3.5 事件指令尾端結構／文字圖片（`picType=2`）／自訂共用事件對話參數提取（自動保護 `112` 字串條件分岐與事件名稱）與 `Game.dat` 內部偏移同步更新；修正工作台步驟 `04` 在僅完成解包備份時誤亮綠燈的問題，並移除 GitHub Release Action 佔用儲存配額的 `upload-artifact` 改為建置前自動清空舊 Artifacts／快取後直發 Release。
 - **一鍵開外網 DNS 負快取污染與驗證失敗徹底修復（v2.10.8）**：徹底解決點擊「一鍵開外網」時因過早向本機 DNS 探測導致 Windows／路由器負快取 `NXDOMAIN`、使正常通道連串誤判 `外網網址未通過實測驗證（fetch failed）` 而失敗的問題；改為等待 `cloudflared` 確認完成邊緣節點註冊後，直接查詢 Cloudflare 權威名稱伺服器（完全不污染本機 DNS 快取）並以邊緣 IP 直連 TLS SNI 實測端對端連通性（約 6–8 秒完成驗證），同時自動過濾損毀的零位元組 `cloudflared` 執行檔、升級隨身版內建 `cloudflared` 至 `2026.12.2`，並修正書庫頁外網連結、即時狀態進度與失敗原因顯示。
 - **Windows UTF-8 Beta（CP65001）與非 Shift-JIS 路徑亂碼崩潰修復（v2.10.7）**：徹底解決日文商業作（如 KiriKiri2 / Black Lilith）於免轉區啟動時跳出 `ANSI ... UNICODE` 亂碼視窗的問題；自動偵測遊戲路徑中的非 Shift-JIS 字元（如簡體字「风」）並建立免管理員、零複製的純英文 NTFS 目錄連結（Junction），於偵測到 Windows 開啟全域 UTF-8 Beta（`ACP = 65001`）時自動安裝並切換為直接攔截字碼頁的官方 **Locale Remulator（`LRProc.exe`）**、寫入 Windows 11 `ja-JP` 清單檔，並於介面提供一鍵「開啟 Windows 地區設定」快速排錯按鈕。
 - **免轉區啟動 `exit code 3762504530`（`0xE0434352`）徹底修復（v2.10.6）**：解決官方 Locale Emulator 壓縮檔未單獨附帶 `LECommonLibrary.dll` 導致 `LEProc.exe` 觸發 .NET 執行期異常崩潰的問題；安裝與啟動時自動從 `LEInstaller.exe` 內嵌資源無介面萃取並補齊 `LECommonLibrary.dll` 與 `LEContextMenuHandler.dll`（現有舊安裝資料夾亦自動離線就地修復），同時強化 `LEProc.exe` 工作目錄隔離、擷取啟動 `stderr` 錯誤診斷、區分 64 位元直開錯誤訊息，並於偵測 `0xE0434352` 時自動修復重裝與重試。

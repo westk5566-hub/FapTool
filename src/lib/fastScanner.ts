@@ -205,7 +205,7 @@ export function quickDetectGameEngine(
   let maybeWolf = dirNamesLower.has('data');
   if (!maybeWolf) {
     for (const n of namesLower) {
-      if (n.endsWith('.wolf') || n === 'game.exe') {
+      if (n.endsWith('.wolf') || n === 'game.exe' || n === 'gamepro.exe') {
         maybeWolf = true;
         break;
       }
@@ -436,7 +436,7 @@ interface EntryCacheRecord {
 const ENTRY_CACHE = new Map<string, EntryCacheRecord>();
 
 function computeGameDataFingerprint(gameDir: string, scanJs: boolean): string {
-  const parts: string[] = [`scanJs:${scanJs ? 1 : 0}`];
+  const parts: string[] = [`parserVer:2`, `scanJs:${scanJs ? 1 : 0}`];
   const candidateDirs = [
     path.join(gameDir, 'data'),
     path.join(gameDir, 'www', 'data'),

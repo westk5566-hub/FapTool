@@ -268,7 +268,8 @@ function updateWorkflowStepper() {
   const gameLoaded = Boolean(LAST_SCAN_STATE.loaded && getCurrentGameDir());
   const allTranslated = gameLoaded && LAST_SCAN_STATE.total > 0 && LAST_SCAN_STATE.missing === 0;
   const hasAnyTranslated = gameLoaded && LAST_SCAN_STATE.cached > 0;
-  const patched = gameLoaded && LAST_SCAN_STATE.hasBackup;
+  const patched = gameLoaded && LAST_SCAN_STATE.hasBackup && hasAnyTranslated;
+  const hasArchiveBackupOnly = gameLoaded && LAST_SCAN_STATE.hasBackup && !hasAnyTranslated;
 
   if (m1) {
     if (gameLoaded) {
@@ -308,6 +309,8 @@ function updateWorkflowStepper() {
       m4.textContent = "已寫回並備份";
     } else if (hasAnyTranslated) {
       m4.textContent = "可寫回遊戲";
+    } else if (hasArchiveBackupOnly) {
+      m4.textContent = "已解包備份 · 待寫回";
     } else {
       m4.textContent = "尚未寫回";
     }
@@ -1220,7 +1223,7 @@ function openUsageGuideModal(chapterIdx = 0) {
   const ch = USAGE_GUIDE_CHAPTERS[safeIdx];
   const ver = (typeof UPDATE_STATE !== "undefined" && UPDATE_STATE && UPDATE_STATE.current_version)
     ? `v${UPDATE_STATE.current_version}`
-    : "v2.10.8";
+    : "v2.10.9";
 
   const navHtml = USAGE_GUIDE_CHAPTERS.map((c, idx) => `
     <button type="button" class="guide-tab ${idx === safeIdx ? "active" : ""}" data-guide-idx="${idx}" onclick="openUsageGuideModal(${idx})">${escapeHtml(c.tab)}</button>

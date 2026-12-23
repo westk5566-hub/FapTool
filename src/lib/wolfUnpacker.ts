@@ -374,6 +374,37 @@ export function normalizeUnpackedWolfLayout(gameDir: string): number {
     }
   }
 
+  // Case 3: WolfPro v1 `UberWolfCli -u` writes decrypted `.dat` files into `Data/unprotected/`
+  // (or `<root>/unprotected/`) instead of overwriting `Data/BasicData/*.dat` in-place.
+  const basicDataDir = path.join(dataDir, 'BasicData');
+  for (const unprotDir of [path.join(dataDir, 'unprotected'), path.join(root, 'unprotected')]) {
+    if (!fs.existsSync(unprotDir) || !fs.statSync(unprotDir).isDirectory()) continue;
+    if (!isInsideDir(root, unprotDir)) continue;
+    fs.mkdirSync(basicDataDir, { recursive: true });
+    for (const ent of fs.readdirSync(unprotDir, { withFileTypes: true })) {
+      if (!ent.isFile() || !/\.dat$/i.test(ent.name)) continue;
+      const srcFile = path.join(unprotDir, ent.name);
+      const dstFile = path.join(basicDataDir, ent.name);
+      if (!isInsideDir(root, srcFile) || !isInsideDir(root, dstFile)) continue;
+      const tmpDst = `${dstFile}.tmp.${process.pid}.${Date.now()}`;
+      fs.copyFileSync(srcFile, tmpDst);
+      fs.renameSync(tmpDst, dstFile);
+      try {
+        fs.unlinkSync(srcFile);
+      } catch {
+        // ignore
+      }
+      moves++;
+    }
+    try {
+      if (fs.readdirSync(unprotDir).length === 0) {
+        fs.rmdirSync(unprotDir);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   return moves;
 }
 
@@ -523,24 +554,51 @@ export async function unpackWolfGameArchives(
   const execTool = options.execToolFn ?? defaultExecTool;
   const timeoutMs = options.timeoutMs ?? 120_000;
 
-  // If already unpacked and user only wants to back up lingering .wolf archives (or nothing left to unpack)
+  // If already unpacked: move any lingering .wolf archives, and if BasicData/*.dat is still WolfPro-protected
+  // on Windows (e.g. from an earlier single-pass unpack when Data.wolf masked WolfPro detection), run unprotect pass.
   if (!initial.unpackedDataRequired) {
     const moved =
       backupArchives && initial.wolfArchives.length > 0
         ? backupUnpackedWolfArchives(root, initial.wolfArchives)
         : [];
-    const post = inspectWolfGame(root) || initial;
+    let normMoves = normalizeUnpackedWolfLayout(root);
+    let post = inspectWolfGame(root) || initial;
+    let unprotKey: string | undefined;
+    let usedTool: WolfUnpackToolKind | 'backup_only' | 'none' = moved.length > 0 ? 'backup_only' : 'none';
+
+    if (!options.archiveBackupOnly && platform === 'win32' && post.hasProtectedDatFiles) {
+      let uberExe = detectWolfUnpackTool(toolsDir, platform).uberwolf_path;
+      if (!uberExe) {
+        try {
+          const inst = await installWolfUnpackTool(toolsDir, 'UberWolfCli', fetchFn);
+          uberExe = inst.tool_path;
+        } catch {
+          uberExe = '';
+        }
+      }
+      const primaryExe = uberExe ? findPrimaryGameExe(root) : null;
+      if (uberExe && primaryExe) {
+        log(`WOLF RPG 自動解密：使用 UberWolfCli 解除 ${path.basename(primaryExe)} 的 WolfPro BasicData 保護...`);
+        const ru = await execTool(uberExe, ['-o', '-u', '-x', primaryExe], root, timeoutMs);
+        unprotKey = parseProtectionKeyFromOutput(`${ru.stdout}\n${ru.stderr}`);
+        normMoves += normalizeUnpackedWolfLayout(root);
+        post = inspectWolfGame(root) || post;
+        usedTool = 'UberWolfCli';
+      }
+    }
+
     return {
       ok: true,
-      already_unpacked: true,
-      tool_used: moved.length > 0 ? 'backup_only' : 'none',
+      already_unpacked: usedTool !== 'UberWolfCli',
+      tool_used: usedTool,
       map_count: post.mapFiles.length,
       db_count: post.dbFiles.length,
       has_common_event: Boolean(post.commonEventFile),
       archived_backups: moved,
-      normalized_moves: 0,
+      normalized_moves: normMoves,
       detected_encoding: post.detectedEncoding,
       version_hint: post.wolfVersionHint,
+      ...(unprotKey ? { protection_key: unprotKey } : {}),
     };
   }
 
@@ -646,7 +704,27 @@ export async function unpackWolfGameArchives(
     ? backupUnpackedWolfArchives(root, originalArchives)
     : [];
 
-  const finalInfo = inspectWolfGame(root) || verified;
+  // Two-pass WolfPro unprotect fix:
+  // When `<root>/Data.wolf` existed during Pass 1, `UberWolfCli` treated `<root>` as `m_dataAsFile = true`,
+  // which prevented `WolfPro` from seeing the newly extracted `Data/` key files and skipped `-u` / `-x`!
+  // Now that `<root>/Data.wolf` has been moved to `faptool_wolf_backup/archives/`, run Pass 2 if needed.
+  let postArchiveInfo = inspectWolfGame(root) || verified;
+  if (uberPath && (postArchiveInfo.hasProtectedDatFiles || postArchiveInfo.wolfArchives.length > 0)) {
+    const primaryExe = findPrimaryGameExe(root);
+    if (primaryExe) {
+      log(`WOLF RPG 自動解密：正在解除 WolfPro 資料表保護與內部封包 (${path.basename(primaryExe)})...`);
+      const rPass2 = await execTool(uberPath, ['-o', '-u', '-x', primaryExe], root, timeoutMs);
+      protectionKey = parseProtectionKeyFromOutput(`${rPass2.stdout}\n${rPass2.stderr}`) || protectionKey;
+      totalNormalizedMoves += normalizeUnpackedWolfLayout(root);
+      const afterPass2 = inspectWolfGame(root);
+      if (afterPass2 && backupArchives && afterPass2.wolfArchives.length > 0) {
+        archivedBackups.push(...backupUnpackedWolfArchives(root, afterPass2.wolfArchives));
+      }
+      postArchiveInfo = inspectWolfGame(root) || afterPass2 || postArchiveInfo;
+    }
+  }
+
+  const finalInfo = postArchiveInfo;
   log(
     `WOLF RPG 自動解包完成 [${toolUsed}]：共解出地圖 ${finalInfo.mapFiles.length} 個、資料庫 ${finalInfo.dbFiles.length} 個` +
       (archivedBackups.length > 0

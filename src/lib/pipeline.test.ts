@@ -1636,11 +1636,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.10.8 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.10.9 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.10.8');
-  assert.equal(APP_VERSION, '2.10.8');
+  assert.equal(pkg.version, '2.10.9');
+  assert.equal(APP_VERSION, '2.10.9');
   assert.equal(RUNTIME_VERSION, '2');
 
   const webUi = readModularWebUi();
@@ -6285,14 +6285,410 @@ test('v2.10.8 one-click external tunnel fixes: zero-DNS-poisoning guards, corrup
   assert.ok(remoteLibJs.includes('tunnel.phase === "error" && tunnel.error'));
 });
 
+test('v2.10.9 WOLF RPG v3.5 & WolfPro (GamePro.exe): LZ4 decompression/re-compression, ProV3 AES+SHA512 decryption, real FE FF FF FF DB schema, two-pass unpack, and Step 04 status', async () => {
+  const cryptoMod = await import('node:crypto');
+  const {
+    lz4CompressBlock,
+    lz4DecompressBlock,
+    wolfSha512Hex,
+    decodeWolfContainer,
+  } = await import('./wolfCodec');
+  const {
+    inspectWolfGame,
+    extractWolfEntries,
+    extractWolfTerms,
+    patchWolfGame,
+    restoreWolfGame,
+  } = await import('./wolfParser');
+  const { unpackWolfGameArchives } = await import('./wolfUnpacker');
 
+  // 1. LZ4 raw block round-trip across tiny (<13B), repetitive RLE, and multi-KB structured binary payloads
+  for (const sample of [
+    Buffer.alloc(0),
+    Buffer.from('short-lz4', 'utf8'),
+    Buffer.from('辺境のアレグリア・テスト会話データ！'.repeat(80), 'utf8'),
+    Buffer.concat([
+      cryptoMod.randomBytes(64),
+      Buffer.alloc(512, 0xaa),
+      Buffer.from('WOLF_V35_LZ4_PAYLOAD_'.repeat(120), 'utf8'),
+      cryptoMod.randomBytes(37),
+    ]),
+  ]) {
+    const compressed = lz4CompressBlock(sample);
+    const restored = lz4DecompressBlock(compressed, sample.length);
+    assert.equal(restored.equals(sample), true, `LZ4 round-trip failed for len=${sample.length}`);
+  }
 
+  // Helpers to build authentic WOLF RPG v3.5 binary files
+  const u32 = (n: number): Buffer => {
+    const b = Buffer.allocUnsafe(4);
+    b.writeUInt32LE(n >>> 0, 0);
+    return b;
+  };
+  const i32 = (n: number): Buffer => {
+    const b = Buffer.allocUnsafe(4);
+    b.writeInt32LE(n | 0, 0);
+    return b;
+  };
+  const wolfUtf8Str = (s: string): Buffer => {
+    const body = Buffer.from(s.replace(/\n/g, '\r\n'), 'utf8');
+    return Buffer.concat([u32(body.length + 1), body, Buffer.from([0x00])]);
+  };
+  const wolfV35Cmd = (intArgs: number[], strArgs: string[], v35Tail: number[] = [0x01, 0x00]): Buffer => {
+    const ints = Buffer.concat(intArgs.map((v) => i32(v)));
+    const strs = Buffer.concat(strArgs.map((s) => wolfUtf8Str(s)));
+    return Buffer.concat([
+      Buffer.from([intArgs.length]),
+      ints,
+      Buffer.from([0x00, strArgs.length]),
+      strs,
+      Buffer.from([0x00]), // normal command terminator (no move route)
+      Buffer.from([v35Tail.length, ...v35Tail]), // WOLF v3.5 trailing unknown bytes
+    ]);
+  };
+  const wrapLz4Payload = (header: Buffer, uncompressedBody: Buffer): Buffer => {
+    const comp = lz4CompressBlock(uncompressedBody);
+    return Buffer.concat([header, u32(uncompressedBody.length), u32(comp.length), comp]);
+  };
 
+  // Authentic WolfPro v3.5 (`ProV3`, `raw[1] = 0x50`, `raw[5] = 0x57`) encryptor matching `WolfDataDecrypt::decryptV3_5`
+  const encryptProV35Dat = (
+    plainWithoutMagic: Buffer,
+    staticSalt: string,
+    seedIndices: [number, number, number],
+  ): Buffer => {
+    const prefix143 = Buffer.alloc(143, 0x21);
+    prefix143[0] = 0x33;
+    prefix143[1] = 0x50; // WolfPro marker 'P'
+    prefix143[3] = 0x77;
+    prefix143[5] = 0x57; // ProV3 / WOLF v3.5
+    prefix143[6] = 0x42;
+    prefix143[7] = 0x19; // d0
+    prefix143[8] = 0x61;
+    prefix143[9] = 0x9c;
+    prefix143[11] = 0x2b; // d1
+    prefix143[12] = 0x44; // rng seed & salt byte
+    prefix143[13] = 0x5d; // d2
+    prefix143[14] = 0x3a;
 
+    const data = Buffer.concat([prefix143, plainWithoutMagic]);
 
+    // Step A (inverse of decrypt step 2): AES-128-CTR on [20 .. 20 + aesSize)
+    let msvcState = data[12] >>> 0;
+    const msvcNext = () => {
+      msvcState = (Math.imul(msvcState, 214013) + 2531011) >>> 0;
+      return (msvcState >>> 16) & 0x7fff;
+    };
+    let aesSize = data.length - 20;
+    const r1 = (msvcNext() % 126) + 200;
+    if (aesSize >= r1) {
+      const newSize = (msvcNext() % 126) + 200;
+      if (aesSize > newSize) aesSize = newSize;
+    }
 
+    const d0 = data[7];
+    const d1 = data[11];
+    const d2 = data[13];
+    const dynSalt = [
+      ((d0 + 2 * d1) % 0xf6) & 0xff,
+      (d2 ^ data[14]) & 0xff,
+      (d0 ^ data[12]) & 0xff,
+      (d0 + d2 - d1) & 0xff,
+    ].map((c) => (c !== 0 ? c : 1));
+    const hashHex = wolfSha512Hex(Buffer.concat([Buffer.from(dynSalt), Buffer.from(staticSalt, 'ascii')]));
+    const aesKey = Buffer.from(hashHex.slice(12, 28), 'ascii');
+    const aesIv = Buffer.from(hashHex.slice(73, 89), 'ascii');
+    if (aesSize > 0) {
+      const cipher = cryptoMod.createCipheriv('aes-128-ctr', aesKey, aesIv);
+      const encSlice = Buffer.concat([cipher.update(data.subarray(20, 20 + aesSize)), cipher.final()]);
+      encSlice.copy(data, 20);
+    }
 
+    // Step B (inverse of decrypt step 1): Xorshift stream XOR from offset 0x0A
+    let seedState = (((0x0b << 24) | (data[seedIndices[0]] << 16) | (data[seedIndices[1]] << 8) | data[seedIndices[2]]) >>> 0);
+    seedState = (seedState ^ (seedState << 11)) >>> 0;
+    seedState = (seedState ^ (seedState >>> 19)) >>> 0;
+    seedState = (seedState ^ (seedState << 7)) >>> 0;
+    let rn = seedState | 0;
+    for (let i = 0x0a; i < data.length; i++) {
+      const t = ((rn << 15) ^ rn) | 0;
+      const v1 = ((t >> 21) ^ t) | 0;
+      rn = ((v1 << 9) ^ v1) | 0;
+      data[i] = (data[i] ^ (rn % 0xf9)) & 0xff;
+    }
+    return data;
+  };
 
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-wolf35-'));
+  try {
+    const gameDir = path.join(tmpRoot, '辺境のアレグリア');
+    const basicDir = path.join(gameDir, 'Data', 'BasicData');
+    const mapDir = path.join(gameDir, 'Data', 'MapData');
+    fs.mkdirSync(basicDir, { recursive: true });
+    fs.mkdirSync(mapDir, { recursive: true });
+    fs.writeFileSync(path.join(gameDir, 'GamePro.exe'), Buffer.alloc(4096, 0x4d));
 
+    // A. Authentic WOLF v3.5 LZ4-compressed Map001.mps (25-byte header, byte[16] = 0x55 'U', version = 0x67)
+    const mapHeader = Buffer.alloc(25, 0);
+    Buffer.from('WOLFM\0', 'ascii').copy(mapHeader, 10);
+    mapHeader[16] = 0x55; // 'U' UTF-8 flag
+    mapHeader.writeUInt32LE(0x67, 20); // WOLF v3.5 map version
+    mapHeader[24] = 0x01;
 
+    const mapW = 4;
+    const mapH = 3;
+    const mapCommands = [
+      wolfV35Cmd([101], ['辺境の街アレグリアへようこそ！']),
+      wolfV35Cmd([102, 0x02], ['宿屋に泊まる', '遺跡を探索する']),
+      wolfV35Cmd([122, 1000000, 0x00], ['アレグリアの紋章']),
+      wolfV35Cmd([122, 1000001, 0x00], ['内部分岐モードA']), // protected via Command 112!
+      wolfV35Cmd([150, 2 << 4, 0, 0, 0, 0], ['第１章：辺境の旅立ち']), // PictureType::text === 2!
+      wolfV35Cmd([150, 0, 0, 0, 0, 0], ['Picture/stand_hero.png']), // file picture -> must skip!
+      wolfV35Cmd([300, 0, 0x20], ['会話表示コモン', '村長「この先の森には魔物が潜んでおるぞ。」']), // 300: skip [0], extract [1]!
+      wolfV35Cmd([210, 500001, 0x20], ['通常', '少女は静かに微笑みながら頷いた。']), // 210: skip short flag '通常', extract dialogue!
+    ];
+    const pageBuf = Buffer.concat([
+      Buffer.from([0x79]),
+      u32(0),
+      wolfUtf8Str('CharaChip/villager.png'),
+      Buffer.alloc(46, 0), // 4 graphic + 37 conditions + 4 movement + 1 flag
+      u32(0), // 0 page move routes
+      u32(mapCommands.length),
+      ...mapCommands,
+      u32(0), // commandEnd
+      Buffer.from([0, 0, 0, 0x7a]), // shadow + collision + 0x7A Page End
+    ]);
+    const eventBuf = Buffer.concat([
+      Buffer.from([0x6f]),
+      u32(1),
+      wolfUtf8Str('村長イベント'),
+      u32(2),
+      u32(1),
+      u32(1), // 1 page
+      u32(0),
+      pageBuf,
+      Buffer.from([0x70]), // 0x70 Event End
+    ]);
+    const mapBodyUncompressed = Buffer.concat([
+      u32(0), // tilesetId
+      u32(mapW),
+      u32(mapH),
+      u32(1), // eventsCount
+      Buffer.alloc(mapW * mapH * 12, 0), // 3-layer tile grid
+      eventBuf,
+      Buffer.from([0x66]), // 0x66 Map End
+    ]);
+    const origMapRaw = wrapLz4Payload(mapHeader, mapBodyUncompressed);
+    const mapFilePath = path.join(mapDir, 'Map001.mps');
+    fs.writeFileSync(mapFilePath, origMapRaw);
 
+    // B. WolfPro v3.5 encrypted + LZ4-compressed (0x93) CommonEvent.dat
+    const ceHeader = Buffer.from([0x00, 0x57, 0x00, 0x00, 0x4f, 0x4c, 0x55, 0x46, 0x43, 0x00, 0x93]);
+    const ceCmds = [
+      wolfV35Cmd([112, 1, 0], ['内部分岐モードA']), // StringCondition -> protects '内部分岐モードA' globally!
+      wolfV35Cmd([101], ['システム「冒険の記録を保存しました。」']),
+    ];
+    const singleCe = Buffer.concat([
+      Buffer.from([0x8e]),
+      u32(0), // event ID 0
+      Buffer.from([0x00]), // runCond
+      u32(0),
+      u32(0),
+      Buffer.from([0x00, 0x01]), // 0 int args, 1 str arg
+      wolfUtf8Str('会話表示コモン'),
+      u32(ceCmds.length),
+      ...ceCmds,
+      wolfUtf8Str('コモンメモ'),
+      Buffer.alloc(32, 0),
+      Buffer.from([0x92]),
+    ]);
+    const cePlain = wrapLz4Payload(ceHeader, Buffer.concat([u32(1), singleCe, Buffer.from([0x93])]));
+    const origCeEncrypted = encryptProV35Dat(cePlain.subarray(10), 'Commo2', [0, 3, 9]);
+    const ceFilePath = path.join(basicDir, 'CommonEvent.dat');
+    fs.writeFileSync(ceFilePath, origCeEncrypted);
+
+    // C. WolfPro v3.5 encrypted + LZ4-compressed (0xC4) DataBase.dat with authentic FE FF FF FF + 0x0001D4C0 type header
+    const dbHeader = Buffer.from([0x00, 0x57, 0x00, 0x00, 0x4f, 0x4c, 0x55, 0x46, 0x4d, 0x00, 0xc4]);
+    const dbBodyUncompressed = Buffer.concat([
+      u32(1), // 1 table type
+      Buffer.from([0xfe, 0xff, 0xff, 0xff]), // authentic 4-byte DAT_TYPE_SEPARATOR
+      u32(0x0001d4c0), // unknown1 === 120000 -> has extra WolfString before fieldTypes!
+      u32(3), // 1 int field + 2 string fields
+      wolfUtf8Str('アイテム設定メタ'),
+      u32(1000), // int column
+      u32(2000), // string column 0 (item name)
+      u32(2001), // string column 1 (description / asset path)
+      u32(2), // 2 rows
+      // Row 0
+      i32(10),
+      wolfUtf8Str('星霊のエリクサー'),
+      wolfUtf8Str('Picture/icon_elixir.png'), // asset path -> must skip!
+      // Row 1
+      i32(25),
+      wolfUtf8Str('黒鉄の大剣'),
+      wolfUtf8Str('辺境の鍛冶師が鍛え上げた重厚な両手剣。'),
+      Buffer.from([0xc1]),
+    ]);
+    const dbPlain = wrapLz4Payload(dbHeader, dbBodyUncompressed);
+    const origDbEncrypted = encryptProV35Dat(dbPlain.subarray(10), 'DBase4', [0, 3, 9]);
+    const dbFilePath = path.join(basicDir, 'DataBase.dat');
+    fs.writeFileSync(dbFilePath, origDbEncrypted);
+
+    // D. Authentic WOLF v3.5 Game.dat (`00 57 00 00 4F 4C 00 46 4D 55` + "0000-0000" + m_fileSize + offsets)
+    const gdMagic = Buffer.from([0x00, 0x57, 0x00, 0x00, 0x4f, 0x4c, 0x00, 0x46, 0x4d, 0x55]);
+    const gdStrings = [
+      wolfUtf8Str('辺境のアレグリア'), // Title (slot 0)
+      wolfUtf8Str('0000-0000'), // Magic verifier (slot 1)
+      ...Array.from({ length: 10 }, (_, idx) => wolfUtf8Str(idx === 1 ? 'Meiryo' : '')),
+    ];
+    const gdPrefix = Buffer.concat([
+      gdMagic,
+      u32(8),
+      Buffer.alloc(8, 0x11), // m_unknown1
+      u32(gdStrings.length),
+      ...gdStrings,
+    ]);
+    const gdTailPlaceholder = Buffer.concat([
+      u32(0), // m_fileSize (fileSize - 1)
+      u32(0), // m_unknownSize
+      u32(2), // wordCount = 2 (4 bytes)
+      Buffer.from([1, 0, 2, 0]),
+      u32(200), // m_intOffset1
+      u32(240), // m_intOffset2
+      Buffer.alloc(24, 0),
+    ]);
+    const origGameDat = Buffer.concat([gdPrefix, gdTailPlaceholder]);
+    const storedSizePos = gdPrefix.length;
+    origGameDat.writeUInt32LE(origGameDat.length - 1, storedSizePos);
+    const gdFilePath = path.join(basicDir, 'Game.dat');
+    fs.writeFileSync(gdFilePath, origGameDat);
+
+    // 2. Inspect must recognize WOLF v3 UTF-8 and protected BasicData files
+    const insp = inspectWolfGame(gameDir);
+    assert.ok(insp);
+    assert.equal(insp.detectedEncoding, 'utf8');
+    assert.equal(insp.wolfVersionHint, 'v3-utf8');
+    assert.equal(insp.hasProtectedDatFiles, true);
+
+    // 3. Extract must recover all Map, CommonEvent, DataBase, and Game.dat Japanese strings while protecting internal tokens
+    const entries = extractWolfEntries(gameDir);
+    const texts = entries.map((e) => e.text);
+    assert.ok(texts.includes('辺境の街アレグリアへようこそ！'));
+    assert.ok(texts.includes('宿屋に泊まる'));
+    assert.ok(texts.includes('遺跡を探索する'));
+    assert.ok(texts.includes('アレグリアの紋章'));
+    assert.ok(texts.includes('第１章：辺境の旅立ち'), 'PictureType::text (picType=2) must be extracted');
+    assert.ok(texts.includes('村長「この先の森には魔物が潜んでおるぞ。」'), 'Command 300 dialogue arg must be extracted');
+    assert.ok(texts.includes('少女は静かに微笑みながら頷いた。'), 'Command 210 dialogue arg must be extracted');
+    assert.ok(texts.includes('システム「冒険の記録を保存しました。」'), 'ProV3 encrypted + LZ4 CommonEvent.dat must be extracted');
+    assert.ok(texts.includes('星霊のエリクサー'), 'ProV3 encrypted + LZ4 DataBase.dat must be extracted');
+    assert.ok(texts.includes('黒鉄の大剣'));
+    assert.ok(texts.includes('辺境の鍛冶師が鍛え上げた重厚な両手剣。'));
+    assert.ok(texts.includes('辺境のアレグリア'));
+
+    // Strictly verify protected / internal / asset strings are NEVER extracted
+    assert.equal(texts.includes('内部分岐モードA'), false, 'Command 112 StringCondition literal must be protected');
+    assert.equal(texts.includes('会話表示コモン'), false, 'Command 300 target CommonEvent name must never be extracted');
+    assert.equal(texts.includes('通常'), false, 'Short CommonEvent mode flags must not be extracted');
+    assert.equal(texts.some((t) => t.includes('Picture/')), false, 'Asset paths must never be extracted');
+
+    const terms = extractWolfTerms(gameDir);
+    assert.ok(terms.includes('星霊のエリクサー'));
+    assert.ok(terms.includes('黒鉄の大剣'));
+
+    // 4. Patch must write UTF-8, re-compress LZ4 containers validly, and update Game.dat internal size & offsets
+    const trMap: Record<string, string> = {
+      '辺境の街アレグリアへようこそ！': '歡迎來到邊境之城阿雷格里亞！',
+      '宿屋に泊まる': '在旅館過夜',
+      '遺跡を探索する': '探索遺跡',
+      'アレグリアの紋章': '阿雷格里亞紋章',
+      '第１章：辺境の旅立ち': '第１章：邊境啟程',
+      '村長「この先の森には魔物が潜んでおるぞ。」': '村長「前方的森林裡潛伏著魔物喔。」',
+      '少女は静かに微笑みながら頷いた。': '少女靜靜地微笑著點了點頭。',
+      'システム「冒険の記録を保存しました。」': '系統「已儲存冒險紀錄。」',
+      '星霊のエリクサー': '星靈靈藥',
+      '黒鉄の大剣': '黑鐵大劍',
+      '辺境の鍛冶師が鍛え上げた重厚な両手剣。': '由邊境鐵匠千錘百鍊打造的厚重雙手劍。',
+      '辺境のアレグリア': '邊境的阿雷格里亞（繁體中文版）',
+    };
+    const pStats = patchWolfGame(gameDir, trMap, { createBackup: true, targetLang: '繁體中文' });
+    assert.equal(pStats.encoding_used, 'utf8');
+    assert.equal(pStats.files_modified, 4);
+    assert.equal(pStats.strings_replaced, 12);
+
+    // Verify patched files on disk are valid LZ4 WOLF v3.5 containers containing UTF-8 Traditional Chinese
+    const patchedMapDecoded = decodeWolfContainer(fs.readFileSync(mapFilePath), 'map');
+    assert.equal(patchedMapDecoded.wasLz4Compressed, true);
+    assert.ok(patchedMapDecoded.buf.includes(Buffer.from('歡迎來到邊境之城阿雷格里亞！', 'utf8')));
+    assert.ok(patchedMapDecoded.buf.includes(Buffer.from('村長「前方的森林裡潛伏著魔物喔。」', 'utf8')));
+    assert.ok(patchedMapDecoded.buf.includes(Buffer.from('会話表示コモン', 'utf8')), 'Target CommonEvent name must stay intact');
+
+    const patchedDbDecoded = decodeWolfContainer(fs.readFileSync(dbFilePath), 'database');
+    assert.equal(patchedDbDecoded.wasLz4Compressed, true);
+    assert.equal(patchedDbDecoded.wasEncrypted, false);
+    assert.ok(patchedDbDecoded.buf.includes(Buffer.from('星靈靈藥', 'utf8')));
+
+    // Verify Game.dat m_fileSize and m_intOffset1/2 shifted by exact title byte delta
+    const patchedGd = fs.readFileSync(gdFilePath);
+    const sizeDiff = patchedGd.length - origGameDat.length;
+    assert.notEqual(sizeDiff, 0);
+    const newStoredSizePos = storedSizePos + sizeDiff;
+    assert.equal(patchedGd.readUInt32LE(newStoredSizePos), patchedGd.length - 1);
+    assert.equal(patchedGd.readUInt32LE(newStoredSizePos + 16), 200 + sizeDiff);
+    assert.equal(patchedGd.readUInt32LE(newStoredSizePos + 20), 240 + sizeDiff);
+
+    // Re-extracting while patched must still read original Japanese entries from backup cleanly
+    const reEntries = extractWolfEntries(gameDir);
+    assert.equal(reEntries.length, entries.length);
+
+    // Restore must restore every encrypted & LZ4 file byte-for-byte
+    const rRes = restoreWolfGame(gameDir);
+    assert.equal(rRes.ok, true);
+    assert.equal(fs.readFileSync(mapFilePath).equals(origMapRaw), true);
+    assert.equal(fs.readFileSync(ceFilePath).equals(origCeEncrypted), true);
+    assert.equal(fs.readFileSync(dbFilePath).equals(origDbEncrypted), true);
+    assert.equal(fs.readFileSync(gdFilePath).equals(origGameDat), true);
+
+    // 5. Two-pass unpackWolfGameArchives test when <root>/Data.wolf masked WolfPro unprotect on Pass 1
+    const twoPassDir = path.join(tmpRoot, 'WolfProTwoPass');
+    const toolsDir = path.join(tmpRoot, 'tools');
+    fs.mkdirSync(path.join(toolsDir, 'UberWolf'), { recursive: true });
+    fs.writeFileSync(path.join(toolsDir, 'UberWolf', 'UberWolfCli.exe'), Buffer.alloc(20480, 0x4d));
+    fs.mkdirSync(twoPassDir, { recursive: true });
+    fs.writeFileSync(path.join(twoPassDir, 'GamePro.exe'), Buffer.alloc(4096, 0x4d));
+    fs.writeFileSync(path.join(twoPassDir, 'Data.wolf'), Buffer.from('DX\0\0dummy-archive'));
+
+    let execCalls = 0;
+    const unpackRes = await unpackWolfGameArchives(twoPassDir, toolsDir, {
+      platform: 'win32',
+      execToolFn: async (_exe, _args, cwd) => {
+        execCalls++;
+        const bd = path.join(cwd, 'Data', 'BasicData');
+        const md = path.join(cwd, 'Data', 'MapData');
+        if (execCalls === 1) {
+          // Pass 1 (`Data.wolf` still in root): unpacks Data/ with STILL-PROTECTED BasicData/DataBase.dat
+          fs.mkdirSync(bd, { recursive: true });
+          fs.mkdirSync(md, { recursive: true });
+          fs.writeFileSync(path.join(md, 'Map001.mps'), origMapRaw);
+          fs.writeFileSync(path.join(bd, 'DataBase.dat'), origDbEncrypted);
+        } else if (execCalls === 2) {
+          // Pass 2 (`Data.wolf` already moved to faptool_wolf_backup/archives/): writes unprotected output
+          const unprot = path.join(cwd, 'Data', 'unprotected');
+          fs.mkdirSync(unprot, { recursive: true });
+          fs.writeFileSync(path.join(unprot, 'DataBase.dat'), dbPlain);
+        }
+        return { stdout: 'Protection key: TEST-PRO-KEY', stderr: '', exitCode: 0 };
+      },
+    });
+    assert.equal(unpackRes.ok, true);
+    assert.equal(execCalls, 2, 'UberWolfCli must run a second pass after Data.wolf is moved aside when BasicData is still protected');
+    assert.equal(fs.readFileSync(path.join(twoPassDir, 'Data', 'BasicData', 'DataBase.dat')).equals(dbPlain), true);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  // 6. Verify Step 04 stepper in core.js requires hasAnyTranslated before marking patched
+  const coreJs = fs.readFileSync(path.resolve(process.cwd(), 'web_ui', 'js', 'core.js'), 'utf8');
+  assert.ok(coreJs.includes('const patched = gameLoaded && LAST_SCAN_STATE.hasBackup && hasAnyTranslated;'));
+  assert.ok(coreJs.includes('已解包備份 · 待寫回'));
+});
