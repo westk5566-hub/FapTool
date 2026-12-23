@@ -1669,6 +1669,9 @@ test('v2.10.8 release readiness: version alignment, Usage Guide chapters, and Gi
   assert.ok(workflow.includes('RELEASE_NOTES_INPUT'));
   assert.ok(workflow.includes('actions: write'));
   assert.ok(workflow.includes('Prune Previous GitHub Releases, Tags & Old Artifacts'));
+  assert.ok(workflow.includes('Free GitHub Actions Artifact & Cache Storage Quota'));
+  assert.equal(workflow.includes('actions/upload-artifact'), false);
+  assert.ok(workflow.includes('github.rest.actions.deleteArtifact'));
   assert.ok(workflow.includes('github.rest.repos.deleteRelease'));
   assert.ok(workflow.includes('github.rest.git.deleteRef'));
 
@@ -4956,6 +4959,7 @@ test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedR
 
     const resX86 = await launchGameWithLocaleEmulator(x86GameDir, toolsDir, {
       platform: 'win32',
+      systemAcp: 1252,
       spawnFn: mockSpawn,
     });
     assert.equal(resX86.ok, true);
@@ -4973,6 +4977,7 @@ test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedR
     // 8. launchGameWithLocaleEmulator: x64 launches directly without invoking 32-bit LEProc.exe
     const resX64 = await launchGameWithLocaleEmulator(x64GameDir, toolsDir, {
       platform: 'win32',
+      systemAcp: 1252,
       spawnFn: mockSpawn,
     });
     assert.equal(resX64.ok, true);
@@ -4990,6 +4995,7 @@ test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedR
     const callsBeforeRetry = fetchCalls;
     const resRecovered = await launchGameWithLocaleEmulator(x86GameDir, toolsDir, {
       platform: 'win32',
+      systemAcp: 1252,
       fetchFn: fakeLeFetch,
       spawnFn: async () => {
         retryAttempt++;
@@ -5015,6 +5021,7 @@ test('v2.10.4 Locale Emulator execution audit: PE x86/x64 detection, IsAdvancedR
       () =>
         launchGameWithLocaleEmulator(x86GameDir, toolsDir, {
           platform: 'win32',
+          systemAcp: 1252,
           spawnFn: async () => {
             throw new Error('啟動程式異常結束 (exit code 1)');
           },

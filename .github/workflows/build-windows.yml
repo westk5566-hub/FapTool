@@ -45,6 +45,63 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Free GitHub Actions Artifact & Cache Storage Quota
+        uses: actions/github-script@v7
+        continue-on-error: true
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            let deletedArtifacts = 0;
+            try {
+              const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, {
+                owner,
+                repo,
+                per_page: 100,
+              });
+              for (const art of artifacts) {
+                try {
+                  await github.rest.actions.deleteArtifact({
+                    owner,
+                    repo,
+                    artifact_id: art.id,
+                  });
+                  deletedArtifacts++;
+                  core.info(`Deleted workflow artifact: ${art.name} (#${art.id})`);
+                } catch (err) {
+                  core.warning(`Could not delete artifact ${art.name} (#${art.id}): ${err.message}`);
+                }
+              }
+            } catch (err) {
+              core.warning(`Artifact list skipped: ${err.message}`);
+            }
+
+            let deletedCaches = 0;
+            try {
+              const cacheResp = await github.rest.actions.getActionsCacheList({
+                owner,
+                repo,
+                per_page: 100,
+              });
+              const caches = (cacheResp && cacheResp.data && cacheResp.data.actions_caches) || [];
+              for (const c of caches) {
+                try {
+                  await github.rest.actions.deleteActionsCacheById({
+                    owner,
+                    repo,
+                    cache_id: c.id,
+                  });
+                  deletedCaches++;
+                  core.info(`Deleted Actions cache: ${c.key} (#${c.id})`);
+                } catch (err) {
+                  core.warning(`Could not delete cache ${c.id}: ${err.message}`);
+                }
+              }
+            } catch (err) {
+              core.warning(`Cache cleanup skipped: ${err.message}`);
+            }
+
+            core.info(`Freed repo Actions storage: removed ${deletedArtifacts} artifact(s) and ${deletedCaches} cache(s).`);
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
@@ -177,17 +234,7 @@ jobs:
             Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $notesMd -Encoding UTF8
           }
 
-      - name: Upload Build Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: FapTool-Windows-x64-Portable-v${{ steps.ver.outputs.version }}
-          path: |
-            release/FapTool-v*-win-x64-portable.zip
-            release/faptool-core-v*.zip
-            release/update-manifest.json
-            release/SHA256SUMS.txt
-          retention-days: 30
-
+      # Publish directly from runner disk to GitHub Releases (does NOT consume GitHub Actions Artifact storage quota)
       - name: Publish GitHub Release (Downloadable Portable & Auto-Update Assets)
         uses: softprops/action-gh-release@v2
         with:
@@ -298,7 +345,7 @@ jobs:
               }
             }
 
-            // Prune older FapTool portable build artifacts from earlier workflow runs
+            // Prune all workflow build artifacts in this repo (release assets live permanently on GitHub Releases)
             let deletedArtifacts = 0;
             try {
               const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, {
@@ -307,9 +354,6 @@ jobs:
                 per_page: 100,
               });
               for (const art of artifacts) {
-                if (!/^FapTool-Windows-x64-Portable-v/i.test(art.name)) continue;
-                if (art.workflow_run && art.workflow_run.id === context.runId) continue;
-                if ([...keptTags].some((tag) => art.name === `FapTool-Windows-x64-Portable-${tag}`)) continue;
                 try {
                   await github.rest.actions.deleteArtifact({
                     owner,

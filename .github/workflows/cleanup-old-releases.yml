@@ -140,6 +140,7 @@ jobs:
               }
             }
 
+            let deletedCaches = 0;
             if (deleteOldArtifacts) {
               const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, {
                 owner,
@@ -147,10 +148,8 @@ jobs:
                 per_page: 100,
               });
               for (const art of artifacts) {
-                if (!/^FapTool-Windows-x64-Portable-v/i.test(art.name)) continue;
-                if ([...keptTags].some((tag) => art.name === `FapTool-Windows-x64-Portable-${tag}`)) continue;
                 if (dryRun) {
-                  core.info(`[DRY RUN] Would delete artifact: ${art.name}`);
+                  core.info(`[DRY RUN] Would delete artifact: ${art.name} (#${art.id})`);
                 } else {
                   try {
                     await github.rest.actions.deleteArtifact({
@@ -159,11 +158,39 @@ jobs:
                       artifact_id: art.id,
                     });
                     deletedArtifacts++;
-                    core.info(`Deleted artifact: ${art.name}`);
+                    core.info(`Deleted artifact: ${art.name} (#${art.id})`);
                   } catch (err) {
                     core.warning(`Failed to delete artifact ${art.name}: ${err.message}`);
                   }
                 }
+              }
+
+              try {
+                const cacheResp = await github.rest.actions.getActionsCacheList({
+                  owner,
+                  repo,
+                  per_page: 100,
+                });
+                const caches = (cacheResp && cacheResp.data && cacheResp.data.actions_caches) || [];
+                for (const c of caches) {
+                  if (dryRun) {
+                    core.info(`[DRY RUN] Would delete Actions cache: ${c.key} (#${c.id})`);
+                  } else {
+                    try {
+                      await github.rest.actions.deleteActionsCacheById({
+                        owner,
+                        repo,
+                        cache_id: c.id,
+                      });
+                      deletedCaches++;
+                      core.info(`Deleted Actions cache: ${c.key} (#${c.id})`);
+                    } catch (err) {
+                      core.warning(`Failed to delete cache ${c.id}: ${err.message}`);
+                    }
+                  }
+                }
+              } catch (err) {
+                core.warning(`Skipping Actions cache cleanup: ${err.message}`);
               }
             }
 
@@ -174,5 +201,6 @@ jobs:
                 `處理舊版 Release：${dryRun ? toDelete.length : deletedReleases} 個`,
                 `清理舊版 Git Tag：${deletedTags} 個`,
                 `清理舊版 Artifacts：${deletedArtifacts} 個`,
+                `清理 Actions Caches：${deletedCaches} 個`,
               ]);
             await core.summary.write();
