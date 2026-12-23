@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Express, Request, Response } from 'express';
 
-import { extractAdvTerms, inspectAdvGame } from '../lib/advParser';
+import { extractAdvTerms, inspectAdvGame, needsAdvRepatch } from '../lib/advParser';
 import { type AppConfig, loadConfig, loadGameProfile, saveConfig, saveGameProfile } from '../lib/configManager';
 import {
   fastBrowseDirectory,
@@ -285,6 +285,7 @@ export function registerFsAndScanRoutes(app: Express, ctx: ServerContext): void 
                 xp3_script_count: advInfo.xp3ScriptCount,
                 unpacked_rpy_required: Boolean(advInfo.unpackedRpyRequired),
                 patch_xp3_exists: advInfo.patchXp3Exists,
+                needs_repatch: needsAdvRepatch(gameDir),
               },
             }
           : {}),
@@ -330,6 +331,7 @@ export function registerFsAndScanRoutes(app: Express, ctx: ServerContext): void 
         failed_in_db: summary.failedCount,
         polluted_cleaned: summary.pollutedCleaned,
         has_backup: hasBak,
+        needs_repatch: advInfo ? needsAdvRepatch(gameDir) : false,
         game_profile: isolatedProfile,
       });
     } catch (err) {

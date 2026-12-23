@@ -499,18 +499,57 @@ export interface CommercialLocaleFixResult {
   created_files: string[];
 }
 
+export const KIRIKIRI_AFTERINIT2_TJS_NAME = 'afterinit2.tjs';
+
+export interface KiriKiriOverrideTjsOptions {
+  /**
+   * Relative storage mount paths (relative to `System.exePath`) to push to the top of
+   * KiriKiri's LIFO `Storages.addAutoPath` search list (e.g. `["patch.xp3>", "patch.xp3>scenario/", "scenario/"]`).
+   */
+  autoPathMounts?: string[];
+}
+
 /**
- * Generates a defensive KiriKiri2 / KiriKiri-Z `Override.tjs` that configures
- * Unicode Traditional Chinese fonts across KAG message layers without ever crashing
- * custom commercial forks (Lilith / Miel / Black Lilith / Milk Factory).
+ * Generates a defensive KiriKiri2 / KiriKiri-Z `Override.tjs` / `afterinit2.tjs` that:
+ * 1. Pushes FapTool's translated `patch*.xp3` (including script subdirectories like `scenario/`, `scn/`)
+ *    or unpacked loose script folders to the very top of KiriKiri's LIFO `Storages.addAutoPath` list.
+ * 2. Configures Unicode Traditional Chinese fonts (`Microsoft JhengHei`) across KAG message layers
+ *    both immediately AND via a self-removing one-shot `System.addContinuousHandler` callback so fonts
+ *    apply cleanly even when `Override.tjs` executes before `global.kag = new KAGWindow()`.
  */
-export function buildKiriKiriTcFontOverrideTjs(): string {
+export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptions = {}): string {
+  const mounts = (options.autoPathMounts || [])
+    .map((m) => m.replace(/\\/g, '/').replace(/^\/+/, '').trim())
+    .filter((m) => m.length > 0 && !/["\r\n]/.test(m));
+
+  const autoPathLines: string[] = [];
+  if (mounts.length > 0) {
+    autoPathLines.push(
+      '  if (typeof Storages !== "undefined" && typeof System !== "undefined" && typeof Storages.addAutoPath !== "undefined") {',
+    );
+    for (const m of mounts) {
+      const archiveName = m.includes('>') ? m.slice(0, m.indexOf('>')) : '';
+      if (archiveName) {
+        autoPathLines.push(
+          `    try { if (Storages.isExistentStorage(System.exePath + "${archiveName}")) Storages.addAutoPath(System.exePath + "${m}"); } catch (e) {}`,
+        );
+      } else {
+        autoPathLines.push(
+          `    try { Storages.addAutoPath(System.exePath + "${m}"); } catch (e) {}`,
+        );
+      }
+    }
+    autoPathLines.push('  }');
+  }
+
   return [
-    '// FapTool Traditional Chinese Font & Locale Compatibility Override (UTF-16LE BOM)',
-    '// Safe for KiriKiri2 / KiriKiri-Z / Lilith / Miel / commercial KAG3 titles.',
+    '// FapTool Traditional Chinese Font, AutoPath Priority & Locale Compatibility Override (UTF-16LE BOM)',
+    '// Safe for KiriKiri2 / KiriKiri-Z / Lilith / Black Lilith / Miel / commercial KAG3 titles.',
     'try {',
+    ...autoPathLines,
     '  var __ft_tcFont = "Microsoft JhengHei";',
-    '  if (typeof kag !== "undefined" && kag !== null) {',
+    '  var __ft_applyKagTcFonts = function() {',
+    '    if (!(typeof kag !== "undefined" && kag !== null)) return false;',
     '    if (typeof kag.chDefaultFace !== "undefined") kag.chDefaultFace = __ft_tcFont;',
     '    if (typeof kag.defaultFace !== "undefined") kag.defaultFace = __ft_tcFont;',
     '    var __ft_applyLayerFont = function(layers) {',
@@ -522,6 +561,7 @@ export function buildKiriKiriTcFontOverrideTjs(): string {
     '          if (typeof ml.userFace !== "undefined") ml.userFace = __ft_tcFont;',
     '          if (typeof ml.defaultFace !== "undefined") ml.defaultFace = __ft_tcFont;',
     '          if (typeof ml.font !== "undefined" && ml.font !== null) {',
+    '            try { if (typeof ml.font.unmapPrerenderedFont !== "undefined") ml.font.unmapPrerenderedFont(); } catch (e) {}',
     '            ml.font.face = __ft_tcFont;',
     '          }',
     '        } catch (e) {}',
@@ -536,6 +576,21 @@ export function buildKiriKiriTcFontOverrideTjs(): string {
     '          kag.historyLayer.font.face = __ft_tcFont;',
     '        }',
     '      } catch (e) {}',
+    '    }',
+    '    return true;',
+    '  };',
+    '  if (!__ft_applyKagTcFonts()) {',
+    '    if (typeof System !== "undefined" && typeof System.addContinuousHandler !== "undefined") {',
+    '      var __ft_ticks = 0;',
+    '      var __ft_deferredFontHook = function() {',
+    '        __ft_ticks++;',
+    '        var done = false;',
+    '        try { done = __ft_applyKagTcFonts(); } catch (e) { done = true; }',
+    '        if (done || __ft_ticks >= 120) {',
+    '          try { System.removeContinuousHandler(__ft_deferredFontHook); } catch (e) {}',
+    '        }',
+    '      };',
+    '      try { System.addContinuousHandler(__ft_deferredFontHook); } catch (e) {}',
     '    }',
     '  }',
     '} catch (e) {}',

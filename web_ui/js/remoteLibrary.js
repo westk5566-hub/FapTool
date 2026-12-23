@@ -1103,15 +1103,28 @@ async function refreshLibrary() {
       const loadBtnHtml = isUnityWebGl || !g.exists
         ? ""
         : `<button type="button" class="btn btn-sm" onclick='loadLibraryGame(${jsAttr(g.game_dir)})' data-tip="切換工作台至此遊戲並載入其獨立快取與術語表">載入</button>`;
+      const cachedCnt = Number(g.cached_count || 0);
+      const hasPatched = Boolean(g.has_patched !== undefined ? g.has_patched : g.has_backup);
+      const needsRepatch = Boolean(g.needs_repatch);
+      const patchBadgeHtml = isUnityWebGl || !g.exists || cachedCnt <= 0
+        ? ""
+        : hasPatched && needsRepatch
+          ? `<div class="meta-line" style="margin-top:2px"><span class="status-dot-warn">補丁待升級</span></div>`
+          : hasPatched
+            ? `<div class="meta-line" style="margin-top:2px"><span class="status-dot-ok">已寫回繁體</span></div>`
+            : `<div class="meta-line" style="margin-top:2px"><span class="status-dot-warn">尚未寫回</span></div>`;
+      const patchBtnHtml = !isUnityWebGl && g.exists && cachedCnt > 0 && (!hasPatched || needsRepatch)
+        ? `<button type="button" class="btn btn-ok btn-sm" onclick='patchLibraryGame(${jsAttr(g.game_dir)})' data-tip="${needsRepatch ? "一鍵升級 KiriKiri 補丁為封包原地寫回與多路徑掛載格式" : "將已翻譯快取寫回遊戲檔案，使遊戲內載入繁體中文"}">${needsRepatch ? "更新補丁" : "寫回"}</button>`
+        : "";
       const statCellHtml = isUnityWebGl
         ? `<div>Unity WebGL</div><div class="meta-line" style="margin-top:2px">雲端遊玩</div>`
         : isTyrano
-          ? `<div>${g.cached_count || 0} 句</div><div class="meta-line" style="margin-top:2px">HTML5 雲端</div>`
+          ? `<div>${cachedCnt} 句</div><div class="meta-line" style="margin-top:2px">HTML5 雲端</div>${patchBadgeHtml}`
           : isWolf
-            ? `<div>${g.cached_count || 0} 句</div><div class="meta-line" style="margin-top:2px">WOLF 本機遊玩</div>`
+            ? `<div>${cachedCnt} 句</div><div class="meta-line" style="margin-top:2px">WOLF 本機遊玩</div>${patchBadgeHtml}`
             : isDesktopAdv
-              ? `<div>${g.cached_count || 0} 句</div><div class="meta-line" style="margin-top:2px">桌面本機遊玩</div>`
-              : `<div>${g.cached_count || 0} 句</div><div class="meta-line" style="margin-top:2px">存檔 ${saveCount} 筆</div>`;
+              ? `<div>${cachedCnt} 句</div><div class="meta-line" style="margin-top:2px">桌面本機遊玩</div>${patchBadgeHtml}`
+              : `<div>${cachedCnt} 句</div><div class="meta-line" style="margin-top:2px">存檔 ${saveCount} 筆</div>${patchBadgeHtml}`;
       tr.innerHTML = `
         <td class="lib-td-cover">${coverHtml}</td>
         <td>${titleHtml}</td>
@@ -1120,6 +1133,7 @@ async function refreshLibrary() {
         <td class="lib-td-actions">
           <div class="row" style="gap:6px">
             ${playBtnHtml}
+            ${patchBtnHtml}
             ${loadBtnHtml}
             ${dlBtn}
             <button type="button" class="btn btn-sm" onclick='pickLocalCover(${jsAttr(g.id)})' data-tip="從本機上傳自訂封面圖片">封面</button>

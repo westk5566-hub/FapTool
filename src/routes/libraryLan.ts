@@ -7,9 +7,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Express, Request, Response } from 'express';
 
-import { inspectAdvGame, isAdvEngine } from '../lib/advParser';
+import { hasAdvBackup, inspectAdvGame, isAdvEngine, needsAdvRepatch } from '../lib/advParser';
 import { getCachePath } from '../lib/cache';
-import { type AppConfig, loadConfig, saveConfig } from '../lib/configManager';
+import { type AppConfig, loadConfig, loadGameProfile, saveConfig } from '../lib/configManager';
 import { renderPlayShellHtml, renderPortalHtml } from '../lib/lanPortal';
 import { detectEngine, findWebRoot } from '../lib/library';
 import {
@@ -31,7 +31,7 @@ import {
   renderServablePluginsJs,
 } from '../lib/pluginsConfig';
 import { renderQolPluginJs } from '../lib/qolPlugin';
-import { detectRpgmEngine, findDataDir } from '../lib/rpgmParser';
+import { detectRpgmEngine, findDataDir, hasBackupDir } from '../lib/rpgmParser';
 import {
   deleteSaveSlot,
   listSaveSlots,
@@ -41,7 +41,7 @@ import {
   writeSaveSlot,
 } from '../lib/saveSync';
 import { inspectUnityWebGlGame, isUnityWebGlEngine } from '../lib/unityParser';
-import { inspectWolfGame, isWolfEngine } from '../lib/wolfParser';
+import { hasWolfPatchedFiles, inspectWolfGame, isWolfEngine } from '../lib/wolfParser';
 import type { ServerContext } from '../server/context';
 
 const STATIC_GAME_MEDIA_RE = /\.(png|jpg|jpeg|webp|gif|ogg|m4a|mp3|wav|woff|woff2|ttf|otf|rpgmvp|rpgmvo|ogg_|png_)$/i;
@@ -49,16 +49,41 @@ const STATIC_GAME_MEDIA_RE = /\.(png|jpg|jpeg|webp|gif|ogg|m4a|mp3|wav|woff|woff
 export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): void {
   // ---- Game Library & Covers ----
   app.get('/api/library', (_req: Request, res: Response) => {
+    const cfg = loadConfig(ctx.configPath);
+    const defaultLang = String(cfg.target_lang || '繁體中文').trim();
     const games = ctx.library.listGames().map((g) => {
       let save_count = 0;
+      let has_backup = Boolean(g.has_backup);
+      let has_patched = Boolean(g.has_backup);
+      let needs_repatch = false;
+      let cached_count = Number(g.cached_count || 0);
       if (g.exists && g.game_dir) {
         try {
           save_count = listSaveSlots(g.game_dir).slots.length;
         } catch {
           save_count = 0;
         }
+        if (!isUnityWebGlEngine(g.engine)) {
+          try {
+            has_backup = ctx.hasAnyBackup(g.game_dir);
+            has_patched = isWolfEngine(g.engine)
+              ? hasWolfPatchedFiles(g.game_dir)
+              : isAdvEngine(g.engine)
+                ? hasAdvBackup(g.game_dir)
+                : hasBackupDir(g.game_dir);
+            needs_repatch = g.engine === 'KiriKiri' ? needsAdvRepatch(g.game_dir) : false;
+            const cachePath = getCachePath(g.game_dir);
+            if (fs.existsSync(cachePath)) {
+              const prof = loadGameProfile(g.game_dir);
+              const lang = String(prof.target_lang || defaultLang || '繁體中文').trim();
+              cached_count = ctx.getGameCache(g.game_dir).countValid(lang);
+            }
+          } catch {
+            // keep stored fallback values
+          }
+        }
       }
-      return { ...g, save_count };
+      return { ...g, cached_count, has_backup, has_patched, needs_repatch, save_count };
     });
     res.json({ games });
   });

@@ -333,6 +333,11 @@ export function hasWolfBackup(gameDir: string): boolean {
   return fs.existsSync(path.join(root, WOLF_BACKUP_DIR_NAME, WOLF_MANIFEST_NAME));
 }
 
+export function hasWolfPatchedFiles(gameDir: string): boolean {
+  const manifest = readWolfBackupManifest(path.resolve(gameDir));
+  return Boolean(manifest && manifest.patchedFiles.length > 0);
+}
+
 function readOriginalWolfFile(rootDir: string, filePath: string): Buffer {
   const rel = path.relative(rootDir, filePath).replace(/\\/g, '/');
   const bakFile = path.join(rootDir, WOLF_BACKUP_DIR_NAME, 'files', rel);

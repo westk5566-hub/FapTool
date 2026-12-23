@@ -1636,11 +1636,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.10.9 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.10.10 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.10.9');
-  assert.equal(APP_VERSION, '2.10.9');
+  assert.equal(pkg.version, '2.10.10');
+  assert.equal(APP_VERSION, '2.10.10');
   assert.equal(RUNTIME_VERSION, '2');
 
   const webUi = readModularWebUi();
@@ -3480,7 +3480,7 @@ test('ADV nukige engines (KiriKiri + XP3, TyranoScript, RenPy, Artemis): extract
     // Restore removes patch.xp3 and restores original loose .ks
     const krRestore = restoreAdvGame(krDir);
     assert.equal(krRestore.ok, true);
-    assert.equal(krRestore.files_restored, 1);
+    assert.equal(krRestore.files_restored, 2);
     assert.ok(krRestore.removed_archives >= 1);
     assert.equal(fs.existsSync(path.join(krDir, 'patch.xp3')), false);
     assert.ok(fs.readFileSync(path.join(krDir, 'data', 'first.ks'), 'utf8').includes('はい、従います'));
@@ -6692,3 +6692,366 @@ test('v2.10.9 WOLF RPG v3.5 & WolfPro (GamePro.exe): LZ4 decompression/re-compre
   assert.ok(coreJs.includes('const patched = gameLoaded && LAST_SCAN_STATE.hasBackup && hasAnyTranslated;'));
   assert.ok(coreJs.includes('已解包備份 · 待寫回'));
 });
+
+test('v2.10.10 Commercial KiriKiri2 / Black Lilith (LBK-30068): v2.30 40-byte minor-header XP3 lossless in-place append-patching, multi-path deduplicated patch.xp3, AutoPath + deferred font Override.tjs/afterinit2.tjs, CJK bracket guard, encrypted-XP3 loose scenario mirror, and pre-launch unpatched/v1-repatch guard', async () => {
+  const cryptoMod = await import('node:crypto');
+  const zlibMod = await import('node:zlib');
+  const expressMod = (await import('express')).default;
+  const { XP3_MAGIC, computeAdler32, extractXp3EntryBytes, inspectXp3Archive, writeXp3Archive } =
+    await import('./xp3Archive');
+  const {
+    ADV_BACKUP_DIR_NAME,
+    CURRENT_ADV_PATCH_VERSION,
+    hasAdvBackup,
+    inspectAdvGame,
+    needsAdvRepatch,
+  } = await import('./advParser');
+  const { registerLibraryAndLanRoutes } = await import('../routes/libraryLan');
+  const { registerTranslateAndPatchRoutes } = await import('../routes/translatePatch');
+  const { createServerContext } = await import('../server/context');
+
+  const sha256File = (p: string): string =>
+    cryptoMod.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+
+  /**
+   * Builds a KiriKiri2 v2.30+ 40-byte minor-header XP3 archive (offset 11 == 0x17, continueFlag 0x80 at byte 23,
+   * real index offset at byte 32) — matching commercial Black Lilith / Lilith XP3 packages.
+   */
+  const writeXp3V230MinorHeader = (
+    outPath: string,
+    files: Array<{ name: string; data: Buffer }>,
+  ): void => {
+    const header = Buffer.alloc(40, 0);
+    XP3_MAGIC.copy(header, 0);
+    header.writeBigUInt64LE(0x17n, 11); // minorHeader offset = 23
+    header.writeUInt32LE(1, 19); // minorVersion = 1
+    header.writeUInt8(0x80, 23); // TVP_XP3_INDEX_CONTINUE
+    header.writeBigUInt64LE(0n, 24); // indexSize hint
+
+    const chunks: Buffer[] = [header];
+    let cursor = 40;
+    const idxParts: Buffer[] = [];
+
+    for (const f of files) {
+      const deflated = zlibMod.deflateSync(f.data, { level: 6 });
+      const dataOffset = cursor;
+      chunks.push(deflated);
+      cursor += deflated.length;
+
+      const nameUtf16 = Buffer.from(f.name, 'utf16le');
+      const infoLen = 22 + nameUtf16.length;
+      const info = Buffer.alloc(12 + infoLen);
+      info.write('info', 0, 'latin1');
+      info.writeBigUInt64LE(BigInt(infoLen), 4);
+      info.writeUInt32LE(0, 12);
+      info.writeBigUInt64LE(BigInt(f.data.length), 16);
+      info.writeBigUInt64LE(BigInt(deflated.length), 24);
+      info.writeUInt16LE(f.name.length, 32);
+      nameUtf16.copy(info, 34);
+
+      const segm = Buffer.alloc(40);
+      segm.write('segm', 0, 'latin1');
+      segm.writeBigUInt64LE(28n, 4);
+      segm.writeUInt32LE(1, 12);
+      segm.writeBigUInt64LE(BigInt(dataOffset), 16);
+      segm.writeBigUInt64LE(BigInt(f.data.length), 24);
+      segm.writeBigUInt64LE(BigInt(deflated.length), 32);
+
+      const adlr = Buffer.alloc(16);
+      adlr.write('adlr', 0, 'latin1');
+      adlr.writeBigUInt64LE(4n, 4);
+      adlr.writeUInt32LE(computeAdler32(f.data), 12);
+
+      const body = Buffer.concat([info, segm, adlr]);
+      const fileHdr = Buffer.alloc(12);
+      fileHdr.write('File', 0, 'latin1');
+      fileHdr.writeBigUInt64LE(BigInt(body.length), 4);
+      idxParts.push(fileHdr, body);
+    }
+
+    const rawIdx = Buffer.concat(idxParts);
+    const compIdx = zlibMod.deflateSync(rawIdx, { level: 6 });
+    const indexOffset = cursor;
+
+    const idxPrefix = Buffer.alloc(17);
+    idxPrefix.writeUInt8(1, 0);
+    idxPrefix.writeBigUInt64LE(BigInt(compIdx.length), 1);
+    idxPrefix.writeBigUInt64LE(BigInt(rawIdx.length), 9);
+
+    header.writeBigUInt64LE(BigInt(indexOffset), 32);
+    chunks.push(idxPrefix, compIdx);
+    fs.writeFileSync(outPath, Buffer.concat(chunks));
+  };
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-krkr-v21010-'));
+  const prevDataDirEnv = process.env.FAPTOOL_DATA_DIR;
+  try {
+    // ---- Part 1: Commercial unencrypted KiriKiri2 (`LBK-30068` layout: data.xp3 + v2.30 scn.xp3 + official patch.xp3) ----
+    const lbkDir = path.join(tmpRoot, 'LBK-30068');
+    fs.mkdirSync(lbkDir, { recursive: true });
+    fs.writeFileSync(path.join(lbkDir, 'LBK-30068.exe'), Buffer.alloc(4096, 0x4d));
+
+    const dataXp3Path = path.join(lbkDir, 'data.xp3');
+    const scnXp3Path = path.join(lbkDir, 'scn.xp3');
+    const devPatchXp3Path = path.join(lbkDir, 'patch.xp3');
+
+    writeXp3Archive(dataXp3Path, [
+      {
+        name: 'system/Config.tjs',
+        data: Buffer.from('System.title = "対魔忍ユキカゼ Animation";\r\n', 'utf8'),
+      },
+    ]);
+    writeXp3V230MinorHeader(scnXp3Path, [
+      {
+        name: 'scenario/01_01.ks',
+        data: Buffer.from(
+          '*start\r\n[cm]\r\n雪風「任務を開始するわよ！」[l][r]\r\n秋山達郎は頷いた。[p]\r\n',
+          'utf8',
+        ),
+      },
+      {
+        name: 'scenario/01_02.ks',
+        data: Buffer.from('*s2\r\n古いパッチ前のセリフ[p]\r\n', 'utf8'),
+      },
+    ]);
+    // Official developer patch.xp3 overrides scenario/01_02.ks — must have HIGHER priority than scn.xp3!
+    writeXp3Archive(devPatchXp3Path, [
+      {
+        name: 'scenario/01_02.ks',
+        data: Buffer.from('*s2\r\n公式修正版パッチのセリフ[p]\r\n', 'utf8'),
+      },
+    ]);
+
+    const origDataSha = sha256File(dataXp3Path);
+    const origScnSha = sha256File(scnXp3Path);
+    const origDevPatchSha = sha256File(devPatchXp3Path);
+
+    const inspected = inspectAdvGame(lbkDir);
+    assert.ok(inspected);
+    assert.equal(inspected.engine, 'KiriKiri');
+    assert.equal(inspected.encryptedXp3Files.length, 0);
+    // Verify KiriKiri mount-priority order: data.xp3 -> scn.xp3 -> patch.xp3
+    assert.deepEqual(
+      inspected.unencryptedXp3Files.map((p) => path.basename(p)),
+      ['data.xp3', 'scn.xp3', 'patch.xp3'],
+    );
+
+    const entries = extractAdvEntries(lbkDir);
+    assert.ok(entries.some((e) => e.text === '雪風「任務を開始するわよ！」'));
+    assert.ok(entries.some((e) => e.text === '公式修正版パッチのセリフ'));
+
+    const translations: Record<string, string> = {
+      '雪風「任務を開始するわよ！」': '[雪風]「任務要開始了喔！」',
+      '秋山達郎は頷いた。': '秋山達郎點了點頭。',
+      '公式修正版パッチのセリフ': '官方修正版補丁的台詞',
+    };
+
+    const pStats = patchAdvGame(lbkDir, translations, { createBackup: true, applyLocaleFix: true });
+    assert.equal(pStats.engine, 'KiriKiri');
+    // Official patch.xp3 is preserved (append-patched in place) while FapTool's supplement is patch2.xp3
+    assert.equal(pStats.patch_xp3, 'patch2.xp3');
+    assert.ok(pStats.xp3_patched_in_place?.includes('scn.xp3'));
+    assert.ok(pStats.xp3_patched_in_place?.includes('patch.xp3'));
+    assert.ok(pStats.xp3_patched_in_place?.includes('data.xp3'));
+    assert.equal(needsAdvRepatch(lbkDir), false);
+
+    // 1a. Verify in-place patched v2.30 minor-header scn.xp3 directly (as LBK-30068.exe reads it at runtime!)
+    const liveScn = inspectXp3Archive(scnXp3Path);
+    assert.equal(liveScn.valid, true);
+    const live0101 = liveScn.entries.find((e) => e.name === 'scenario/01_01.ks')!;
+    assert.ok(live0101);
+    const live0101Bytes = extractXp3EntryBytes(scnXp3Path, live0101)!;
+    assert.equal(live0101Bytes[0], 0xff);
+    assert.equal(live0101Bytes[1], 0xfe);
+    const live0101Text = decodeScriptBuffer(live0101Bytes).text;
+    // Half-width LLM-hallucinated `[雪風]` converted to `【雪風】` while `[l][r]` stays intact!
+    assert.ok(live0101Text.includes('【雪風】「任務要開始了喔！」[l][r]'));
+    assert.ok(live0101Text.includes('秋山達郎點了點頭。[p]'));
+
+    // 1b. Verify data.xp3 received Override.tjs & afterinit2.tjs in-place
+    const liveData = inspectXp3Archive(dataXp3Path);
+    assert.ok(liveData.entries.some((e) => e.name === 'Override.tjs'));
+    assert.ok(liveData.entries.some((e) => e.name === 'afterinit2.tjs'));
+
+    // 1c. Verify patch2.xp3 has multi-path deduplicated entries (`scenario/01_01.ks` AND flat `01_01.ks` sharing disk offset!)
+    const patch2Path = path.join(lbkDir, 'patch2.xp3');
+    const livePatch2 = inspectXp3Archive(patch2Path);
+    const subEntry = livePatch2.entries.find((e) => e.name === 'scenario/01_01.ks')!;
+    const flatEntry = livePatch2.entries.find((e) => e.name === '01_01.ks')!;
+    assert.ok(subEntry && flatEntry, 'patch2.xp3 must index both scenario/01_01.ks and flat root 01_01.ks');
+    assert.equal(
+      subEntry.segments[0].offset,
+      flatEntry.segments[0].offset,
+      'Multi-path aliases in patch2.xp3 must share deduplicated segment bytes on disk',
+    );
+    const patch0102 = livePatch2.entries.find((e) => e.name === '01_02.ks')!;
+    assert.ok(
+      decodeScriptBuffer(extractXp3EntryBytes(patch2Path, patch0102)!).text.includes('官方修正版補丁的台詞'),
+      'Official patch.xp3 must take precedence over older scn.xp3 entry in patch2.xp3',
+    );
+
+    // 1d. Verify loose Override.tjs & afterinit2.tjs register AutoPath mounts & deferred continuous font hook
+    const overrideText = decodeScriptBuffer(fs.readFileSync(path.join(lbkDir, 'Override.tjs'))).text;
+    assert.ok(overrideText.includes('Storages.addAutoPath(System.exePath + "patch2.xp3>")'));
+    assert.ok(overrideText.includes('Storages.addAutoPath(System.exePath + "patch2.xp3>scenario/")'));
+    assert.ok(overrideText.includes('System.addContinuousHandler'));
+    assert.equal(fs.existsSync(path.join(lbkDir, 'afterinit2.tjs')), true);
+
+    // 1e. Idempotent re-extraction & clean re-patch truncation (no file size bloat on repeated writes)
+    const reExtracted = extractAdvEntries(lbkDir);
+    assert.equal(reExtracted.length, entries.length);
+    assert.ok(reExtracted.some((e) => e.text === '雪風「任務を開始するわよ！」'));
+
+    translations['秋山達郎は頷いた。'] = '秋山達郎重重地點了點頭。';
+    patchAdvGame(lbkDir, translations, { createBackup: true, applyLocaleFix: true });
+    const repatchedScn = inspectXp3Archive(scnXp3Path);
+    const repatched0101 = extractXp3EntryBytes(
+      scnXp3Path,
+      repatchedScn.entries.find((e) => e.name === 'scenario/01_01.ks')!,
+    )!;
+    assert.ok(decodeScriptBuffer(repatched0101).text.includes('秋山達郎重重地點了點頭。'));
+
+    // 1f. Bit-for-bit SHA-256 restore via restoreAdvGame (`ftruncate` + header restore)
+    const restored = restoreAdvGame(lbkDir);
+    assert.equal(restored.ok, true);
+    assert.equal(sha256File(dataXp3Path), origDataSha, 'data.xp3 must restore bit-for-bit');
+    assert.equal(sha256File(scnXp3Path), origScnSha, 'v2.30 scn.xp3 must restore bit-for-bit');
+    assert.equal(sha256File(devPatchXp3Path), origDevPatchSha, 'official patch.xp3 must restore bit-for-bit');
+    assert.equal(fs.existsSync(patch2Path), false);
+    assert.equal(fs.existsSync(path.join(lbkDir, 'Override.tjs')), false);
+    assert.equal(fs.existsSync(path.join(lbkDir, 'afterinit2.tjs')), false);
+
+    // ---- Part 2: Encrypted `data.xp3` (`cxdec`) + unpacked loose `data/scenario/01_01.ks` ----
+    const encDir = path.join(tmpRoot, 'EncryptedKrkrGame');
+    fs.mkdirSync(path.join(encDir, 'data', 'scenario'), { recursive: true });
+    // Simulated encrypted XP3 (valid XP3 magic + bogus encrypted index offset out of bounds)
+    const fakeEncXp3 = Buffer.alloc(64, 0xaa);
+    XP3_MAGIC.copy(fakeEncXp3, 0);
+    fakeEncXp3.writeBigUInt64LE(0x7fffffffffffffffn, 11);
+    fs.writeFileSync(path.join(encDir, 'data.xp3'), fakeEncXp3);
+    const origLooseKs = Buffer.from('*top\r\n秘密の暗号シナリオです。[p]\r\n', 'utf8');
+    const looseKsPath = path.join(encDir, 'data', 'scenario', '01_01.ks');
+    fs.writeFileSync(looseKsPath, origLooseKs);
+
+    const encInspect = inspectAdvGame(encDir)!;
+    assert.equal(encInspect.encryptedXp3Files.length, 1);
+    assert.equal(encInspect.looseScriptFiles.length, 1);
+
+    const encStats = patchAdvGame(
+      encDir,
+      { '秘密の暗号シナリオです。': '這是解密解包後的繁體劇本。' },
+      { createBackup: true, applyLocaleFix: true },
+    );
+    assert.equal(encStats.patch_xp3, undefined, 'Must NOT write plaintext patch.xp3 when encrypted XP3 filter exists');
+    assert.equal(fs.existsSync(path.join(encDir, 'patch.xp3')), false);
+    assert.equal(fs.existsSync(path.join(encDir, 'scenario', '01_01.ks')), true, 'Must mirror unpacked script to <root>/scenario/');
+    assert.equal(fs.existsSync(path.join(encDir, 'system', 'Override.tjs')), true);
+    const encOverride = decodeScriptBuffer(fs.readFileSync(path.join(encDir, 'Override.tjs'))).text;
+    assert.ok(encOverride.includes('Storages.addAutoPath(System.exePath + "scenario/")'));
+    assert.ok(encOverride.includes('Storages.addAutoPath(System.exePath + "data/scenario/")'));
+    // Re-scan must ignore FapTool-created mirror `<root>/scenario/01_01.ks`
+    assert.equal(extractAdvEntries(encDir).length, 1);
+
+    const encRestored = restoreAdvGame(encDir);
+    assert.equal(encRestored.ok, true);
+    assert.equal(fs.readFileSync(looseKsPath).equals(origLooseKs), true);
+    assert.equal(fs.existsSync(path.join(encDir, 'scenario')), false);
+    assert.equal(fs.existsSync(path.join(encDir, 'system')), false);
+
+    // ---- Part 3: `/api/library` patch status & `/api/locale/launch` unpatched guard + v1->v2 auto-upgrade ----
+    const isolatedDataDir = path.join(tmpRoot, 'faptool_data');
+    fs.mkdirSync(isolatedDataDir, { recursive: true });
+    process.env.FAPTOOL_DATA_DIR = isolatedDataDir;
+
+    const app = expressMod();
+    app.use(expressMod.json());
+    const ctx = createServerContext(0);
+    registerLibraryAndLanRoutes(app, ctx);
+    registerTranslateAndPatchRoutes(app, ctx);
+
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const addr = server.address() as { port: number };
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+      // Populate translation cache for lbkDir WITHOUT running patchAdvGame yet (exact user scenario!)
+      const gameCache = ctx.getGameCache(lbkDir);
+      gameCache.set('雪風「任務を開始するわよ！」', '繁體中文', '雪風「任務要開始了喔！」', 'gemini-test');
+      gameCache.flush();
+      ctx.library.registerGame(lbkDir, { cachedCount: 1, hasBackup: false });
+
+      // GET /api/library must report has_patched: false, cached_count: 1
+      const libResp1 = await fetch(`${baseUrl}/api/library`);
+      const libJson1 = (await libResp1.json()) as {
+        games: Array<{ game_dir: string; cached_count: number; has_patched: boolean; needs_repatch: boolean }>;
+      };
+      const lbkRow1 = libJson1.games.find((g) => path.resolve(g.game_dir) === path.resolve(lbkDir))!;
+      assert.ok(lbkRow1);
+      assert.equal(lbkRow1.cached_count, 1);
+      assert.equal(lbkRow1.has_patched, false);
+
+      // POST /api/locale/launch without patch must intercept and return unpatched_warning: true!
+      const launchWarnResp = await fetch(`${baseUrl}/api/locale/launch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ game_dir: lbkDir }),
+      });
+      const launchWarnJson = (await launchWarnResp.json()) as {
+        ok: boolean;
+        unpatched_warning?: boolean;
+        cached_count?: number;
+        engine?: string;
+      };
+      assert.equal(launchWarnJson.ok, false);
+      assert.equal(launchWarnJson.unpatched_warning, true);
+      assert.equal(launchWarnJson.cached_count, 1);
+      assert.equal(launchWarnJson.engine, 'KiriKiri');
+      assert.equal(hasAdvBackup(lbkDir), false);
+
+      // POST /api/locale/launch with auto_patch: true writes the v2 patch automatically before attempting OS launch
+      await fetch(`${baseUrl}/api/locale/launch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ game_dir: lbkDir, auto_patch: true }),
+      });
+      assert.equal(hasAdvBackup(lbkDir), true, 'auto_patch: true must write KiriKiri v2 patch before launching');
+      assert.equal(needsAdvRepatch(lbkDir), false);
+
+      // Simulate an older v2.10.9 (manifest version: 1) directory and verify needsAdvRepatch + auto-upgrade on launch
+      const manifestPath = path.join(lbkDir, ADV_BACKUP_DIR_NAME, 'manifest.json');
+      const mObj = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      mObj.version = 1;
+      fs.writeFileSync(manifestPath, JSON.stringify(mObj, null, 2), 'utf8');
+      assert.equal(needsAdvRepatch(lbkDir), true);
+
+      const libResp2 = await fetch(`${baseUrl}/api/library`);
+      const libJson2 = (await libResp2.json()) as {
+        games: Array<{ game_dir: string; has_patched: boolean; needs_repatch: boolean }>;
+      };
+      const lbkRow2 = libJson2.games.find((g) => path.resolve(g.game_dir) === path.resolve(lbkDir))!;
+      assert.equal(lbkRow2.has_patched, true);
+      assert.equal(lbkRow2.needs_repatch, true);
+
+      // Calling POST /api/locale/launch (even without auto_patch) must transparently upgrade v1 -> v2!
+      await fetch(`${baseUrl}/api/locale/launch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ game_dir: lbkDir }),
+      });
+      const upgradedManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      assert.equal(upgradedManifest.version, CURRENT_ADV_PATCH_VERSION);
+      assert.equal(needsAdvRepatch(lbkDir), false);
+    } finally {
+      server.close();
+    }
+  } finally {
+    if (prevDataDirEnv === undefined) {
+      delete process.env.FAPTOOL_DATA_DIR;
+    } else {
+      process.env.FAPTOOL_DATA_DIR = prevDataDirEnv;
+    }
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+

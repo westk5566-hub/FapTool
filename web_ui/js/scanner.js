@@ -477,7 +477,7 @@ async function scanGame() {
           advBanner.style.borderColor = "rgba(245, 158, 11, 0.55)";
           advBanner.innerHTML =
             `<div style="color:#fbbf24;font-weight:600;margin-bottom:3px">偵測到 ${escapeHtml(d.engine)} 加密封包（${escapeHtml(encList.join(", "))}）</div>` +
-            `<div>目前目錄沒有未加密的 <code>.ks</code> 劇本檔。請先使用 <strong>GARbro</strong> 或 <strong>KrkrExtract</strong> 將 <code>.ks</code> 解包至遊戲根目錄的 <code>data/</code> 後再點「掃描」；翻譯完成點「寫回遊戲」仍會自動生成繁體 <strong>UTF-16LE BOM</strong> 劇本、繁體字型覆寫與免轉區啟動檔。</div>` +
+            `<div>目前目錄沒有未加密的 <code>.ks</code> 劇本檔。請先使用 <strong>GARbro</strong> 或 <strong>KrkrExtract</strong> 將 <code>.ks</code> 解包至遊戲根目錄的 <code>scenario/</code> 或 <code>data/</code> 後再點「掃描」；翻譯完成點「寫回遊戲」將自動寫入繁體 <strong>UTF-16LE BOM</strong> 劇本、建立 <code>scenario/</code> 與 <code>Override.tjs</code>／<code>afterinit2.tjs</code> 優先掛載與繁體字型覆寫（不產生明文 <code>patch.xp3</code> 避免加密濾鏡衝突）。</div>` +
             renderLocaleSection(d.locale_info, d.game_dir);
         } else if (ai.unpacked_rpy_required && d.total === 0) {
           advBanner.style.display = "block";
@@ -490,10 +490,14 @@ async function scanGame() {
           advBanner.style.borderColor = "var(--border-strong)";
           let detail = "";
           if (d.engine === "KiriKiri") {
+            const repatchHint = d.needs_repatch
+              ? `<div style="color:#fbbf24;margin-top:4px">⚠ 偵測到此遊戲為舊版 KiriKiri 補丁格式：請點一次「寫回遊戲」或直接點「免轉區啟動」（將自動升級為 XP3 原地寫入＋多路徑掛載補丁），即可確保商業作 100% 載入繁體劇本。</div>`
+              : "";
             detail = `已載入散檔劇本 <strong>${ai.loose_script_count}</strong> 個` +
               (ai.xp3_script_count > 0 ? `、未加密封包劇本 <strong>${ai.xp3_script_count}</strong> 個` : "") +
-              ` · 寫回時將自動以 <strong>UTF-16LE BOM</strong> 寫入並打包 <code>patch.xp3</code>，同步注入 <code>Override.tjs</code> 繁體字型、解除 TJS 區碼檢查並建立免轉區啟動檔（原檔備份於 <code>faptool_adv_backup</code>）。` +
-              (encList.length > 0 ? `<div style="color:#fbbf24;margin-top:3px">提示：另有保護封包 ${escapeHtml(encList.join(", "))} 已安全略過。</div>` : "");
+              ` · 寫回時將自動以 <strong>UTF-16LE BOM</strong> 無損原地更新 <code>.xp3</code> 封包並建立多路徑 <code>patch.xp3</code>，同步注入 <code>Override.tjs</code>／<code>afterinit2.tjs</code> 優先掛載與繁體字型、解除 TJS 區碼檢查並建立免轉區啟動檔（原檔可一鍵無損位元級還原於 <code>faptool_adv_backup</code>）。` +
+              (encList.length > 0 ? `<div style="color:#fbbf24;margin-top:3px">提示：偵測到加密封包 ${escapeHtml(encList.join(", "))}，寫回時將自動改以散檔劇本＋<code>scenario/</code> 與 <code>Override.tjs</code> 優先掛載載入繁體。</div>` : "") +
+              repatchHint;
           } else if (d.engine === "TyranoScript") {
             detail = `已載入 <code>data/scenario/*.ks</code> <strong>${ai.loose_script_count}</strong> 個 · 此作品為 HTML5 架構，除翻譯外亦可加入「遊戲書庫」於瀏覽器／手機雲端直接遊玩。`;
           } else if (d.engine === "RenPy") {
@@ -646,8 +650,11 @@ async function patchGame() {
     if (res.is_wolf && res.stats.encoding_used) {
       parts.push(`WOLF RPG 寫回編碼：${String(res.stats.encoding_used).toUpperCase()}（原檔已備份於 faptool_wolf_backup）。`);
     }
-    if (res.stats.patch_xp3) parts.push(`已生成 KiriKiri 繁體補丁封包：${res.stats.patch_xp3}（UTF-16LE BOM 編碼）。`);
-    if (res.stats.override_tjs_applied) parts.push(`已自動注入 Override.tjs 繁體字型覆寫（Microsoft JhengHei），防止商業作顯示口口亂碼。`);
+    if (Array.isArray(res.stats.xp3_patched_in_place) && res.stats.xp3_patched_in_place.length > 0) {
+      parts.push(`已無損原地更新 KiriKiri 封包：${res.stats.xp3_patched_in_place.join(", ")}（確保自訂啟動腳本的商業作 100% 載入繁體劇本）。`);
+    }
+    if (res.stats.patch_xp3) parts.push(`已生成 KiriKiri 多路徑繁體補丁封包：${res.stats.patch_xp3}（UTF-16LE BOM 編碼）。`);
+    if (res.stats.override_tjs_applied) parts.push(`已自動注入 Override.tjs／afterinit2.tjs 優先掛載與繁體字型覆寫（Microsoft JhengHei），防止商業作漏讀補丁或顯示口口亂碼。`);
     if (res.stats.tjs_locale_guards_patched > 0) parts.push(`已自動解除 ${res.stats.tjs_locale_guards_patched} 處 TJS 日文系統區碼檢查。`);
     if (res.stats.locale_launcher) {
       parts.push(`已建立免轉區啟動檔：${res.stats.locale_launcher}${res.stats.le_config ? `（含 ${res.stats.le_config}）` : ""}，可直接點上方「免轉區啟動」或雙擊該 .bat 開玩。`);
@@ -665,6 +672,7 @@ async function patchGame() {
     if (res.menu_hook_warning) parts.push(`⚠ ${res.menu_hook_warning}`);
     showNotice(parts.join("\n"), "寫回完成");
     scanGame();
+    if (typeof refreshLibrary === "function") refreshLibrary();
   } catch (e) {
     showNotice(e.message, "寫回失敗");
   } finally {
@@ -673,6 +681,28 @@ async function patchGame() {
       btn.textContent = prevText;
       btn.disabled = false;
     }
+  }
+}
+
+async function patchLibraryGame(gameDir) {
+  const targetDir = String(gameDir || "").trim();
+  if (!targetDir || PATCHING_IN_FLIGHT) return;
+  PATCHING_IN_FLIGHT = true;
+  try {
+    showToast("正在將已翻譯快取寫回遊戲檔案...", "info");
+    const res = await api("/api/patch", "POST", { game_dir: targetDir, from_library: true });
+    showToast(
+      `寫回完成：已更新 ${res.stats.files_modified} 個檔案（${res.stats.strings_replaced} 處譯文）`,
+      "ok",
+    );
+    if (typeof refreshLibrary === "function") await refreshLibrary();
+    if (getCurrentGameDir() && getCurrentGameDir() === targetDir) {
+      await scanGame();
+    }
+  } catch (e) {
+    showNotice(e.message, "寫回失敗");
+  } finally {
+    PATCHING_IN_FLIGHT = false;
   }
 }
 
@@ -708,14 +738,48 @@ async function openWindowsRegionSettings() {
   }
 }
 
-async function launchWithLocale(gameDir) {
+async function launchWithLocale(gameDir, opts = {}) {
   const targetDir = (gameDir || (document.getElementById("game_dir") ? document.getElementById("game_dir").value : "") || "").trim();
   if (!targetDir) return showToast("請先選擇遊戲目錄", "err");
   try {
-    showToast("正在啟動遊戲（自動檢查日本區碼與路徑相容性）...", "info");
-    const res = await api("/api/locale/launch", "POST", { game_dir: targetDir });
     showToast(
-      res.note ? res.note : `已免轉區啟動：${res.exe_name || "遊戲"}`,
+      opts.autoPatch
+        ? "正在自動寫回繁體補丁並免轉區啟動遊戲..."
+        : "正在啟動遊戲（自動檢查繁體補丁、日本區碼與路徑相容性）...",
+      "info",
+    );
+    const res = await api("/api/locale/launch", "POST", {
+      game_dir: targetDir,
+      auto_patch: Boolean(opts.autoPatch),
+      force_unpatched: Boolean(opts.forceUnpatched),
+    });
+    if (res && res.unpatched_warning) {
+      const cnt = Number(res.cached_count || 0);
+      const isRunning = Boolean(res.translation_running);
+      const msgHtml = isRunning
+        ? `<p style="margin:0;line-height:1.7">此遊戲快取中已有 <strong>${cnt}</strong> 句翻譯，但目前翻譯任務仍在執行中且尚未執行「寫回遊戲」。<br/>建議先於工作台等待完成或點「暫停」後再寫回，或先以日文原版啟動測試。</p>`
+        : `<p style="margin:0;line-height:1.7">此遊戲快取中已有 <strong>${cnt}</strong> 句已翻譯文本，但尚未執行<strong>「寫回遊戲」</strong>——若直接啟動，遊戲將只會讀取原始日文檔案。<br/>是否立即<strong>一鍵寫回繁體補丁並免轉區啟動</strong>？</p>`;
+      const autoPatchBtn = isRunning
+        ? ""
+        : `<button type="button" class="btn btn-ok" onclick='closeModal(); launchWithLocale(${jsAttr(targetDir)}, { autoPatch: true })'>一鍵寫回並啟動</button>`;
+      showModal(
+        "偵測到翻譯尚未寫回遊戲",
+        msgHtml,
+        `${autoPatchBtn}` +
+          `<button type="button" class="btn" onclick='closeModal(); launchWithLocale(${jsAttr(targetDir)}, { forceUnpatched: true })'>直接以日文原版啟動</button>` +
+          `<button type="button" class="btn" onclick="closeModal()">取消</button>`,
+      );
+      return;
+    }
+    if (res && res.auto_patched) {
+      if (typeof refreshLibrary === "function") refreshLibrary();
+      if (getCurrentGameDir() && getCurrentGameDir() === targetDir) {
+        scanGame();
+      }
+    }
+    const patchPrefix = res && res.auto_patched ? "已自動寫回繁體補丁並啟動：" : "已免轉區啟動：";
+    showToast(
+      res.note && !res.auto_patched ? res.note : `${patchPrefix}${res.exe_name || "遊戲"}`,
       "ok",
     );
     if (res.utf8_beta_warning) {

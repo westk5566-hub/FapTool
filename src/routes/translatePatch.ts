@@ -12,11 +12,12 @@ import {
   collectAdvPatchFilesForZip,
   hasAdvBackup,
   isAdvEngine,
+  needsAdvRepatch,
   patchAdvGame,
   restoreAdvGame,
 } from '../lib/advParser';
 import { getCachePath } from '../lib/cache';
-import { type AppConfig, loadConfig, saveConfig } from '../lib/configManager';
+import { type AppConfig, loadConfig, loadGameProfile, saveConfig } from '../lib/configManager';
 import { applyTcFont, ensureNotoSansTc, restoreTcFont } from '../lib/fontManager';
 import { detectEngine, extractRjCode, findWebRoot } from '../lib/library';
 import {
@@ -35,6 +36,7 @@ import {
   detectRpgmEngine,
   extractPluginMenuStrings,
   findDataDir,
+  hasBackupDir,
   patchGame,
   restoreDataDir,
 } from '../lib/rpgmParser';
@@ -43,6 +45,7 @@ import { inspectUnityWebGlGame } from '../lib/unityParser';
 import {
   collectWolfPatchFilesForZip,
   hasWolfBackup,
+  hasWolfPatchedFiles,
   isWolfEngine,
   patchWolfGame,
   restoreWolfGame,
@@ -215,15 +218,22 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
         res.status(409).json({ error: '翻譯或潤色正在執行中，請等待完成或先點擊「暫停」後再寫回遊戲' });
         return;
       }
+      const fromLibrary = Boolean(req.body?.from_library);
       const body = ctx.sanitizePublicConfigPatch(req.body);
       const gameDir = ctx.validateTranslatableGameDir(body.game_dir);
-      ctx.switchActiveGameIfNeeded(gameDir);
-      saveConfig(ctx.configPath, body);
-      const lang = String(body.target_lang || '繁體中文').trim();
-      const wrapW = Math.max(0, Number(body.wrap_width ?? 24));
-      const autoFont = body.auto_replace_font !== false;
-      const customFont = String(body.custom_font_path || '').trim();
-      const scanJs = body.scan_plugins_js !== undefined ? Boolean(body.scan_plugins_js) : true;
+      const effectiveCfg: Record<string, unknown> = fromLibrary
+        ? { ...loadConfig(ctx.configPath), ...loadGameProfile(gameDir), ...body, game_dir: gameDir }
+        : body;
+      if (!fromLibrary) {
+        ctx.switchActiveGameIfNeeded(gameDir);
+        saveConfig(ctx.configPath, body);
+      }
+      const lang = String(effectiveCfg.target_lang || '繁體中文').trim();
+      const wrapW = Math.max(0, Number(effectiveCfg.wrap_width ?? 24));
+      const autoFont = effectiveCfg.auto_replace_font !== false;
+      const customFont = String(effectiveCfg.custom_font_path || '').trim();
+      const scanJs = effectiveCfg.scan_plugins_js !== undefined ? Boolean(effectiveCfg.scan_plugins_js) : true;
+      const installQol = effectiveCfg.install_qol_plugin !== false;
 
       const cache = ctx.getGameCache(gameDir);
       cache.flush();
@@ -278,9 +288,14 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
           cachedCount: summary.translatedCount,
           hasBackup: true,
         });
+        const xp3Desc = advStats.xp3_patched_in_place?.length
+          ? `（已原地寫入 ${advStats.xp3_patched_in_place.join(', ')}${advStats.patch_xp3 ? ` 並生成 ${advStats.patch_xp3}` : ''}，UTF-16LE BOM 編碼）`
+          : advStats.patch_xp3
+            ? `（已生成 ${advStats.patch_xp3}，UTF-16LE BOM 編碼）`
+            : '';
         ctx.appendLog(
           `ADV 寫回完成 [${advStats.engine}]：修改 ${advStats.files_modified} 個劇本檔，替換 ${advStats.strings_replaced} 處字串` +
-            (advStats.patch_xp3 ? `（已生成 ${advStats.patch_xp3}，UTF-16LE BOM 編碼）` : '') +
+            xp3Desc +
             (advStats.locale_fixed ? '；已自動套用商業作免轉區／繁體字型修正' : '') +
             (pollutedBlocked > 0 ? `（已攔截 ${pollutedBlocked} 句汙染內容）` : '') +
             (summary.untranslatedCount > 0 ? `；尚有 ${summary.untranslatedCount} 句未譯` : ''),
@@ -318,7 +333,7 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
 
       let qolInfo: Record<string, unknown> = {};
       let qolWarning = '';
-      if (body.install_qol_plugin !== false) {
+      if (installQol) {
         try {
           qolInfo = installQolPlugin(gameDir);
           ctx.appendLog(
@@ -478,6 +493,90 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
         res.status(404).json({ error: `找不到遊戲目錄：${rawDir || '(空白)'}` });
         return;
       }
+
+      const autoPatch = Boolean(req.body?.auto_patch);
+      const forceUnpatched = Boolean(req.body?.force_unpatched);
+      const cfg = loadConfig(ctx.configPath);
+      const profile = loadGameProfile(rawDir);
+      const lang = String(profile.target_lang || cfg.target_lang || '繁體中文').trim();
+      const wrapW = Math.max(0, Number(profile.wrap_width ?? cfg.wrap_width ?? 24));
+      const scanJs = Boolean(profile.scan_plugins_js ?? cfg.scan_plugins_js ?? true);
+
+      let mapping: Record<string, string> = {};
+      let cachedCount = 0;
+      if (fs.existsSync(getCachePath(rawDir))) {
+        const cache = ctx.getGameCache(rawDir);
+        cache.flush();
+        cache.sanitizePolluted(lang);
+        mapping = cache.getAllMap(lang);
+        cachedCount = Object.keys(mapping).length;
+      }
+
+      const isWolf = ctx.isWolfTargetDir(rawDir);
+      const isAdv = !isWolf && ctx.isAdvTargetDir(rawDir);
+      const hasPatched = isWolf
+        ? hasWolfPatchedFiles(rawDir)
+        : isAdv
+          ? hasAdvBackup(rawDir)
+          : hasBackupDir(rawDir);
+      const staleAdvPatch = isAdv && hasPatched && needsAdvRepatch(rawDir);
+
+      let autoPatchedStats: Record<string, unknown> | null = null;
+      if (!ctx.state.running && cachedCount > 0 && (autoPatch || staleAdvPatch)) {
+        const leStatus = detectLocaleEmulator(ctx.toolsDir);
+        if (isWolf) {
+          const wolfStats = patchWolfGame(rawDir, mapping, {
+            createBackup: true,
+            targetLang: lang,
+            managedLeProcPath: leStatus.le_proc_path || undefined,
+          });
+          autoPatchedStats = wolfStats as unknown as Record<string, unknown>;
+          ctx.appendLog(
+            `啟動前自動寫回 WOLF 繁體補丁：修改 ${wolfStats.files_modified} 個檔案，替換 ${wolfStats.strings_replaced} 處字串`,
+          );
+        } else if (isAdv) {
+          const advStats = patchAdvGame(rawDir, mapping, {
+            createBackup: true,
+            applyLocaleFix: true,
+            managedLeProcPath: leStatus.le_proc_path || undefined,
+          });
+          autoPatchedStats = advStats as unknown as Record<string, unknown>;
+          const xp3Note = advStats.xp3_patched_in_place?.length
+            ? `（原地更新 ${advStats.xp3_patched_in_place.join(', ')}${advStats.patch_xp3 ? ` + ${advStats.patch_xp3}` : ''}）`
+            : advStats.patch_xp3
+              ? `（已生成 ${advStats.patch_xp3}）`
+              : '';
+          ctx.appendLog(
+            `${staleAdvPatch && !autoPatch ? '啟動前自動升級 KiriKiri 繁體補丁格式' : '啟動前自動寫回 ADV 繁體補丁'} [${advStats.engine}]：修改 ${advStats.files_modified} 個劇本檔，替換 ${advStats.strings_replaced} 處字串${xp3Note}`,
+          );
+        } else {
+          const rpgmStats = patchGame(rawDir, mapping, {
+            createBackup: true,
+            wrapWidth: wrapW,
+            scanPluginsJs: scanJs,
+          });
+          autoPatchedStats = rpgmStats as unknown as Record<string, unknown>;
+          ctx.appendLog(
+            `啟動前自動寫回繁體補丁：修改 ${rpgmStats.files_modified} 個檔案，替換 ${rpgmStats.strings_replaced} 處字串`,
+          );
+        }
+        ctx.invalidateGameEntryCache(rawDir);
+        ctx.library.registerGame(rawDir, {
+          cachedCount,
+          hasBackup: true,
+        });
+      } else if (!hasPatched && cachedCount > 0 && !forceUnpatched) {
+        const engine = detectEngine(rawDir);
+        res.json({
+          ok: false,
+          unpatched_warning: true,
+          cached_count: cachedCount,
+          engine,
+          translation_running: ctx.state.running,
+        });
+        return;
+      }
+
       const launched = await launchGameWithLocaleEmulator(rawDir, ctx.toolsDir, { autoInstall: true });
       const modeDesc =
         launched.mode === 'direct_x64'
@@ -487,7 +586,10 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
             : `已透過日本區碼 (ja-JP / CP932) 啟動遊戲：${launched.exe_name}`;
       const jDesc = launched.used_ascii_junction ? '（已使用純英文路徑連結）' : '';
       ctx.appendLog(`${modeDesc}${jDesc}`);
-      res.json(launched);
+      res.json({
+        ...launched,
+        ...(autoPatchedStats ? { auto_patched: true, patch_stats: autoPatchedStats } : {}),
+      });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
