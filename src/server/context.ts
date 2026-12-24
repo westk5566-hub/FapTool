@@ -9,6 +9,10 @@ import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
 
 import {
+  generateAdvNovelPdf,
+  type GenerateNovelPdfResult,
+} from '../lib/advNovelPdf';
+import {
   extractAdvEntries,
   extractAdvTerms,
   hasAdvBackup,
@@ -35,7 +39,7 @@ import {
   invalidateEntryCache,
   resolveGameTargetPath,
 } from '../lib/fastScanner';
-import { detectEngine, GameLibrary } from '../lib/library';
+import { detectEngine, extractRjCode, GameLibrary } from '../lib/library';
 import {
   generateQrSvg,
   isAccessGateActive,
@@ -171,6 +175,7 @@ export interface ServerContext {
     untranslatedCount: number;
   };
   runTranslationTask(cfgDict: Partial<AppConfig>, entriesOverride?: TextEntry[]): void;
+  exportGameNovelPdf(gameDir: string, cfgOverride?: Partial<AppConfig>): Promise<GenerateNovelPdfResult>;
   invalidateGameEntryCache(gameDir?: string): void;
   flushCaches(): void;
 }
@@ -692,6 +697,36 @@ a,button{display:inline-flex;align-items:center;justify-content:center;min-heigh
     };
   };
 
+  const exportGameNovelPdf = async (
+    rawGameDir: string,
+    cfgOverride: Partial<AppConfig> = {},
+  ): Promise<GenerateNovelPdfResult> => {
+    const resolvedDir = resolveGameDir(rawGameDir);
+    const savedCfg = loadConfig(configPath);
+    const gameProfile = loadGameProfile(resolvedDir);
+    const mergedCfg: Partial<AppConfig> = { ...savedCfg, ...gameProfile, ...cfgOverride, game_dir: resolvedDir };
+    const tCfg = buildTranslatorConfig(mergedCfg);
+    const scanJs = mergedCfg.scan_plugins_js !== undefined ? Boolean(mergedCfg.scan_plugins_js) : true;
+    const cache = getGameCache(resolvedDir);
+    cache.flush();
+    cache.sanitizePolluted(tCfg.targetLang);
+    const mapping = cache.getAllMap(tCfg.targetLang);
+    const fallbackEntries = isAdvTargetDir(resolvedDir) ? undefined : extractAnyEntries(resolvedDir, scanJs);
+    const libEntry = library.listGames().find((g) => path.resolve(g.game_dir) === path.resolve(resolvedDir));
+    return generateAdvNovelPdf({
+      gameDir: resolvedDir,
+      translations: mapping,
+      glossary: tCfg.glossary,
+      assetsDir,
+      customFontPath: String(mergedCfg.custom_font_path || '').trim(),
+      targetLang: tCfg.targetLang,
+      styleName: tCfg.styleName,
+      gameTitle: libEntry?.title || undefined,
+      productCode: extractRjCode(resolvedDir) || undefined,
+      fallbackEntries,
+    });
+  };
+
   const runTranslationTask = (cfgDict: Partial<AppConfig>, entriesOverride?: TextEntry[]): void => {
     const gameDir = resolveGameDir(String(cfgDict.game_dir || ''));
     switchActiveGameIfNeeded(gameDir);
@@ -701,6 +736,10 @@ a,button{display:inline-flex;align-items:center;justify-content:center;min-heigh
       cfgDict.auto_glossary_on_translate !== undefined
         ? Boolean(cfgDict.auto_glossary_on_translate)
         : savedCfg.auto_glossary_on_translate;
+    const autoExportNovelPdf =
+      cfgDict.auto_export_novel_pdf !== undefined
+        ? Boolean(cfgDict.auto_export_novel_pdf)
+        : savedCfg.auto_export_novel_pdf !== false;
     const tCfg = buildTranslatorConfig(cfgDict);
     const entries = entriesOverride ?? extractAnyEntries(gameDir, scanJs);
 
@@ -786,12 +825,26 @@ a,button{display:inline-flex;align-items:center;justify-content:center;min-heigh
         });
         if (stopSignal.stopped) {
           appendLog('翻譯已暫停或中止（已完成項目已安全保存於快取）。');
-        } else if (summary.untranslatedCount > 0 || failed.length > 0) {
-          appendLog(
-            `翻譯結束：已譯 ${summary.translatedCount}/${summary.entries.length}，尚有 ${summary.untranslatedCount} 句未譯/失敗（含 ${failed.length} 句本次失敗），可點擊「補譯缺漏」。`,
-          );
         } else {
-          appendLog('翻譯全部完成，無遺漏或汙染句！');
+          if (summary.untranslatedCount > 0 || failed.length > 0) {
+            appendLog(
+              `翻譯結束：已譯 ${summary.translatedCount}/${summary.entries.length}，尚有 ${summary.untranslatedCount} 句未譯/失敗（含 ${failed.length} 句本次失敗），可點擊「補譯缺漏」。`,
+            );
+          } else {
+            appendLog('翻譯全部完成，無遺漏或汙染句！');
+          }
+          if (autoExportNovelPdf && isAdvTargetDir(gameDir) && summary.translatedCount > 0) {
+            try {
+              const pdfRes = await exportGameNovelPdf(gameDir, cfgDict);
+              appendLog(
+                `已自動整理並輸出小說 PDF 至遊戲資料夾：${pdfRes.fileName}（共 ${pdfRes.chapterCount} 章、${pdfRes.pageCount} 頁、${pdfRes.charCount.toLocaleString()} 字）`,
+              );
+            } catch (pdfErr) {
+              appendLog(
+                `自動輸出小說 PDF 略過：${pdfErr instanceof Error ? pdfErr.message : String(pdfErr)}`,
+              );
+            }
+          }
         }
       } catch (err) {
         appendLog(`翻譯錯誤：${String(err)}`);
@@ -861,6 +914,7 @@ a,button{display:inline-flex;align-items:center;justify-content:center;min-heigh
     getGameCache,
     summarizeGameProgress,
     runTranslationTask,
+    exportGameNovelPdf,
     invalidateGameEntryCache: invalidateEntryCache,
     flushCaches: flushAllTranslationCaches,
   };

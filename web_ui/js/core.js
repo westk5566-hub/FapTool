@@ -22,7 +22,7 @@ const FIELDS = [
   "batch_size","concurrency","wrap_width","two_pass","polish_model","polish_reasoning_effort",
   "polish_api_base","polish_api_keys_raw",
   "fallback_api_base","fallback_api_keys_raw","fallback_model",
-  "auto_replace_font","custom_font_path","install_qol_plugin","scan_plugins_js","auto_glossary_on_translate",
+  "auto_replace_font","custom_font_path","install_qol_plugin","scan_plugins_js","auto_glossary_on_translate","auto_export_novel_pdf",
   "glossary_raw"
 ];
 
@@ -1291,7 +1291,7 @@ function openUsageGuideModal(chapterIdx = 0) {
   const ch = USAGE_GUIDE_CHAPTERS[safeIdx];
   const ver = (typeof UPDATE_STATE !== "undefined" && UPDATE_STATE && UPDATE_STATE.current_version)
     ? `v${UPDATE_STATE.current_version}`
-    : "v2.10.11";
+    : "v2.10.12";
 
   const navHtml = USAGE_GUIDE_CHAPTERS.map((c, idx) => `
     <button type="button" class="guide-tab ${idx === safeIdx ? "active" : ""}" data-guide-idx="${idx}" onclick="openUsageGuideModal(${idx})">${escapeHtml(c.tab)}</button>

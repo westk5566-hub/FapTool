@@ -128,6 +128,7 @@
           <button type="button" class="btn btn-sm" id="btn-polish-all" onclick="polishExisting()" data-tip="批量潤色已翻譯劇情對話">批量潤色</button>
           <button type="button" class="btn btn-sm" id="btn-retranslate" onclick="retranslateAll()" data-tip="清空本遊戲快取並全部重譯">全部重譯</button>
           <button type="button" class="btn btn-sm" id="btn-restore" onclick="restoreGame()" data-tip="從備份還原原始遊戲檔與字型">還原備份</button>
+          <button type="button" class="btn btn-sm" id="btn-export-novel-pdf" onclick="exportNovelPdf()" data-tip="將已翻譯的劇本依章節、角色與對話整理成繁體小說 PDF，直接儲存於遊戲資料夾下">輸出小說 PDF</button>
           <a class="btn btn-sm" id="link-export-zip" href="/api/export_patch_zip" onclick="return downloadExportFile(this.href, 'patch.zip')" data-tip="打包下載翻譯補丁 ZIP">匯出補丁</a>
           <a class="btn btn-sm" id="link-export-json" href="/api/export_json" onclick="return downloadExportFile(this.href, 'translations_export.json')" data-tip="匯出譯文對照 JSON">匯出 JSON</a>
         </div>
@@ -274,6 +275,13 @@
                 <span>選單插件</span>
                 <span class="switch-control">
                   <input type="checkbox" id="scan_plugins_js" checked />
+                  <span class="switch-track"></span>
+                </span>
+              </label>
+              <label class="toggle-item" data-tip="ADV 遊戲（如 KiriKiri）翻譯或潤色完成後，自動將譯文整理成繁體小說 PDF 並存於遊戲資料夾下">
+                <span>自動小說 PDF</span>
+                <span class="switch-control">
+                  <input type="checkbox" id="auto_export_novel_pdf" checked onchange="saveConfig().catch(()=>{})" />
                   <span class="switch-track"></span>
                 </span>
               </label>

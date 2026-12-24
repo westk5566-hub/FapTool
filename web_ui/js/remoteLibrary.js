@@ -1125,6 +1125,9 @@ async function refreshLibrary() {
             : isDesktopAdv
               ? `<div>${cachedCnt} 句</div><div class="meta-line" style="margin-top:2px">桌面本機遊玩</div>${patchBadgeHtml}`
               : `<div>${cachedCnt} 句</div><div class="meta-line" style="margin-top:2px">存檔 ${saveCount} 筆</div>${patchBadgeHtml}`;
+      const novelBtnHtml = (isDesktopAdv || isTyrano) && g.exists && cachedCnt > 0
+        ? `<button type="button" class="btn btn-sm" onclick='exportNovelPdf(${jsAttr(g.game_dir)})' data-tip="將已翻譯的 ADV 劇本整理成繁體小說 PDF 並直接存於此遊戲資料夾下">小說 PDF</button>`
+        : "";
       tr.innerHTML = `
         <td class="lib-td-cover">${coverHtml}</td>
         <td>${titleHtml}</td>
@@ -1134,6 +1137,7 @@ async function refreshLibrary() {
           <div class="row" style="gap:6px">
             ${playBtnHtml}
             ${patchBtnHtml}
+            ${novelBtnHtml}
             ${loadBtnHtml}
             ${dlBtn}
             <button type="button" class="btn btn-sm" onclick='pickLocalCover(${jsAttr(g.id)})' data-tip="從本機上傳自訂封面圖片">封面</button>

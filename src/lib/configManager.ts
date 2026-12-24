@@ -38,6 +38,7 @@ export interface AppConfig {
   scan_plugins_js: boolean;
   scan_plugins_default_migrated?: boolean;
   auto_glossary_on_translate: boolean;
+  auto_export_novel_pdf: boolean;
   glossary_raw: string;
   r18_prompt: string;
   active_style_id: string;
@@ -78,6 +79,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   scan_plugins_js: true,
   scan_plugins_default_migrated: true,
   auto_glossary_on_translate: true,
+  auto_export_novel_pdf: true,
   glossary_raw: '# 範例：\n# ハルカ=遙\n',
   r18_prompt: R18_SYSTEM_PROMPT,
   active_style_id: DEFAULT_STYLE_ID,

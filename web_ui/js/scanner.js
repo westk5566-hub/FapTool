@@ -506,7 +506,15 @@ async function scanGame() {
           } else {
             detail = `已載入 <code>.ast</code> 劇本 <strong>${ai.loose_script_count}</strong> 個（自動跳過圖音資源鍵並保留原檔備份於 <code>faptool_adv_backup</code>）。`;
           }
-          advBanner.innerHTML = `<div style="color:#93c5fd;font-weight:600;margin-bottom:2px">ADV 引擎模式：${escapeHtml(d.engine)}（Miel / Lilith / 商業抜作通用管線）</div><div>${detail}</div>` +
+          const novelPdfBtnHtml = d.cached_count > 0
+            ? `<button type="button" class="btn btn-sm" id="btn-adv-banner-novel" onclick='exportNovelPdf(${jsAttr(d.game_dir)})' data-tip="立即將目前已翻譯的劇本依章節、角色與對話整理成繁體小說 PDF 並存入遊戲資料夾">輸出小說 PDF</button>`
+            : `<span style="font-size:11.5px;color:var(--muted)">開啟「自動小說 PDF」後，翻譯完成即自動於遊戲資料夾產出小說 PDF</span>`;
+          advBanner.innerHTML =
+            `<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">` +
+            `<div style="color:#93c5fd;font-weight:600">ADV 引擎模式：${escapeHtml(d.engine)}（Miel / Lilith / 商業抜作通用管線）</div>` +
+            `<div>${novelPdfBtnHtml}</div>` +
+            `</div>` +
+            `<div>${detail}</div>` +
             renderLocaleSection(d.locale_info, d.game_dir);
         }
       } else {
@@ -567,6 +575,57 @@ async function previewR18() {
 let TASK_ACTION_IN_FLIGHT = false;
 let PATCHING_IN_FLIGHT = false;
 let RESTORING_IN_FLIGHT = false;
+let NOVEL_PDF_IN_FLIGHT = false;
+
+async function exportNovelPdf(customGameDir = "") {
+  if (NOVEL_PDF_IN_FLIGHT) return;
+  const fromLibrary = Boolean(customGameDir && String(customGameDir).trim());
+  const targetDir = fromLibrary ? String(customGameDir).trim() : getCurrentGameDir();
+  if (!targetDir) {
+    showToast("請先載入或選擇遊戲目錄", "err");
+    return;
+  }
+  NOVEL_PDF_IN_FLIGHT = true;
+  const btn = document.getElementById("btn-export-novel-pdf");
+  const advBtn = document.getElementById("btn-adv-banner-novel");
+  const prevText = btn ? btn.textContent : "輸出小說 PDF";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "整理 PDF 中...";
+  }
+  if (advBtn) advBtn.disabled = true;
+  showToast("正在整理劇本章節並排版輸出繁體小說 PDF...", "info");
+  try {
+    const payload = fromLibrary
+      ? { game_dir: targetDir, from_library: true }
+      : { ...collectConfig(), game_dir: targetDir };
+    const res = await api("/api/export_novel_pdf", "POST", payload);
+    const dlHref = `/api/export_novel_pdf?game_dir=${encodeURIComponent(targetDir)}`;
+    const sizeKb = Math.max(1, Math.round(Number(res.bytes_written || 0) / 1024));
+    const sizeLabel = sizeKb >= 1024 ? `${(sizeKb / 1024).toFixed(2)} MB` : `${sizeKb} KB`;
+    showModal(
+      "繁體小說 PDF 已輸出至遊戲資料夾",
+      `<div style="line-height:1.75;color:var(--text-secondary)">
+        <p style="margin:0 0 8px">作品名稱：<strong style="color:var(--text)">${escapeHtml(res.game_title || "")}</strong>（${escapeHtml(res.engine || "ADV")}）</p>
+        <p style="margin:0 0 8px">整理規模：共 <strong style="color:var(--text)">${Number(res.chapter_count || 0)}</strong> 章 · <strong style="color:var(--text)">${Number(res.page_count || 0)}</strong> 頁 · 已收錄 <strong style="color:#34d399">${Number(res.translated_line_count || 0).toLocaleString()}</strong> 句（約 ${Number(res.char_count || 0).toLocaleString()} 字 · ${sizeLabel}）</p>
+        <div style="margin-top:10px;padding:10px 12px;border-radius:6px;border:1px solid var(--border-strong);background:var(--input-bg);font-family:var(--font-mono);font-size:12px;word-break:break-all;color:var(--text)">${escapeHtml(res.pdf_path || res.file_name || "")}</div>
+        <p style="margin:8px 0 0;font-size:12px;color:var(--muted)">檔案已直接保存在該遊戲資料夾下；您也可以點擊下方按鈕透過瀏覽器直接開啟或另存 PDF。</p>
+      </div>`,
+      `<a class="btn btn-primary" href="${escapeHtml(dlHref)}" target="_blank" rel="noopener">開啟／下載 PDF</a>` +
+        `<button type="button" class="btn" onclick='copyTextToClipboard(${jsAttr(res.pdf_path || "")}, "已複製小說 PDF 完整路徑")'>複製路徑</button>` +
+        `<button type="button" class="btn" onclick="closeModal()">完成</button>`,
+    );
+  } catch (e) {
+    showNotice(e.message, "輸出小說 PDF 失敗");
+  } finally {
+    NOVEL_PDF_IN_FLIGHT = false;
+    if (btn) {
+      btn.textContent = prevText;
+      btn.disabled = false;
+    }
+    if (advBtn) advBtn.disabled = false;
+  }
+}
 
 async function startTranslate() {
   if (TASK_ACTION_IN_FLIGHT) return;
@@ -924,6 +983,8 @@ async function pollStatus() {
     if (patchBtn) patchBtn.disabled = st.running || PATCHING_IN_FLIGHT;
     const restoreBtn = document.getElementById("btn-restore");
     if (restoreBtn) restoreBtn.disabled = st.running || RESTORING_IN_FLIGHT;
+    const novelBtn = document.getElementById("btn-export-novel-pdf");
+    if (novelBtn) novelBtn.disabled = st.running || NOVEL_PDF_IN_FLIGHT;
     const retryBtn = document.getElementById("btn-retry");
     if (retryBtn) retryBtn.disabled = st.running || TASK_ACTION_IN_FLIGHT;
 

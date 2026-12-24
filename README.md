@@ -6,11 +6,12 @@
 
 ## 從 GitHub 直接下載使用（Windows 免安裝版）
 
-1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.10.11-win-x64-portable.zip`**。
+1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.10.12-win-x64-portable.zip`**。
 2. 解壓縮至任意資料夾（例如 `D:\Tools\FapTool\`），直接雙擊 **`FapTool.exe`** 啟動。
 3. 系統匣常駐圖示與獨立工作台視窗會自動開啟，所有個人設定與金鑰皆存放於同目錄 `./data/` 內，不寫入系統登錄檔。
 
 ## 核心亮點
+- **ADV 遊戲（KiriKiri／TyranoScript／Ren'Py／Artemis）劇本自動整理輸出繁體小說 PDF（v2.10.12）**：支援將已翻譯的 ADV 劇本（含 KiriKiri `.ks` 散檔與 `.xp3`／`patch.xp3` 多封包優先覆寫去重）自動過濾系統設定巨集、依章節時序重組並識別角色名稱（支援 `@nm`、`[name]`、`#角色`、`【角色】`、Ren'Py `Character` 與 Artemis `name`）、合併跨行台詞、標示分岐選項並徹底清除 `[l][r][p][ruby]` 等引擎控制碼，排版為附封面、精確頁碼目錄、頁首章節與禁則換行的 **B5 文庫本繁體小說 PDF（`<遊戲名稱>_繁體小說.pdf`）** 直接存放於遊戲資料夾下；工作台預設開啟「自動小說 PDF」（ADV 翻譯或批量潤色完成即自動生成），亦於工作台、ADV 引擎橫幅與遊戲書庫提供一鍵「輸出小說 PDF」按鈕，已翻譯完成的遊戲免重翻即可秒速產出。
 - **自選是否啟用二次潤色 & 校對編輯五欄多階段譯文檢視／手動翻譯（v2.10.11）**：於工作台提供清晰明確的「是否需要二次潤色」雙模式切換（支援「需要潤色（初翻＋精修）」與「不需潤色（僅主力翻譯）」即時切換與自動存檔，並同步於執行列與步驟條提示）；全面升級翻譯快取與「校對編輯」單句詳情面板，為每句獨立記錄並同屏對照 **原文、主力翻譯、潤色翻譯、備援翻譯、最終語句** 五項內容，可一鍵「套用」任一階段譯文至最終語句或自由修改儲存（保留所有 AI 階段草稿不遺失），遇到失敗句或未譯句亦直接提供乾淨輸入框與原因提示方便手工翻譯救回。
 - **商業 KiriKiri2／Black Lilith 遊戲翻譯載入徹底修復、無損 XP3 原地寫回與啟動前自動補丁防呆（v2.10.10）**：徹底解決商業 KiriKiri2 作品（如 Black Lilith `LBK-*` 系列）翻譯完成後免轉區進入遊戲仍顯示日文原文的問題；針對未加密 `.xp3` 封包（`data.xp3`、`scn.xp3` 等）新增**零巨量複製的無損尾端附加原地寫回（Lossless In-Place XP3 Append-Patching）**並搭配**多路徑共用區段 `patch.xp3`**（同時索引根目錄檔名 `01_01.ks` 與子路徑 `scenario/01_01.ks`），即使商業作自訂 `startup.tjs`／`Initialize.tjs` 未掛載 `patch.xp3`、`patch2.xp3` 或於 `patch.xp3` 之後才掛載 `scn.xp3` 亦能 100% 載入繁體劇本，且點「還原備份」可在 1 毫秒內 `ftruncate` 位元級無損復原原封包；針對加密 `data.xp3` 解包散檔遊戲則自動鏡像至 `scenario/` 並避免明文 `patch.xp3` 遭 `cxdec` 解密濾鏡破壞；升級 `Override.tjs`＋`afterinit2.tjs` 置頂註冊 `Storages.addAutoPath` 與延遲掛鉤 `Microsoft JhengHei` 繁體字型、防範 AI 誤產半形 `[中文]` 觸發 KAG 未知標籤中斷；同時於「遊戲書庫」清楚標示**「已寫回繁體 / 尚未寫回」**與一鍵「寫回」按鈕，並在未寫回或舊版補丁狀態下點「免轉區啟動」時自動攔截提示**「一鍵寫回並啟動」**／自動升級補丁（既有翻譯快取直接套用免重翻）。
 - **WOLF RPG v3.1–v3.5+／WolfPro（`GamePro.exe`）LZ4 與加密資料全面支援、GitHub Release 免配額發行（v2.10.9）**：徹底解決新版 WOLF RPG Editor v3.1／v3.3／v3.5 與商業版 `GamePro.exe` 解包後僅抓到標題 1 句而漏掉地圖、資料庫與共用事件的問題；新增完整 **LZ4 區塊解壓縮與寫回重壓縮**（支援 `Map*.mps` `0x65+`、`CommonEvent.dat` `0x93`/`0xCC` 與 `*DataBase.dat` `0xC4`）、原生 **WolfPro `.dat` 解密與兩階段 `UberWolfCli` 解保護**、真實 `FE FF FF FF` 資料表標頭與 UTF-8 `0x55` 檔頭辨識、v3.5 事件指令尾端結構／文字圖片（`picType=2`）／自訂共用事件對話參數提取（自動保護 `112` 字串條件分岐與事件名稱）與 `Game.dat` 內部偏移同步更新；修正工作台步驟 `04` 在僅完成解包備份時誤亮綠燈的問題，並移除 GitHub Release Action 佔用儲存配額的 `upload-artifact` 改為建置前自動清空舊 Artifacts／快取後直發 Release。

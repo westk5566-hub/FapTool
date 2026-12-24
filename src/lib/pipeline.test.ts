@@ -1636,11 +1636,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.10.11 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.10.12 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.10.11');
-  assert.equal(APP_VERSION, '2.10.11');
+  assert.equal(pkg.version, '2.10.12');
+  assert.equal(APP_VERSION, '2.10.12');
   assert.equal(RUNTIME_VERSION, '2');
 
   const webUi = readModularWebUi();
@@ -7482,5 +7482,339 @@ test('v2.10.11 optional Pass-2 polish toggle, multi-stage cache tracking (main/p
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('v2.10.12 ADV KiriKiri script-to-novel chapter organization, TTC->TTF font unpacker, CJK PDF generation in game folder, and auto-export on translation completion', async () => {
+  const {
+    buildAdvNovelChapters,
+    cleanAdvTextForNovel,
+    extractTtfFromTtc,
+    generateAdvNovelPdf,
+    sanitizeNovelPdfFilename,
+  } = await import('./advNovelPdf');
+  const { writeXp3Archive } = await import('./xp3Archive');
+  const expressMod = await import('express');
+  const { createServerContext } = await import('../server/context');
+  const { registerTranslateAndPatchRoutes } = await import('../routes/translatePatch');
+
+  // 1. Pure unit check: extractTtfFromTtc unpacks a valid standalone TTF from a multi-font 'ttcf' TrueType Collection
+  const fakeHeadPayload = Buffer.from('HEAD_TABLE_DATA_1234', 'ascii'); // 20 bytes
+  const fakeCmapPayload = Buffer.from('CMAP_DATA_ODD', 'ascii'); // 13 bytes -> padded to 16
+  // Build a 2-font TTC buffer where font[1] points to shared table data at absolute TTC offsets
+  const ttcBuf = Buffer.alloc(160);
+  ttcBuf.write('ttcf', 0, 'ascii');
+  ttcBuf.writeUInt16BE(2, 4); // major
+  ttcBuf.writeUInt16BE(0, 6); // minor
+  ttcBuf.writeUInt32BE(2, 8); // numFonts = 2
+  ttcBuf.writeUInt32BE(20, 12); // font[0] offset
+  ttcBuf.writeUInt32BE(64, 16); // font[1] offset
+  // Font[1] OffsetTable at byte 64 (2 tables: 'cmap', 'head')
+  ttcBuf.writeUInt32BE(0x00010000, 64); // sfntVersion TrueType
+  ttcBuf.writeUInt16BE(2, 68); // numTables = 2
+  ttcBuf.writeUInt16BE(32, 70);
+  ttcBuf.writeUInt16BE(1, 72);
+  ttcBuf.writeUInt16BE(0, 74);
+  // TableRecord 0 ('cmap') at 76: absolute offset 108, length 13
+  ttcBuf.write('cmap', 76, 'ascii');
+  ttcBuf.writeUInt32BE(0x11223344, 80);
+  ttcBuf.writeUInt32BE(108, 84);
+  ttcBuf.writeUInt32BE(fakeCmapPayload.length, 88);
+  // TableRecord 1 ('head') at 92: absolute offset 124, length 20
+  ttcBuf.write('head', 92, 'ascii');
+  ttcBuf.writeUInt32BE(0x55667788, 96);
+  ttcBuf.writeUInt32BE(124, 100);
+  ttcBuf.writeUInt32BE(fakeHeadPayload.length, 104);
+  fakeCmapPayload.copy(ttcBuf, 108);
+  fakeHeadPayload.copy(ttcBuf, 124);
+
+  const unpackedTtf = extractTtfFromTtc(ttcBuf, 1);
+  assert.equal(unpackedTtf.readUInt32BE(0), 0x00010000);
+  assert.equal(unpackedTtf.readUInt16BE(4), 2);
+  const newCmapOff = unpackedTtf.readUInt32BE(12 + 8);
+  const newHeadOff = unpackedTtf.readUInt32BE(12 + 16 + 8);
+  assert.equal(newCmapOff, 12 + 32); // right after header + 2 records
+  assert.equal(newHeadOff, 12 + 32 + 16); // 4-byte aligned after 13-byte cmap!
+  assert.equal(
+    unpackedTtf.subarray(newCmapOff, newCmapOff + fakeCmapPayload.length).toString('ascii'),
+    'CMAP_DATA_ODD',
+  );
+  assert.equal(
+    unpackedTtf.subarray(newHeadOff, newHeadOff + fakeHeadPayload.length).toString('ascii'),
+    'HEAD_TABLE_DATA_1234',
+  );
+
+  // 2. Tag cleaner & filename sanitizer checks
+  assert.equal(
+    cleanAdvTextForNovel('[cm]「[ruby text="ゆきかぜ"]雪風、いくわよ！」[l][r]準備はいい？[ch text="♥"][p]'),
+    '「雪風、いくわよ！」\n準備はいい？♥',
+  );
+  assert.equal(sanitizeNovelPdfFilename('対魔忍ユキカゼ: Animation*?', '繁體中文'), '対魔忍ユキカゼ_ Animation___繁體小說.pdf');
+
+  // 3. Build a realistic KiriKiri multi-archive + loose override game folder (`RJ153143`)
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-adv-novel-v21012-'));
+  const prevDataDirEnv = process.env.FAPTOOL_DATA_DIR;
+  const dataDir = path.join(tmpRoot, 'faptool_data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  process.env.FAPTOOL_DATA_DIR = dataDir;
+
+  const gameDir = path.join(tmpRoot, 'RJ153143_ユキカゼ');
+  fs.mkdirSync(path.join(gameDir, 'scenario'), { recursive: true });
+  fs.writeFileSync(
+    path.join(gameDir, 'Config.tjs'),
+    ';System.title = "対魔忍ユキカゼ Animation";\r\n',
+    'utf8',
+  );
+
+  // Base data.xp3 contains system `macro.ks` (should be skipped in novel), `00_prologue.ks`, `01_01.ks`, and an older `01_02.ks`
+  const xp3Map = new Map<string, Buffer>([
+    [
+      'macro.ks',
+      Buffer.from('[macro name="nm"][endmacro]\r\n; system macro only\r\n', 'utf8'),
+    ],
+    [
+      'scenario/00_prologue.ks',
+      Buffer.from(
+        [
+          '*pro|序章　闇夜の任務',
+          '冷たい夜風が五車学園の屋上を吹き抜けていた。[p]',
+          '@nm t="ゆきかぜ"',
+          '「今夜の潜入任務、[r]',
+          '絶対に失敗できないわね！」[p]',
+        ].join('\r\n'),
+        'utf8',
+      ),
+    ],
+    [
+      'scenario/01_01.ks',
+      Buffer.from(
+        [
+          '*sc01|第一章　魔城潜入',
+          '[name text="凛子"]',
+          '「落ち着きなさい、[ruby text="ゆきかぜ"]雪風。」[l][r]',
+          '@bg storage="castle_gate"',
+          '[glink target="*go_front" text="正面から突入する"]',
+          '[glink target="*go_stealth" text="裏口から潜入する"]',
+        ].join('\r\n'),
+        'utf8',
+      ),
+    ],
+    [
+      'scenario/01_02.ks',
+      Buffer.from(
+        [
+          '*sc02|旧版第二章',
+          'これは古いアーカイブ内のテキストです。[p]',
+        ].join('\r\n'),
+        'utf8',
+      ),
+    ],
+  ]);
+  writeXp3Archive(
+    path.join(gameDir, 'data.xp3'),
+    Array.from(xp3Map.entries()).map(([name, data]) => ({ name, data })),
+  );
+
+  // Loose `scenario/01_02.ks` overrides `data.xp3`'s `scenario/01_02.ks` (must NOT duplicate Chapter 01_02!)
+  fs.writeFileSync(
+    path.join(gameDir, 'scenario', '01_02.ks'),
+    [
+      '*sc02|第二章　決戦の刻',
+      '#アサギ',
+      '油断するな、敵の気配が近い。[p]',
+      '#',
+      '二人は闇の中へと駆け出した。[p]',
+    ].join('\r\n'),
+    'utf8',
+  );
+
+  const mockTranslations: Record<string, string> = {
+    '対魔忍ユキカゼ Animation': '對魔忍雪風 Animation',
+    '序章　闇夜の任務': '序章　暗夜的任務',
+    '冷たい夜風が五車学園の屋上を吹き抜けていた。': '冰冷的夜風吹拂過五車學園的屋頂。',
+    '「今夜の潜入任務、': '「今晚的潛入任務，',
+    '絶対に失敗できないわね！」': '絕對不能失敗呢！」',
+    '第一章　魔城潜入': '第一章　潛入魔城',
+    '「落ち着きなさい、[ruby text="ゆきかぜ"]雪風。」': '「冷靜一點，雪風。」',
+    '正面から突入する': '從正面突入',
+    '裏口から潜入する': '從後門潛入',
+    '第二章　決戦の刻': '第二章　決戰時刻',
+    'アサギ': '淺蔥',
+    '油断するな、敵の気配が近い。': '別大意，敵人的氣息就在附近。',
+    '二人は闇の中へと駆け出した。': '兩人朝著黑暗深處奔馳而去。',
+  };
+  const glossary: Record<string, string> = {
+    'ゆきかぜ': '雪風',
+    '凛子': '凜子',
+    'アサギ': '淺蔥',
+  };
+
+  // Verify chapter structuring, XP3 vs loose deduplication, multi-line quote merge, speaker resolution & choice blocks
+  const structured = buildAdvNovelChapters(gameDir, mockTranslations, glossary);
+  assert.equal(structured.engine, 'KiriKiri');
+  assert.equal(structured.gameTitle, '對魔忍雪風 Animation');
+  assert.equal(structured.chapters.length, 3, 'macro.ks skipped and 01_02.ks deduplicated to 3 chapters');
+  assert.match(structured.chapters[0].title, /第 01 章　序章　暗夜的任務/);
+  assert.match(structured.chapters[1].title, /第 02 章　第一章　潛入魔城/);
+  assert.match(structured.chapters[2].title, /第 03 章　第二章　決戰時刻/);
+
+  // Multi-line unclosed quote in 00_prologue.ks merged seamlessly under speaker 雪風
+  const proDlg = structured.chapters[0].blocks.find((b) => b.kind === 'dialogue');
+  assert.ok(proDlg && proDlg.kind === 'dialogue');
+  assert.equal(proDlg.speaker, '雪風');
+  assert.equal(proDlg.text, '「今晚的潛入任務，絕對不能失敗呢！」');
+
+  // Choice options in 01_01.ks preserved as choice block and speaker 凜子 resolved
+  const ch1Dlg = structured.chapters[1].blocks.find((b) => b.kind === 'dialogue');
+  assert.ok(ch1Dlg && ch1Dlg.kind === 'dialogue');
+  assert.equal(ch1Dlg.speaker, '凜子');
+  assert.equal(ch1Dlg.text, '「冷靜一點，雪風。」');
+  const ch1Choice = structured.chapters[1].blocks.find((b) => b.kind === 'choice');
+  assert.ok(ch1Choice && ch1Choice.kind === 'choice');
+  assert.deepEqual(ch1Choice.options, ['從正面突入', '從後門潛入']);
+
+  // Loose 01_02.ks overrode data.xp3's old 01_02.ks
+  const ch2Dlg = structured.chapters[2].blocks.find((b) => b.kind === 'dialogue');
+  assert.ok(ch2Dlg && ch2Dlg.kind === 'dialogue');
+  assert.equal(ch2Dlg.speaker, '淺蔥');
+  assert.equal(ch2Dlg.text, '別大意，敵人的氣息就在附近。');
+
+  // Direct generateAdvNovelPdf check
+  const directPdf = await generateAdvNovelPdf({
+    gameDir,
+    translations: mockTranslations,
+    glossary,
+    assetsDir: path.join(dataDir, 'assets'),
+    targetLang: '繁體中文',
+    styleName: '預設風格',
+    productCode: 'RJ153143',
+  });
+  assert.equal(path.dirname(directPdf.pdfPath), gameDir);
+  assert.equal(directPdf.fileName, '對魔忍雪風 Animation_繁體小說.pdf');
+  assert.ok(fs.existsSync(directPdf.pdfPath), 'PDF must be written inside gameDir');
+  assert.ok(directPdf.pageCount >= 4, 'Cover + TOC + body chapter pages');
+  const rawPdfBuf = fs.readFileSync(directPdf.pdfPath);
+  assert.equal(rawPdfBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+  assert.ok(rawPdfBuf.includes(Buffer.from('/FontDescriptor')), 'CJK font must be embedded in PDF');
+  assert.ok(rawPdfBuf.length > 4000);
+  // Remove before testing automatic post-translation generation
+  fs.unlinkSync(directPdf.pdfPath);
+
+  // 4. End-to-end server test: auto-generates Novel PDF in gameDir right when ADV translation finishes + manual POST/GET /api/export_novel_pdf
+  const mockAiServer = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      try {
+        const body = JSON.parse(raw || '{}');
+        const userMsg = String((body.messages || []).find((m: { role: string }) => m.role === 'user')?.content || '');
+        if (userMsg.includes('{"items"')) {
+          const parsed = JSON.parse(userMsg) as { items: Array<{ id: number; text: string }> };
+          const items = parsed.items.map((it) => ({
+            id: it.id,
+            text: mockTranslations[it.text] || it.text.replace(/[\u3041-\u3096\u30a1-\u30fc]+/g, '繁體譯文'),
+          }));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items }) } }] }));
+          return;
+        }
+        const single = mockTranslations[userMsg] || userMsg.replace(/[\u3041-\u3096\u30a1-\u30fc]+/g, '繁體譯文');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { content: single } }] }));
+      } catch (err) {
+        res.writeHead(500);
+        res.end(String(err));
+      }
+    });
+  });
+
+  let apiServer: http.Server | null = null;
+  let ctx: ReturnType<typeof createServerContext> | null = null;
+  try {
+    await new Promise<void>((resolve) => mockAiServer.listen(0, '127.0.0.1', () => resolve()));
+    const aiPort = (mockAiServer.address() as { port: number }).port;
+
+    ctx = createServerContext(0);
+    const expressFn = (expressMod as unknown as { default?: typeof expressMod }).default || expressMod;
+    const app = (expressFn as unknown as () => ReturnType<typeof expressMod.default>)();
+    app.use((expressFn as unknown as typeof expressMod.default).json({ limit: '5mb' }));
+    registerTranslateAndPatchRoutes(app, ctx);
+    apiServer = http.createServer(app);
+    await new Promise<void>((resolve) => apiServer!.listen(0, '127.0.0.1', () => resolve()));
+    const apiPort = (apiServer.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${apiPort}`;
+
+    const startRes = await fetch(`${baseUrl}/api/translate/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        game_dir: gameDir,
+        api_base: `http://127.0.0.1:${aiPort}/v1`,
+        api_keys_raw: 'sk-test-novel-key',
+        model: 'mock-novel-model',
+        two_pass: false,
+        auto_glossary_on_translate: false,
+        auto_export_novel_pdf: true,
+        glossary_raw: 'ゆきかぜ=雪風\n凛子=凜子\nアサギ=淺蔥',
+      }),
+    });
+    assert.equal(startRes.status, 200);
+
+    // Wait for translation + auto-PDF generation to finish
+    for (let i = 0; i < 80; i++) {
+      const stRes = await fetch(`${baseUrl}/api/translate/status`);
+      const st = (await stRes.json()) as { running: boolean; logs: string[] };
+      if (!st.running) {
+        assert.ok(
+          st.logs.some((l) => l.includes('已自動整理並輸出小說 PDF 至遊戲資料夾')),
+          `Expected auto novel PDF log, got: ${st.logs.join(' | ')}`,
+        );
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+
+    const pdfFilesInGameDir = fs.readdirSync(gameDir).filter((f) => f.endsWith('.pdf'));
+    assert.equal(pdfFilesInGameDir.length, 1, 'Novel PDF must be automatically placed in gameDir upon translation finish');
+
+    // Manual 1-click POST /api/export_novel_pdf & GET /api/export_novel_pdf
+    const manualRes = await fetch(`${baseUrl}/api/export_novel_pdf`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ game_dir: gameDir, from_library: true }),
+    });
+    assert.equal(manualRes.status, 200);
+    const manualJson = (await manualRes.json()) as {
+      ok: boolean;
+      pdf_path: string;
+      chapter_count: number;
+      page_count: number;
+    };
+    assert.equal(manualJson.ok, true);
+    assert.equal(path.dirname(manualJson.pdf_path), gameDir);
+    assert.equal(manualJson.chapter_count, 3);
+    assert.ok(manualJson.page_count >= 4);
+
+    const dlRes = await fetch(`${baseUrl}/api/export_novel_pdf?game_dir=${encodeURIComponent(gameDir)}`);
+    assert.equal(dlRes.status, 200);
+    assert.match(dlRes.headers.get('content-type') || '', /application\/pdf/);
+    const dlBuf = Buffer.from(await dlRes.arrayBuffer());
+    assert.equal(dlBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+
+    const webUi = readModularWebUi();
+    assert.ok(webUi.combined.includes('id="auto_export_novel_pdf"'));
+    assert.ok(webUi.combined.includes('id="btn-export-novel-pdf"'));
+    assert.ok(webUi.combined.includes('exportNovelPdf'));
+  } finally {
+    ctx?.flushCaches();
+    apiServer?.close();
+    mockAiServer.close();
+    if (prevDataDirEnv === undefined) {
+      delete process.env.FAPTOOL_DATA_DIR;
+    } else {
+      process.env.FAPTOOL_DATA_DIR = prevDataDirEnv;
+    }
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 
 

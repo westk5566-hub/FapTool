@@ -718,7 +718,7 @@ function sanitizeKsTranslatedBrackets(translated: string, sourceCore: string): s
   });
 }
 
-function splitKsTextLine(rawLine: string): { prefix: string; core: string; suffix: string } | null {
+export function splitKsTextLine(rawLine: string): { prefix: string; core: string; suffix: string } | null {
   const trimmedStart = rawLine.match(/^\s*/)?.[0] ?? '';
   const trimmedEnd = rawLine.match(/\s*$/)?.[0] ?? '';
   let body = rawLine.slice(trimmedStart.length, rawLine.length - trimmedEnd.length);
@@ -1167,21 +1167,17 @@ function processArtemisContent(
 // Unified Extract, Term Extraction, Patch, Backup/Restore & ZIP Collector
 // ---------------------------------------------------------------------------
 
-function collectAdvScripts(info: AdvInspection): Array<{
+export interface AdvCollectedScript {
   kind: 'loose' | 'xp3';
   filePath: string;
   xp3Path?: string;
   xp3Entry?: Xp3Entry;
   buf: Buffer;
-}> {
+}
+
+export function collectAdvScripts(info: AdvInspection): AdvCollectedScript[] {
   const root = info.rootDir;
-  const items: Array<{
-    kind: 'loose' | 'xp3';
-    filePath: string;
-    xp3Path?: string;
-    xp3Entry?: Xp3Entry;
-    buf: Buffer;
-  }> = [];
+  const items: AdvCollectedScript[] = [];
 
   if (info.engine === 'KiriKiri') {
     const xp3Snaps = buildXp3SnapshotMap(root, readBackupManifest(root));

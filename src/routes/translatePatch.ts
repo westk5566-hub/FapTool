@@ -169,6 +169,23 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
             stopSignal,
           );
           ctx.appendLog(`批量潤色完成！共更新 ${cnt} 句。`);
+          const savedAfter = loadConfig(ctx.configPath);
+          const autoPdf =
+            body.auto_export_novel_pdf !== undefined
+              ? Boolean(body.auto_export_novel_pdf)
+              : savedAfter.auto_export_novel_pdf !== false;
+          if (!stopSignal.stopped && cnt > 0 && autoPdf && ctx.isAdvTargetDir(gameDir)) {
+            try {
+              const pdfRes = await ctx.exportGameNovelPdf(gameDir, body);
+              ctx.appendLog(
+                `已自動更新遊戲資料夾內的小說 PDF：${pdfRes.fileName}（共 ${pdfRes.chapterCount} 章、${pdfRes.pageCount} 頁）`,
+              );
+            } catch (pdfErr) {
+              ctx.appendLog(
+                `自動更新小說 PDF 略過：${pdfErr instanceof Error ? pdfErr.message : String(pdfErr)}`,
+              );
+            }
+          }
         } catch (err) {
           ctx.appendLog(`批量潤色錯誤：${String(err)}`);
         } finally {
@@ -763,5 +780,55 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="translations_export.json"');
     res.send(JSON.stringify(mapping, null, 2));
+  });
+
+  // ---- Export Translated Novel PDF Directly Into Game Folder ----
+  app.post('/api/export_novel_pdf', async (req: Request, res: Response) => {
+    try {
+      const savedCfg = loadConfig(ctx.configPath);
+      const fromLibrary = Boolean(req.body?.from_library);
+      const body = ctx.sanitizePublicConfigPatch(req.body);
+      const gameDir = ctx.validateTranslatableGameDir(body.game_dir || savedCfg.game_dir);
+      if (!fromLibrary && body.game_dir) {
+        saveConfig(ctx.configPath, body);
+      }
+      const pdfRes = await ctx.exportGameNovelPdf(gameDir, fromLibrary ? { game_dir: gameDir } : body);
+      ctx.appendLog(
+        `已整理並輸出小說 PDF 至遊戲資料夾：${pdfRes.pdfPath}（共 ${pdfRes.chapterCount} 章、${pdfRes.pageCount} 頁、${pdfRes.charCount.toLocaleString()} 字）`,
+      );
+      res.json({
+        ok: true,
+        pdf_path: pdfRes.pdfPath,
+        file_name: pdfRes.fileName,
+        game_title: pdfRes.gameTitle,
+        engine: pdfRes.engine,
+        chapter_count: pdfRes.chapterCount,
+        line_count: pdfRes.lineCount,
+        translated_line_count: pdfRes.translatedLineCount,
+        char_count: pdfRes.charCount,
+        page_count: pdfRes.pageCount,
+        bytes_written: pdfRes.bytesWritten,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/export_novel_pdf', async (req: Request, res: Response) => {
+    try {
+      const cfg = loadConfig(ctx.configPath);
+      const gameDir = ctx.validateTranslatableGameDir(String(req.query.game_dir || cfg.game_dir || ''));
+      const pdfRes = await ctx.exportGameNovelPdf(gameDir);
+      const asciiFallback = 'novel_tc.pdf';
+      const encodedName = encodeURIComponent(pdfRes.fileName);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `${req.query.inline === '1' ? 'inline' : 'attachment'}; filename="${asciiFallback}"; filename*=UTF-8''${encodedName}`,
+      );
+      res.send(fs.readFileSync(pdfRes.pdfPath));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 }
