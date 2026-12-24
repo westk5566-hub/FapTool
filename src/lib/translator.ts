@@ -931,7 +931,17 @@ export async function translateEntries(
       });
 
       const userPayload = JSON.stringify({ items: maskedItems });
-      let translatedItems: Array<{ src: string; dst: string; provider: 'main' | 'fallback' }> = [];
+      let translatedItems: Array<{
+        src: string;
+        dst: string;
+        provider: 'main' | 'fallback';
+        mainTranslation?: string;
+        mainModel?: string;
+        fallbackTranslation?: string;
+        fallbackModel?: string;
+        polishTranslation?: string;
+        polishModel?: string;
+      }> = [];
 
       const rejectedEntries: TextEntry[] = [];
       const mainFailedRecords: Array<{ entry: TextEntry; reason: string }> = [];
@@ -964,7 +974,13 @@ export async function translateEntries(
             const restored = restoreControlCodes(idMap.get(idx) ?? '', tagsMap.get(idx) ?? []);
             const check = validateTranslation(entry.text, restored, config.targetLang);
             if (check.ok) {
-              translatedItems.push({ src: entry.text, dst: restored, provider: 'main' });
+              translatedItems.push({
+                src: entry.text,
+                dst: restored,
+                provider: 'main',
+                mainTranslation: restored,
+                mainModel: config.model,
+              });
             } else {
               rejectedEntries.push(entry);
               progressCb?.(
@@ -1024,7 +1040,13 @@ export async function translateEntries(
                   reasoningEffort: config.reasoningEffort,
                   label: '主力模型',
                 });
-                translatedItems.push({ src, dst, provider: 'main' });
+                translatedItems.push({
+                  src,
+                  dst,
+                  provider: 'main',
+                  mainTranslation: dst,
+                  mainModel: config.model,
+                });
               } catch (singleErr) {
                 if (singleErr instanceof ApiRequestError && singleErr.isAuthError && !fallbackEnabled) {
                   if (stopSignal) stopSignal.stopped = true;
@@ -1095,7 +1117,13 @@ export async function translateEntries(
                 const restored = restoreControlCodes(fbIdMap.get(idx) ?? '', fbTags.get(idx) ?? []);
                 const check = validateTranslation(entry.text, restored, config.targetLang);
                 if (check.ok) {
-                  translatedItems.push({ src: entry.text, dst: restored, provider: 'fallback' });
+                  translatedItems.push({
+                    src: entry.text,
+                    dst: restored,
+                    provider: 'fallback',
+                    fallbackTranslation: restored,
+                    fallbackModel,
+                  });
                   fbRescuedCount++;
                 } else {
                   fbSingleRetryList.push(entry);
@@ -1137,7 +1165,13 @@ export async function translateEntries(
                     reasoningEffort: 'default',
                     label: `${fallbackProviderLabel} (${fallbackModel})`,
                   });
-                  translatedItems.push({ src, dst, provider: 'fallback' });
+                  translatedItems.push({
+                    src,
+                    dst,
+                    provider: 'fallback',
+                    fallbackTranslation: dst,
+                    fallbackModel,
+                  });
                   fbRescuedCount++;
                 } catch (fbSingleErr) {
                   const fbErrMsg = fbSingleErr instanceof Error ? fbSingleErr.message : String(fbSingleErr);
@@ -1185,7 +1219,7 @@ export async function translateEntries(
       }
 
       // Stage 2: Pass 2 Polish (runs on BOTH Main Model AND Fallback results!)
-      let didPolish = false;
+      const activePolishModel = config.polishModel || 'gemini-4-hydrogen';
       if (config.twoPass && mode === 'r18' && translatedItems.length > 0 && !stopSignal?.stopped) {
         const polishIndices: number[] = [];
         const polishItems: Array<{ id: number; text: string }> = [];
@@ -1212,7 +1246,7 @@ export async function translateEntries(
               apiBase: polishApiBase,
               apiKey: '',
               keyPool: polishKeyPool,
-              model: config.polishModel || 'gemini-4-hydrogen',
+              model: activePolishModel,
               reasoningEffort: config.polishReasoningEffort,
               temperature: 0.45,
               maxRetries: config.maxRetries,
@@ -1223,12 +1257,17 @@ export async function translateEntries(
               stopSignal,
             });
             const polishedMap = extractJsonItems(rawPolish, polishIndices);
-            didPolish = true;
             translatedItems = translatedItems.map((item, idx) => {
               if (!polishedMap.has(idx)) return item;
               const candidate = restoreControlCodes(polishedMap.get(idx) ?? '', polishTags.get(idx) ?? []);
               const check = validateTranslation(item.src, candidate, config.targetLang);
-              return { ...item, dst: check.ok ? candidate : item.dst };
+              if (!check.ok) return item;
+              return {
+                ...item,
+                dst: candidate,
+                polishTranslation: candidate,
+                polishModel: activePolishModel,
+              };
             });
           } catch (polishErr) {
             progressCb?.(
@@ -1242,20 +1281,34 @@ export async function translateEntries(
       }
 
       if (translatedItems.length > 0) {
-        const mainPairs: Array<[string, string]> = [];
-        const fbPairs: Array<[string, string]> = [];
-        for (const item of translatedItems) {
-          if (item.provider === 'fallback') fbPairs.push([item.src, item.dst]);
-          else mainPairs.push([item.src, item.dst]);
+        const batchWrites = translatedItems.map((item) => {
           results[item.src] = item.dst;
-        }
-        const polishTagSuffix = didPolish ? `+${config.polishModel || 'gemini-4-hydrogen'}` : '';
-        if (mainPairs.length > 0) {
-          cache.setMany(mainPairs, config.targetLang, `${config.model}${polishTagSuffix}`);
-        }
-        if (fbPairs.length > 0) {
-          cache.setMany(fbPairs, config.targetLang, `${fallbackModel}${polishTagSuffix}`);
-        }
+          const baseModel = item.provider === 'fallback' ? fallbackModel : config.model;
+          const hasPolish = Boolean(item.polishTranslation);
+          const combinedModel = hasPolish ? `${baseModel}+${item.polishModel || activePolishModel}` : baseModel;
+          const finalSource: 'polish' | 'fallback' | 'main' = hasPolish
+            ? 'polish'
+            : item.provider === 'fallback'
+              ? 'fallback'
+              : 'main';
+          return {
+            src: item.src,
+            dst: item.dst,
+            model: combinedModel,
+            preserveStages: false,
+            stages: {
+              ...(item.mainTranslation ? { mainTranslation: item.mainTranslation, mainModel: item.mainModel || config.model } : {}),
+              ...(item.fallbackTranslation
+                ? { fallbackTranslation: item.fallbackTranslation, fallbackModel: item.fallbackModel || fallbackModel }
+                : {}),
+              ...(item.polishTranslation
+                ? { polishTranslation: item.polishTranslation, polishModel: item.polishModel || activePolishModel }
+                : {}),
+              finalSource,
+            },
+          };
+        });
+        cache.setManyWithStages(batchWrites, config.targetLang, config.model);
         completed += translatedItems.length;
         const last = translatedItems.at(-1);
         if (last) {
@@ -1646,21 +1699,37 @@ export async function polishExistingEntries(
           raw,
           batch.map((_, i) => i),
         );
-        const polishedPairs: Array<[string, string]> = [];
+        const polishedBatch: Array<{
+          src: string;
+          dst: string;
+          model: string;
+          preserveStages: boolean;
+          stages: { polishTranslation: string; polishModel: string; finalSource: 'polish' };
+        }> = [];
         batch.forEach(({ src, dst: prevZh }, idx) => {
           const candidate = restoreControlCodes(idMap.get(idx) ?? '', tagsMap.get(idx) ?? []);
           const check = validateTranslation(src, candidate, config.targetLang);
           if (check.ok) {
-            polishedPairs.push([src, candidate]);
+            polishedBatch.push({
+              src,
+              dst: candidate,
+              model: `polish:${polishModel}`,
+              preserveStages: true,
+              stages: {
+                polishTranslation: candidate,
+                polishModel,
+                finalSource: 'polish',
+              },
+            });
           } else {
             progressCb?.(completed, total, '', `攔截潤色異常 (${check.detail})，保留原譯文：${prevZh.slice(0, 24)}`);
           }
         });
-        if (polishedPairs.length > 0) {
-          cache.setMany(polishedPairs, config.targetLang, `polish:${polishModel}`);
-          completed += polishedPairs.length;
-          const last = polishedPairs.at(-1);
-          if (last) progressCb?.(completed, total, last[0], last[1]);
+        if (polishedBatch.length > 0) {
+          cache.setManyWithStages(polishedBatch, config.targetLang, `polish:${polishModel}`);
+          completed += polishedBatch.length;
+          const last = polishedBatch.at(-1);
+          if (last) progressCb?.(completed, total, last.src, last.dst);
         }
       } catch (err) {
         if (err instanceof ApiRequestError && err.isAuthError) {

@@ -324,6 +324,7 @@ function resetEditorSelection() {
   if (dstEl) dstEl.value = "";
   if (reasonEl) reasonEl.textContent = "";
   if (metaEl) metaEl.textContent = "選取左側句子開始";
+  if (typeof clearEditorStageCards === "function") clearEditorStageCards();
   if (typeof updateEditorLiveMetrics === "function") updateEditorLiveMetrics();
   if (typeof updateEditorBatchBar === "function") updateEditorBatchBar();
 }

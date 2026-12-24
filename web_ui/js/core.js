@@ -283,12 +283,14 @@ function updateWorkflowStepper() {
   if (m2) {
     const modelVal = document.getElementById("model")?.value || "";
     const shortModel = modelVal && modelVal !== CUSTOM_MODEL_SENTINEL ? modelVal : (LAST_VALID_MODEL_VAL.model || "");
+    const twoPassOn = Boolean(document.getElementById("two_pass")?.checked);
+    const polishTag = twoPassOn ? "含潤色" : "不潤色";
     if (apiInfo.ready) {
       m2.textContent = apiInfo.isOllama && apiInfo.keyCount === 0
-        ? `Ollama · ${shortModel || "本機"}`
-        : `${shortModel || "已就緒"} · ${apiInfo.keyCount} Key`;
+        ? `Ollama · ${shortModel || "本機"} · ${polishTag}`
+        : `${shortModel || "已就緒"} · ${apiInfo.keyCount} Key · ${polishTag}`;
     } else {
-      m2.textContent = "請填 API 金鑰";
+      m2.textContent = `請填 API 金鑰 · ${polishTag}`;
     }
   }
   if (m3) {
@@ -849,10 +851,76 @@ function applyConfig(cfg) {
 
 function togglePolishRow() {
   const wrap = document.getElementById("polish-model-wrap");
-  const enabled = document.getElementById("two_pass").checked;
+  const chk = document.getElementById("two_pass");
+  const enabled = Boolean(chk && chk.checked);
   if (wrap) {
     wrap.classList.toggle("model-field-dim", !enabled);
+    wrap.querySelectorAll("select, input").forEach((el) => {
+      el.disabled = !enabled;
+    });
   }
+  const stateEl = document.getElementById("polish-switch-state");
+  if (stateEl) {
+    stateEl.textContent = enabled ? "已開啟" : "已關閉";
+    stateEl.classList.toggle("is-on", enabled);
+    stateEl.classList.toggle("is-off", !enabled);
+  }
+  const btnOn = document.getElementById("btn-polish-mode-on");
+  const btnOff = document.getElementById("btn-polish-mode-off");
+  if (btnOn) {
+    btnOn.classList.toggle("active", enabled);
+    btnOn.setAttribute("aria-checked", enabled ? "true" : "false");
+  }
+  if (btnOff) {
+    btnOff.classList.toggle("active", !enabled);
+    btnOff.setAttribute("aria-checked", !enabled ? "true" : "false");
+  }
+  const hintEl = document.getElementById("polish-mode-hint");
+  if (hintEl) {
+    hintEl.textContent = enabled
+      ? "主力初翻後自動交由潤色模型精修，品質較佳"
+      : "僅執行主力翻譯（跳過二次潤色，速度更快、更省 Token 費用）";
+  }
+  const quickBtn = document.getElementById("btn-quick-two-pass");
+  const quickLbl = document.getElementById("quick-two-pass-label");
+  if (quickBtn) {
+    quickBtn.classList.toggle("is-on", enabled);
+    quickBtn.classList.toggle("is-off", !enabled);
+  }
+  if (quickLbl) {
+    quickLbl.textContent = enabled ? "二次潤色：開啟" : "二次潤色：關閉（僅初翻）";
+  }
+  updateWorkflowStepper();
+}
+
+function onTwoPassToggle(persist = true) {
+  togglePolishRow();
+  if (persist) {
+    const enabled = Boolean(document.getElementById("two_pass")?.checked);
+    saveConfig()
+      .then(() => {
+        showToast(enabled ? "已開啟二次潤色（初翻＋精修）" : "已關閉潤色（僅執行主力翻譯）", "ok");
+      })
+      .catch(() => {});
+  }
+}
+
+function setTwoPassEnabled(enabled, persist = true) {
+  const chk = document.getElementById("two_pass");
+  if (!chk) return;
+  const next = Boolean(enabled);
+  if (chk.checked === next) {
+    togglePolishRow();
+    return;
+  }
+  chk.checked = next;
+  onTwoPassToggle(persist);
+}
+
+function toggleQuickTwoPass() {
+  const chk = document.getElementById("two_pass");
+  if (!chk) return;
+  setTwoPassEnabled(!chk.checked, true);
 }
 
 async function api(url, method = "GET", body = null, extraOpts = {}) {
@@ -1223,7 +1291,7 @@ function openUsageGuideModal(chapterIdx = 0) {
   const ch = USAGE_GUIDE_CHAPTERS[safeIdx];
   const ver = (typeof UPDATE_STATE !== "undefined" && UPDATE_STATE && UPDATE_STATE.current_version)
     ? `v${UPDATE_STATE.current_version}`
-    : "v2.10.10";
+    : "v2.10.11";
 
   const navHtml = USAGE_GUIDE_CHAPTERS.map((c, idx) => `
     <button type="button" class="guide-tab ${idx === safeIdx ? "active" : ""}" data-guide-idx="${idx}" onclick="openUsageGuideModal(${idx})">${escapeHtml(c.tab)}</button>

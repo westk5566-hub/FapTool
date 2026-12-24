@@ -174,6 +174,87 @@ function clearEditorBatchSelection() {
   updateEditorBatchBar();
 }
 
+function getFinalSourceMeta(r) {
+  if (!r) return { label: "", cls: "" };
+  if (r.status === "failed") return { label: "翻譯失敗 · 可手動翻譯", cls: "src-failed" };
+  if (r.status === "untranslated") return { label: "尚未翻譯 · 可手動輸入", cls: "" };
+  const fs = r.final_source || "";
+  if (fs === "manual" || r.model === "manual_edit") return { label: "目前採用：手動編修", cls: "src-manual" };
+  if (fs === "polish") return { label: "目前採用：潤色翻譯", cls: "src-polish" };
+  if (fs === "fallback") return { label: "目前採用：備援翻譯", cls: "src-fallback" };
+  if (fs === "static" || r.model === "static_dict") return { label: "目前採用：內建詞典", cls: "" };
+  return { label: "目前採用：主力翻譯", cls: "" };
+}
+
+function renderStageCard(stageKey, text, model, emptyLabel, isActive) {
+  const boxEl = document.getElementById(`ed-stage-${stageKey}`);
+  const textEl = document.getElementById(`edit-${stageKey}-text`);
+  const modelEl = document.getElementById(`edit-${stageKey}-model`);
+  const adoptBtn = document.getElementById(`btn-adopt-${stageKey}`);
+  const cleanText = typeof text === "string" ? text : "";
+  const hasContent = cleanText.trim().length > 0;
+
+  if (boxEl) {
+    boxEl.classList.toggle("is-active-stage", Boolean(isActive && hasContent));
+  }
+  if (modelEl) {
+    modelEl.textContent = hasContent && model ? model : "";
+  }
+  if (textEl) {
+    textEl.textContent = hasContent ? cleanText : emptyLabel;
+    textEl.classList.toggle("is-empty", !hasContent);
+  }
+  if (adoptBtn) {
+    adoptBtn.disabled = !hasContent;
+  }
+}
+
+function clearEditorStageCards() {
+  renderStageCard("main", "", "", "（尚無主力翻譯紀錄）", false);
+  renderStageCard("polish", "", "", "（未執行潤色）", false);
+  renderStageCard("fallback", "", "", "（未觸發備援）", false);
+  const srcBadge = document.getElementById("edit-final-source");
+  if (srcBadge) {
+    srcBadge.textContent = "";
+    srcBadge.className = "ed-final-source";
+  }
+}
+
+function adoptStageToFinal(stageKey) {
+  if (EDITOR_SELECTED_IDX < 0 || EDITOR_SELECTED_IDX >= EDITOR_ROWS.length) {
+    return showToast("請先選取一筆文本", "err");
+  }
+  const r = EDITOR_ROWS[EDITOR_SELECTED_IDX];
+  const map = {
+    main: { text: r.main_translation || "", name: "主力翻譯" },
+    polish: { text: r.polish_translation || "", name: "潤色翻譯" },
+    fallback: { text: r.fallback_translation || "", name: "備援翻譯" },
+  };
+  const chosen = map[stageKey];
+  if (!chosen || !chosen.text.trim()) {
+    return showToast("此階段沒有可套用的譯文", "info");
+  }
+  const dstEl = document.getElementById("edit-dst");
+  if (dstEl) {
+    dstEl.value = chosen.text;
+    dstEl.focus();
+  }
+  updateEditorLiveMetrics();
+  showToast(`已將「${chosen.name}」填入最終語句（記得點擊儲存）`, "info");
+}
+
+function copySourceToFinal() {
+  const srcEl = document.getElementById("edit-src");
+  const dstEl = document.getElementById("edit-dst");
+  if (!srcEl || !dstEl || !srcEl.value) {
+    return showToast("請先選取一筆文本", "err");
+  }
+  dstEl.value = srcEl.value;
+  dstEl.focus();
+  updateEditorLiveMetrics();
+  showToast("已將原文填入最終語句", "info");
+}
+
 function selectEditorRowByIndex(idx, scrollMobile = false) {
   if (idx < 0 || idx >= EDITOR_ROWS.length) return;
   const r = EDITOR_ROWS[idx];
@@ -191,7 +272,45 @@ function selectEditorRowByIndex(idx, scrollMobile = false) {
   }
 
   document.getElementById("edit-src").value = r.src;
-  document.getElementById("edit-dst").value = r.status === "untranslated" ? "" : r.dst;
+  const dstEl = document.getElementById("edit-dst");
+  dstEl.value = r.status === "translated" ? r.dst : "";
+  dstEl.placeholder =
+    r.status === "failed"
+      ? "此句翻譯失敗，請直接輸入繁體中文手動翻譯後儲存..."
+      : r.status === "untranslated"
+        ? "此句尚未翻譯，可直接在此手動輸入譯文後儲存..."
+        : "修改最終語句後點擊儲存...";
+
+  const finalMeta = getFinalSourceMeta(r);
+  const srcBadge = document.getElementById("edit-final-source");
+  if (srcBadge) {
+    srcBadge.textContent = finalMeta.label;
+    srcBadge.className = "ed-final-source" + (finalMeta.cls ? " " + finalMeta.cls : "");
+  }
+
+  const activeStage = r.status === "translated" ? r.final_source : "";
+  renderStageCard(
+    "main",
+    r.main_translation || "",
+    r.main_model || "",
+    r.status === "failed" ? "（主力翻譯失敗或未產出）" : "（尚無主力翻譯紀錄）",
+    activeStage === "main",
+  );
+  renderStageCard(
+    "polish",
+    r.polish_translation || "",
+    r.polish_model || "",
+    "（未執行潤色）",
+    activeStage === "polish",
+  );
+  renderStageCard(
+    "fallback",
+    r.fallback_translation || "",
+    r.fallback_model || "",
+    "（未觸發備援）",
+    activeStage === "fallback",
+  );
+
   document.getElementById("edit-meta").textContent = `#${idx + 1}/${EDITOR_ROWS.length} · ${r.category} · ${r.model || "未譯"}`;
   document.getElementById("edit-reason").textContent =
     r.fail_reason && r.status !== "translated" ? `原因：${r.fail_reason}` : "";
@@ -293,10 +412,25 @@ async function loadEditor(targetPage) {
         statusLabel = '<span class="status-txt st-failed">[失敗]</span>';
       } else if (r.status === "untranslated") {
         statusLabel = '<span class="status-txt st-untranslated">[未譯]</span>';
+      } else {
+        const fs = r.final_source || "";
+        if (fs === "manual" || r.model === "manual_edit") {
+          statusLabel = '<span class="ed-stage-tag t-manual" title="手動編修">手</span>';
+        } else if (fs === "polish") {
+          statusLabel = '<span class="ed-stage-tag t-polish" title="潤色翻譯">潤</span>';
+        } else if (fs === "fallback") {
+          statusLabel = '<span class="ed-stage-tag t-fallback" title="備援翻譯">備</span>';
+        } else if (fs === "main") {
+          statusLabel = '<span class="ed-stage-tag t-main" title="主力翻譯">主</span>';
+        }
       }
 
       const dstDisplay =
-        r.status === "untranslated" ? '<span style="color:var(--muted)">（尚未翻譯）</span>' : escapeHtml(r.dst);
+        r.status === "untranslated"
+          ? '<span style="color:var(--muted)">（尚未翻譯）</span>'
+          : r.status === "failed"
+            ? '<span style="color:#fca5a5">（翻譯失敗 — 點擊右側手動翻譯）</span>'
+            : escapeHtml(r.dst);
       const isChecked = EDITOR_CHECKED_SRCS.has(r.src);
 
       tr.innerHTML =
@@ -308,6 +442,9 @@ async function loadEditor(targetPage) {
     });
 
     EDITOR_SELECTED_IDX = foundSelectedIdx;
+    if (foundSelectedIdx >= 0) {
+      selectEditorRowByIndex(foundSelectedIdx, false);
+    }
     updateEditorBatchBar();
   } catch (e) {
     console.error(e);
@@ -323,15 +460,16 @@ async function saveEditorRow(advanceNext = false) {
   const src = document.getElementById("edit-src").value;
   const dst = document.getElementById("edit-dst").value;
   if (!src) return showToast("請先選取一筆文本", "err");
+  if (!dst.trim()) return showToast("最終語句不可為空白，請輸入譯文", "err");
   const prevIdx = EDITOR_SELECTED_IDX;
   try {
-    await api("/api/editor/save", "POST", {
+    const saved = await api("/api/editor/save", "POST", {
       game_dir: getCurrentGameDir(),
       target_lang: document.getElementById("target_lang").value.trim() || "繁體中文",
       src,
       dst,
     });
-    showToast(advanceNext ? "已儲存並跳下一句" : "譯文已儲存", "ok");
+    showToast(advanceNext ? "已儲存最終語句並跳下一句" : "最終語句已儲存", "ok");
     await loadEditor(EDITOR_PAGE);
     if (advanceNext && EDITOR_ROWS.length > 0) {
       const targetIdx =
@@ -340,6 +478,18 @@ async function saveEditorRow(advanceNext = false) {
           : Math.min(EDITOR_ROWS.length - 1, Math.max(0, prevIdx));
       selectEditorRowByIndex(targetIdx, false);
       document.getElementById("edit-dst")?.focus();
+    } else if (EDITOR_SELECTED_IDX < 0 && saved) {
+      // Row moved out of current filter (e.g. rescued from failed/untranslated filter)
+      const reasonEl = document.getElementById("edit-reason");
+      if (reasonEl) reasonEl.textContent = "";
+      const srcBadge = document.getElementById("edit-final-source");
+      if (srcBadge) {
+        srcBadge.textContent = "目前採用：手動編修";
+        srcBadge.className = "ed-final-source src-manual";
+      }
+      renderStageCard("main", saved.main_translation || "", saved.main_model || "", "（尚無主力翻譯紀錄）", false);
+      renderStageCard("polish", saved.polish_translation || "", saved.polish_model || "", "（未執行潤色）", false);
+      renderStageCard("fallback", saved.fallback_translation || "", saved.fallback_model || "", "（未觸發備援）", false);
     }
   } catch (e) {
     showNotice(e.message, "儲存失敗");

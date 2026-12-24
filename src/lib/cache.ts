@@ -8,7 +8,29 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { validateTranslation } from './qualityGuard';
 
-export interface CacheRecord {
+export type FinalTranslationSource = 'main' | 'polish' | 'fallback' | 'manual' | 'static';
+
+export interface StageTranslationMeta {
+  mainTranslation?: string;
+  mainModel?: string;
+  polishTranslation?: string;
+  polishModel?: string;
+  fallbackTranslation?: string;
+  fallbackModel?: string;
+  finalSource?: FinalTranslationSource;
+}
+
+export interface ResolvedStageViews {
+  mainTranslation: string;
+  mainModel: string;
+  polishTranslation: string;
+  polishModel: string;
+  fallbackTranslation: string;
+  fallbackModel: string;
+  finalSource: FinalTranslationSource | '';
+}
+
+export interface CacheRecord extends StageTranslationMeta {
   sourceHash: string;
   targetLang: string;
   sourceText: string;
@@ -16,6 +38,121 @@ export interface CacheRecord {
   model: string;
   updatedAt: number;
   failReason?: string;
+}
+
+export interface BatchCacheItem {
+  src: string;
+  dst: string;
+  model?: string;
+  failReason?: string;
+  stages?: StageTranslationMeta;
+  preserveStages?: boolean;
+}
+
+/**
+ * Resolves stage-specific translation drafts for UI display with seamless
+ * backward compatibility for legacy cache records created before v2.10.11.
+ */
+export function resolveStageViews(rec: CacheRecord | null | undefined): ResolvedStageViews {
+  if (!rec) {
+    return {
+      mainTranslation: '',
+      mainModel: '',
+      polishTranslation: '',
+      polishModel: '',
+      fallbackTranslation: '',
+      fallbackModel: '',
+      finalSource: '',
+    };
+  }
+
+  let mainTranslation = typeof rec.mainTranslation === 'string' ? rec.mainTranslation : '';
+  let mainModel = typeof rec.mainModel === 'string' ? rec.mainModel : '';
+  let polishTranslation = typeof rec.polishTranslation === 'string' ? rec.polishTranslation : '';
+  let polishModel = typeof rec.polishModel === 'string' ? rec.polishModel : '';
+  let fallbackTranslation = typeof rec.fallbackTranslation === 'string' ? rec.fallbackTranslation : '';
+  let fallbackModel = typeof rec.fallbackModel === 'string' ? rec.fallbackModel : '';
+  let finalSource: FinalTranslationSource | '' = rec.finalSource || '';
+
+  const hasExplicitStage = Boolean(mainTranslation || polishTranslation || fallbackTranslation);
+  const isFailed = rec.model === '__FAILED__';
+
+  if (!isFailed && rec.translatedText) {
+    if (!hasExplicitStage) {
+      if (rec.model === 'manual_edit') {
+        finalSource = finalSource || 'manual';
+      } else if (rec.model === 'static_dict') {
+        finalSource = finalSource || 'static';
+      } else if (rec.model === 'ai_polish' || rec.model.startsWith('polish:')) {
+        polishTranslation = rec.translatedText;
+        polishModel = rec.model.startsWith('polish:') ? rec.model.slice(7) : 'AI 潤色';
+        finalSource = finalSource || 'polish';
+      } else if (rec.model.includes('+')) {
+        const parts = rec.model.split('+');
+        polishTranslation = rec.translatedText;
+        polishModel = parts[parts.length - 1] || rec.model;
+        finalSource = finalSource || 'polish';
+      } else if (rec.model) {
+        mainTranslation = rec.translatedText;
+        mainModel = rec.model;
+        finalSource = finalSource || 'main';
+      }
+    } else if (!finalSource) {
+      if (rec.model === 'manual_edit') finalSource = 'manual';
+      else if (rec.model === 'static_dict') finalSource = 'static';
+      else if (polishTranslation && rec.translatedText === polishTranslation) finalSource = 'polish';
+      else if (fallbackTranslation && rec.translatedText === fallbackTranslation) finalSource = 'fallback';
+      else if (mainTranslation && rec.translatedText === mainTranslation) finalSource = 'main';
+    }
+  }
+
+  return {
+    mainTranslation,
+    mainModel,
+    polishTranslation,
+    polishModel,
+    fallbackTranslation,
+    fallbackModel,
+    finalSource,
+  };
+}
+
+function buildCompactStageFields(
+  existing: CacheRecord | undefined,
+  incoming: StageTranslationMeta | undefined,
+  preserveExisting: boolean,
+): StageTranslationMeta {
+  const base: ResolvedStageViews =
+    preserveExisting && existing
+      ? resolveStageViews(existing)
+      : {
+          mainTranslation: '',
+          mainModel: '',
+          polishTranslation: '',
+          polishModel: '',
+          fallbackTranslation: '',
+          fallbackModel: '',
+          finalSource: '',
+        };
+
+  const out: StageTranslationMeta = {};
+  const mainT = incoming?.mainTranslation !== undefined ? incoming.mainTranslation : base.mainTranslation;
+  const mainM = incoming?.mainModel !== undefined ? incoming.mainModel : base.mainModel;
+  const polishT = incoming?.polishTranslation !== undefined ? incoming.polishTranslation : base.polishTranslation;
+  const polishM = incoming?.polishModel !== undefined ? incoming.polishModel : base.polishModel;
+  const fbT = incoming?.fallbackTranslation !== undefined ? incoming.fallbackTranslation : base.fallbackTranslation;
+  const fbM = incoming?.fallbackModel !== undefined ? incoming.fallbackModel : base.fallbackModel;
+  const finalSrc = incoming?.finalSource ?? (base.finalSource || undefined);
+
+  if (mainT) out.mainTranslation = mainT;
+  if (mainM && mainT) out.mainModel = mainM;
+  if (polishT) out.polishTranslation = polishT;
+  if (polishM && polishT) out.polishModel = polishM;
+  if (fbT) out.fallbackTranslation = fbT;
+  if (fbM && fbT) out.fallbackModel = fbM;
+  if (finalSrc) out.finalSource = finalSrc;
+
+  return out;
 }
 
 export interface TranslationCacheOptions {
@@ -174,7 +311,28 @@ export class TranslationCache {
               translatedText: item.translatedText,
               model: typeof item.model === 'string' ? item.model : '',
               updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now() / 1000,
-              failReason: typeof item.failReason === 'string' ? item.failReason : undefined,
+              ...(typeof item.failReason === 'string' && item.failReason ? { failReason: item.failReason } : {}),
+              ...(typeof item.mainTranslation === 'string' && item.mainTranslation
+                ? { mainTranslation: item.mainTranslation }
+                : {}),
+              ...(typeof item.mainModel === 'string' && item.mainModel ? { mainModel: item.mainModel } : {}),
+              ...(typeof item.polishTranslation === 'string' && item.polishTranslation
+                ? { polishTranslation: item.polishTranslation }
+                : {}),
+              ...(typeof item.polishModel === 'string' && item.polishModel ? { polishModel: item.polishModel } : {}),
+              ...(typeof item.fallbackTranslation === 'string' && item.fallbackTranslation
+                ? { fallbackTranslation: item.fallbackTranslation }
+                : {}),
+              ...(typeof item.fallbackModel === 'string' && item.fallbackModel
+                ? { fallbackModel: item.fallbackModel }
+                : {}),
+              ...(item.finalSource === 'main' ||
+              item.finalSource === 'polish' ||
+              item.finalSource === 'fallback' ||
+              item.finalSource === 'manual' ||
+              item.finalSource === 'static'
+                ? { finalSource: item.finalSource }
+                : {}),
             });
           }
         }
@@ -268,8 +426,14 @@ export class TranslationCache {
     translatedText: string,
     model = '',
     failReason?: string,
+    stages?: StageTranslationMeta,
+    options?: { preserveStages?: boolean },
   ): void {
     const h = TranslationCache.hashText(sourceText);
+    const key = TranslationCache.makeKey(h, targetLang);
+    const existing = this.records.get(key);
+    const preserve = options?.preserveStages ?? (model === 'manual_edit' || model === 'ai_polish' || model.startsWith('polish:'));
+    const stageFields = buildCompactStageFields(existing, stages, preserve);
     const rec: CacheRecord = {
       sourceHash: h,
       targetLang,
@@ -278,23 +442,55 @@ export class TranslationCache {
       model,
       updatedAt: Date.now() / 1000,
       ...(failReason ? { failReason } : {}),
+      ...stageFields,
     };
-    this.records.set(TranslationCache.makeKey(h, targetLang), rec);
+    this.records.set(key, rec);
     this.scheduleSave(model === 'manual_edit');
   }
 
   setMany(items: Array<[string, string]>, targetLang: string, model = ''): void {
     if (items.length === 0) return;
     const now = Date.now() / 1000;
+    const defaultStages: StageTranslationMeta | undefined =
+      model === 'static_dict' ? { finalSource: 'static' } : undefined;
     for (const [src, dst] of items) {
       const h = TranslationCache.hashText(src);
-      this.records.set(TranslationCache.makeKey(h, targetLang), {
+      const key = TranslationCache.makeKey(h, targetLang);
+      const existing = this.records.get(key);
+      const preserve = model === 'manual_edit' || model === 'ai_polish' || model.startsWith('polish:');
+      const stageFields = buildCompactStageFields(existing, defaultStages, preserve);
+      this.records.set(key, {
         sourceHash: h,
         targetLang,
         sourceText: src,
         translatedText: model === '__FAILED__' ? src : dst,
         model,
         updatedAt: now,
+        ...stageFields,
+      });
+    }
+    this.scheduleSave(false);
+  }
+
+  setManyWithStages(items: BatchCacheItem[], targetLang: string, defaultModel = ''): void {
+    if (items.length === 0) return;
+    const now = Date.now() / 1000;
+    for (const item of items) {
+      const h = TranslationCache.hashText(item.src);
+      const key = TranslationCache.makeKey(h, targetLang);
+      const existing = this.records.get(key);
+      const model = item.model ?? defaultModel;
+      const preserve = item.preserveStages ?? (model === 'manual_edit' || model === 'ai_polish' || model.startsWith('polish:'));
+      const stageFields = buildCompactStageFields(existing, item.stages, preserve);
+      this.records.set(key, {
+        sourceHash: h,
+        targetLang,
+        sourceText: item.src,
+        translatedText: model === '__FAILED__' ? item.src : item.dst,
+        model,
+        updatedAt: now,
+        ...(item.failReason ? { failReason: item.failReason } : {}),
+        ...stageFields,
       });
     }
     this.scheduleSave(false);
@@ -348,9 +544,14 @@ export class TranslationCache {
       const isFailed = !this.isRecordValid(rec);
       if (onlyFailed && !isFailed) continue;
       if (kw) {
+        const matchStage =
+          (rec.mainTranslation && rec.mainTranslation.toLowerCase().includes(kw)) ||
+          (rec.polishTranslation && rec.polishTranslation.toLowerCase().includes(kw)) ||
+          (rec.fallbackTranslation && rec.fallbackTranslation.toLowerCase().includes(kw));
         if (
           !rec.sourceText.toLowerCase().includes(kw) &&
-          !rec.translatedText.toLowerCase().includes(kw)
+          !rec.translatedText.toLowerCase().includes(kw) &&
+          !matchStage
         ) {
           continue;
         }

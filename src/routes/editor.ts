@@ -4,7 +4,7 @@
 
 import fs from 'node:fs';
 import type { Express, Request, Response } from 'express';
-import { getCachePath } from '../lib/cache';
+import { getCachePath, resolveStageViews } from '../lib/cache';
 import { loadConfig } from '../lib/configManager';
 import { type ControlCodeMode, protectControlCodes } from '../lib/controlCodes';
 import type { TextEntry } from '../lib/rpgmParser';
@@ -84,11 +84,19 @@ export function registerEditorRoutes(app: Express, ctx: ServerContext): void {
       is_failed: boolean;
       is_untranslated: boolean;
       fail_reason: string;
+      main_translation: string;
+      main_model: string;
+      polish_translation: string;
+      polish_model: string;
+      fallback_translation: string;
+      fallback_model: string;
+      final_source: string;
     }> = [];
 
     for (const e of entries) {
       const rec = cache.getRecord(e.text, lang);
       const validDst = cache.get(e.text, lang);
+      const stages = resolveStageViews(rec);
       if (validDst !== null && rec) {
         translatedCount++;
         allRows.push({
@@ -100,19 +108,33 @@ export function registerEditorRoutes(app: Express, ctx: ServerContext): void {
           is_failed: false,
           is_untranslated: false,
           fail_reason: '',
+          main_translation: stages.mainTranslation,
+          main_model: stages.mainModel,
+          polish_translation: stages.polishTranslation,
+          polish_model: stages.polishModel,
+          fallback_translation: stages.fallbackTranslation,
+          fallback_model: stages.fallbackModel,
+          final_source: stages.finalSource,
         });
       } else if (rec && rec.model === '__FAILED__') {
         failedCount++;
         untranslatedCount++;
         allRows.push({
           src: e.text,
-          dst: e.text,
+          dst: '',
           model: '__FAILED__',
           category: e.category,
           status: 'failed',
           is_failed: true,
           is_untranslated: true,
           fail_reason: rec.failReason || '翻譯失敗或遭防汙染攔截',
+          main_translation: stages.mainTranslation,
+          main_model: stages.mainModel,
+          polish_translation: stages.polishTranslation,
+          polish_model: stages.polishModel,
+          fallback_translation: stages.fallbackTranslation,
+          fallback_model: stages.fallbackModel,
+          final_source: '',
         });
       } else {
         untranslatedCount++;
@@ -125,6 +147,13 @@ export function registerEditorRoutes(app: Express, ctx: ServerContext): void {
           is_failed: false,
           is_untranslated: true,
           fail_reason: '尚未翻譯',
+          main_translation: '',
+          main_model: '',
+          polish_translation: '',
+          polish_model: '',
+          fallback_translation: '',
+          fallback_model: '',
+          final_source: '',
         });
       }
     }
@@ -134,7 +163,13 @@ export function registerEditorRoutes(app: Express, ctx: ServerContext): void {
       if (filter === 'failed' && !r.is_failed) return false;
       if (filter === 'translated' && r.is_untranslated) return false;
       if (q) {
-        return matchesEditorQuery(r.src, q, editorCodeMode) || matchesEditorQuery(r.dst, q, editorCodeMode);
+        return (
+          matchesEditorQuery(r.src, q, editorCodeMode) ||
+          matchesEditorQuery(r.dst, q, editorCodeMode) ||
+          (r.main_translation && matchesEditorQuery(r.main_translation, q, editorCodeMode)) ||
+          (r.polish_translation && matchesEditorQuery(r.polish_translation, q, editorCodeMode)) ||
+          (r.fallback_translation && matchesEditorQuery(r.fallback_translation, q, editorCodeMode))
+        );
       }
       return true;
     });
@@ -177,9 +212,30 @@ export function registerEditorRoutes(app: Express, ctx: ServerContext): void {
         return;
       }
       const cache = ctx.getGameCache(gameDir);
-      cache.set(src, lang, dst, 'manual_edit');
+      cache.set(
+        src,
+        lang,
+        dst,
+        'manual_edit',
+        undefined,
+        { finalSource: 'manual' },
+        { preserveStages: true },
+      );
       cache.flush();
-      res.json({ ok: true });
+      const updatedRec = cache.getRecord(src, lang);
+      const stages = resolveStageViews(updatedRec);
+      res.json({
+        ok: true,
+        dst,
+        model: 'manual_edit',
+        final_source: stages.finalSource || 'manual',
+        main_translation: stages.mainTranslation,
+        main_model: stages.mainModel,
+        polish_translation: stages.polishTranslation,
+        polish_model: stages.polishModel,
+        fallback_translation: stages.fallbackTranslation,
+        fallback_model: stages.fallbackModel,
+      });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -207,14 +263,48 @@ export function registerEditorRoutes(app: Express, ctx: ServerContext): void {
         res.status(400).json({ error: '請先輸入有效的主力、潤色或備援 API Key' });
         return;
       }
-      const polished = await polishSingleWithAi(src, dst, tCfg);
+      const polished = await polishSingleWithAi(src, dst.trim() ? dst : src, tCfg);
+      const effectivePolishModel = (tCfg.polishModel || tCfg.model || 'ai_polish').trim();
       const gameDir = ctx.resolveGameDir(String(req.body?.game_dir || cfg.game_dir || ''));
+      let stagePayload = {
+        main_translation: '',
+        main_model: '',
+        polish_translation: polished,
+        polish_model: effectivePolishModel,
+        fallback_translation: '',
+        fallback_model: '',
+        final_source: 'polish',
+      };
       if (gameDir) {
         const cache = ctx.getGameCache(gameDir);
-        cache.set(src, tCfg.targetLang, polished, 'ai_polish');
+        cache.set(
+          src,
+          tCfg.targetLang,
+          polished,
+          'ai_polish',
+          undefined,
+          { polishTranslation: polished, polishModel: effectivePolishModel, finalSource: 'polish' },
+          { preserveStages: true },
+        );
         cache.flush();
+        const updatedRec = cache.getRecord(src, tCfg.targetLang);
+        const stages = resolveStageViews(updatedRec);
+        stagePayload = {
+          main_translation: stages.mainTranslation,
+          main_model: stages.mainModel,
+          polish_translation: stages.polishTranslation || polished,
+          polish_model: stages.polishModel || effectivePolishModel,
+          fallback_translation: stages.fallbackTranslation,
+          fallback_model: stages.fallbackModel,
+          final_source: stages.finalSource || 'polish',
+        };
       }
-      res.json({ polished, style_id: tCfg.styleId, style_name: tCfg.styleName });
+      res.json({
+        polished,
+        style_id: tCfg.styleId,
+        style_name: tCfg.styleName,
+        ...stagePayload,
+      });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -293,8 +383,17 @@ export function registerEditorRoutes(app: Express, ctx: ServerContext): void {
           const item = items[idx];
           try {
             const polished = await polishSingleWithAi(item.src, item.dst || item.src, tCfg);
+            const effectivePolishModel = (tCfg.polishModel || tCfg.model || 'ai_polish').trim();
             if (cache) {
-              cache.set(item.src, tCfg.targetLang, polished, 'ai_polish');
+              cache.set(
+                item.src,
+                tCfg.targetLang,
+                polished,
+                'ai_polish',
+                undefined,
+                { polishTranslation: polished, polishModel: effectivePolishModel, finalSource: 'polish' },
+                { preserveStages: true },
+              );
             }
             results.push({ src: item.src, polished });
           } catch (e) {

@@ -116,6 +116,10 @@
           <button type="button" class="btn btn-warn" id="btn-stop" onclick="stopTranslate()" disabled data-tip="安全暫停，已完成批次立即存檔">暫停</button>
           <button type="button" class="btn btn-ok" id="btn-patch" onclick="patchGame()" data-tip="將已驗證譯文寫回遊戲並自動備份原檔">寫回遊戲</button>
           <button type="button" class="btn btn-danger" id="btn-retry" onclick="retryFailed()" style="display:none" data-tip="重譯所有未譯與失敗句">補譯缺漏 (<span id="fail-cnt">0</span>)</button>
+          <button type="button" class="btn btn-sm ws-polish-quick-btn is-on" id="btn-quick-two-pass" onclick="toggleQuickTwoPass()" data-tip="點擊快速切換是否於初翻後執行二次潤色（設定會立即儲存）">
+            <span class="ws-polish-dot" aria-hidden="true"></span>
+            <span id="quick-two-pass-label">二次潤色：開啟</span>
+          </button>
         </div>
 
         <div class="row ws-util-row">
@@ -173,15 +177,26 @@
             <div class="cfg-section-head">
               <span class="cfg-kicker">模型配置</span>
               <div class="cfg-inline-actions">
-                <label class="switch-inline" data-tip="初翻後自動以潤色模型精修劇情對話">
-                  <span>二次潤色</span>
+                <button type="button" class="btn btn-xs" id="btn-discover-models" onclick="discoverModels(false, 'main')" data-tip="從主力 API 即時取得可用模型清單">偵測模型</button>
+              </div>
+            </div>
+
+            <div class="polish-choice-card" id="polish-choice-card">
+              <div class="polish-choice-head">
+                <span class="field-label" style="margin:0">是否需要二次潤色</span>
+                <label class="switch-inline" style="gap:6px" data-tip="切換是否於主力初翻後使用潤色模型精修劇情對話">
+                  <span id="polish-switch-state" class="polish-state-txt is-on">已開啟</span>
                   <span class="switch-control">
-                    <input type="checkbox" id="two_pass" checked onchange="togglePolishRow()" />
+                    <input type="checkbox" id="two_pass" checked onchange="onTwoPassToggle(true)" />
                     <span class="switch-track"></span>
                   </span>
                 </label>
-                <button type="button" class="btn btn-xs" id="btn-discover-models" onclick="discoverModels(false, 'main')" data-tip="從主力 API 即時取得可用模型清單">偵測模型</button>
               </div>
+              <div class="seg-group seg-2 polish-mode-seg" role="radiogroup" aria-label="選擇是否需要二次潤色">
+                <button type="button" class="seg-btn active" id="btn-polish-mode-on" role="radio" aria-checked="true" onclick="setTwoPassEnabled(true, true)">需要潤色（初翻＋精修）</button>
+                <button type="button" class="seg-btn" id="btn-polish-mode-off" role="radio" aria-checked="false" onclick="setTwoPassEnabled(false, true)">不需潤色（僅主力翻譯）</button>
+              </div>
+              <div id="polish-mode-hint" class="meta-line" style="font-size:11.5px">主力初翻後自動交由潤色模型精修，品質較佳</div>
             </div>
 
             <div class="model-pair">
@@ -457,7 +472,7 @@
       <div class="panel stack ed-detail-sticky" id="editor-detail-card">
         <div class="section-head" style="margin-bottom:0">
           <div>
-            <h2 class="section-title">單句編輯</h2>
+            <h2 class="section-title">單句多階段校對</h2>
             <div class="meta-line" id="edit-meta" style="margin-top:2px">選取左側句子開始</div>
           </div>
           <div class="row" style="gap:6px">
@@ -466,25 +481,70 @@
             <button type="button" class="btn btn-xs mobile-only-btn" onclick="scrollToEditorList()">返回</button>
           </div>
         </div>
-        <div class="field">
-          <label class="field-label" for="edit-src">原文</label>
-          <textarea id="edit-src" rows="3" readonly placeholder="由左側清單選取句子"></textarea>
-        </div>
+
         <div class="field">
           <div class="field-label-row">
-            <label class="field-label" for="edit-dst">譯文</label>
+            <label class="field-label" for="edit-src">原文</label>
+            <button type="button" class="meta-link" id="btn-copy-src-to-dst" onclick="copySourceToFinal()" data-tip="將原文填入最終語句（方便手動翻譯或保留控制碼）">複製原文至最終語句</button>
+          </div>
+          <textarea id="edit-src" rows="2" readonly placeholder="由左側清單選取句子"></textarea>
+        </div>
+
+        <div class="ed-stages-stack" aria-label="各階段譯文對照">
+          <div class="ed-stage-box ed-stage-main" id="ed-stage-main">
+            <div class="ed-stage-head">
+              <div class="ed-stage-title-wrap">
+                <span class="ed-stage-label">主力翻譯</span>
+                <span class="ed-stage-model" id="edit-main-model"></span>
+              </div>
+              <button type="button" class="btn btn-xs" id="btn-adopt-main" onclick="adoptStageToFinal('main')" disabled>套用</button>
+            </div>
+            <div class="ed-stage-body is-empty" id="edit-main-text">（尚無主力翻譯紀錄）</div>
+          </div>
+
+          <div class="ed-stage-box ed-stage-polish" id="ed-stage-polish">
+            <div class="ed-stage-head">
+              <div class="ed-stage-title-wrap">
+                <span class="ed-stage-label">潤色翻譯</span>
+                <span class="ed-stage-model" id="edit-polish-model"></span>
+              </div>
+              <button type="button" class="btn btn-xs" id="btn-adopt-polish" onclick="adoptStageToFinal('polish')" disabled>套用</button>
+            </div>
+            <div class="ed-stage-body is-empty" id="edit-polish-text">（未執行潤色）</div>
+          </div>
+
+          <div class="ed-stage-box ed-stage-fallback" id="ed-stage-fallback">
+            <div class="ed-stage-head">
+              <div class="ed-stage-title-wrap">
+                <span class="ed-stage-label">備援翻譯</span>
+                <span class="ed-stage-model" id="edit-fallback-model"></span>
+              </div>
+              <button type="button" class="btn btn-xs" id="btn-adopt-fallback" onclick="adoptStageToFinal('fallback')" disabled>套用</button>
+            </div>
+            <div class="ed-stage-body is-empty" id="edit-fallback-text">（未觸發備援）</div>
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-label-row">
+            <div class="row" style="gap:8px;align-items:center">
+              <label class="field-label" for="edit-dst" style="margin:0">最終語句</label>
+              <span class="ed-final-source" id="edit-final-source"></span>
+            </div>
             <span class="meta-line" id="edit-live-metrics">0 字</span>
           </div>
-          <textarea id="edit-dst" rows="6" placeholder="輸入譯文..." oninput="updateEditorLiveMetrics()"></textarea>
+          <textarea id="edit-dst" rows="4" placeholder="輸入或修改最終語句（翻譯失敗或未譯時可直接手工翻譯後儲存）..." oninput="updateEditorLiveMetrics()"></textarea>
         </div>
+
         <!-- Live Control-Code Guard -->
         <div class="ed-code-guard" id="edit-code-guard" style="display:none"></div>
         <div class="reason-note" id="edit-reason"></div>
-        <div class="row-between">
-          <span class="meta-line" style="font-size:11.5px">Ctrl+Shift+P 潤色</span>
-          <div class="row" style="gap:8px">
-            <button type="button" class="btn" id="btn-ai-polish" onclick="aiPolishRow()" data-tip="依目前風格單句 AI 潤色 (Ctrl+Shift+P)">AI 潤色</button>
-            <button type="button" class="btn btn-primary" id="btn-save-row" onclick="saveEditorRow(false)" data-tip="儲存譯文 (Ctrl+Enter 儲存並跳下一句)">儲存譯文</button>
+
+        <div class="row-between" style="flex-wrap:wrap;gap:8px">
+          <button type="button" class="btn btn-sm" id="btn-ai-polish" onclick="aiPolishRow()" data-tip="依目前風格單句 AI 潤色 (Ctrl+Shift+P)">AI 單句潤色</button>
+          <div class="row" style="gap:6px">
+            <button type="button" class="btn btn-sm" id="btn-save-next" onclick="saveEditorRow(true)" data-tip="儲存最終語句並自動跳至下一句 (Ctrl+Enter)">儲存並下一句</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-save-row" onclick="saveEditorRow(false)" data-tip="儲存目前最終語句至快取">儲存最終語句</button>
           </div>
         </div>
       </div>

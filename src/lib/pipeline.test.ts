@@ -1636,11 +1636,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.10.10 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.10.11 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.10.10');
-  assert.equal(APP_VERSION, '2.10.10');
+  assert.equal(pkg.version, '2.10.11');
+  assert.equal(APP_VERSION, '2.10.11');
   assert.equal(RUNTIME_VERSION, '2');
 
   const webUi = readModularWebUi();
@@ -7058,4 +7058,429 @@ test('v2.10.10 Commercial KiriKiri2 / Black Lilith (LBK-30068): v2.30 40-byte mi
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('v2.10.11 optional Pass-2 polish toggle, multi-stage cache tracking (main/polish/fallback/final), and Proofread Editor 5-stage API & manual rescue', async () => {
+  const http = await import('node:http');
+  const expressMod = (await import('express')).default;
+  const { TranslationCache, resolveStageViews } = await import('./cache');
+  const { translateEntries, polishExistingEntries } = await import('./translator');
+  const { createServerContext } = await import('../server/context');
+  const { registerEditorRoutes } = await import('../routes/editor');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-v21011-'));
+  const prevDataDirEnv = process.env.FAPTOOL_DATA_DIR;
+
+  // Local mock OpenAI-compatible server covering main, polish, and fallback models
+  const apiHits: Array<{ model: string; role: string }> = [];
+  const mockAiServer = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      const payload = JSON.parse(raw || '{}') as {
+        model?: string;
+        messages?: Array<{ role: string; content: string }>;
+      };
+      const model = String(payload.model || '');
+      const userMsg = payload.messages?.find((m) => m.role === 'user')?.content || '';
+      const sysMsg = payload.messages?.find((m) => m.role === 'system')?.content || '';
+
+      if (req.url?.startsWith('/main')) {
+        apiHits.push({ model, role: 'main' });
+        if (userMsg.includes('{"items"')) {
+          const parsed = JSON.parse(userMsg) as { items: Array<{ id: number; text: string }> };
+          const items = parsed.items.map((it) => {
+            if (it.text.includes('失敗テスト')) {
+              return { id: it.id, text: 'I cannot fulfill this request.' };
+            }
+            return { id: it.id, text: `主力初翻：${it.text.replace(/[あ-んア-ン]/g, '')}真的太棒了` };
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items }) } }] }));
+          return;
+        }
+        // Single-sentence retry for failure case still fails on main so fallback takes over
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { content: 'I cannot translate explicit content.' } }] }));
+        return;
+      }
+
+      if (req.url?.startsWith('/fallback')) {
+        apiHits.push({ model, role: 'fallback' });
+        if (userMsg.includes('{"items"')) {
+          const parsed = JSON.parse(userMsg) as { items: Array<{ id: number; text: string }> };
+          const items = parsed.items.map((it) => ({ id: it.id, text: `備援搶救譯文：突破封鎖完成翻譯` }));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items }) } }] }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { content: '備援搶救譯文：單句成功補譯完成' } }] }));
+        return;
+      }
+
+      if (req.url?.startsWith('/polish')) {
+        apiHits.push({ model, role: 'polish' });
+        if (userMsg.includes('{"items"')) {
+          const parsed = JSON.parse(userMsg) as { items: Array<{ id: number; text: string }> };
+          const items = parsed.items.map((it) => ({
+            id: it.id,
+            text: `潤色精修後：${it.text.replace(/^主力初翻：|^備援搶救譯文：/, '')}，語氣更自然流暢`,
+          }));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items }) } }] }));
+          return;
+        }
+        // Single-row polish via /api/editor/ai_polish
+        const singleOut = sysMsg ? '單句AI潤色精修：情節張力十足的最終版本' : '單句AI潤色精修版本';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { content: singleOut } }] }));
+        return;
+      }
+
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise<void>((resolve) => mockAiServer.listen(0, '127.0.0.1', () => resolve()));
+  const aiPort = (mockAiServer.address() as { port: number }).port;
+  const mainBase = `http://127.0.0.1:${aiPort}/main`;
+  const polishBase = `http://127.0.0.1:${aiPort}/polish`;
+  const fallbackBase = `http://127.0.0.1:${aiPort}/fallback`;
+
+  try {
+    // 1. twoPass: false skips Pass 2 polish entirely and stores only mainTranslation
+    const cacheNoPolishPath = path.join(tmpRoot, 'cache_nopolish.json');
+    const cacheNoPolish = new TranslationCache(cacheNoPolishPath);
+    const lineA = '今日はすごく楽しかったね、また明日も一緒に遊ぼう！';
+    await translateEntries(
+      [{ text: lineA, category: 'dialogue' }],
+      {
+        apiBase: mainBase,
+        apiKeys: ['sk-main-test-key'],
+        model: 'main-fast-v1',
+        reasoningEffort: 'low',
+        targetLang: '繁體中文',
+        batchSize: 5,
+        concurrency: 1,
+        temperature: 0.3,
+        maxRetries: 1,
+        timeoutSec: 15,
+        twoPass: false,
+        polishModel: 'polish-pro-v2',
+        polishReasoningEffort: 'low',
+        polishApiBase: polishBase,
+        polishApiKeys: ['sk-polish-test-key'],
+        glossary: {},
+      },
+      cacheNoPolish,
+    );
+    assert.equal(
+      apiHits.filter((h) => h.role === 'polish').length,
+      0,
+      'twoPass: false must not call the polish endpoint',
+    );
+    const recNoPolish = cacheNoPolish.getRecord(lineA, '繁體中文');
+    assert.ok(recNoPolish);
+    assert.ok(recNoPolish.mainTranslation?.includes('主力初翻'));
+    assert.equal(recNoPolish.mainModel, 'main-fast-v1');
+    assert.equal(recNoPolish.polishTranslation, undefined);
+    assert.equal(recNoPolish.finalSource, 'main');
+    assert.equal(recNoPolish.translatedText, recNoPolish.mainTranslation);
+
+    // 2. twoPass: true records mainTranslation + polishTranslation, AND fallbackTranslation + polishTranslation when main fails
+    apiHits.length = 0;
+    const cacheTwoPassPath = path.join(tmpRoot, 'cache_twopass.json');
+    const cacheTwoPass = new TranslationCache(cacheTwoPassPath);
+    const lineB = '魔王城の最奥に辿り着いたぞ、覚悟を決めろ！';
+    const lineFallback = '失敗テストの長いセリフだから主力では拒否されてしまうのだ！';
+    await translateEntries(
+      [
+        { text: lineB, category: 'r18' },
+        { text: lineFallback, category: 'r18' },
+      ],
+      {
+        apiBase: mainBase,
+        apiKeys: ['sk-main-test-key'],
+        model: 'main-fast-v1',
+        reasoningEffort: 'low',
+        targetLang: '繁體中文',
+        batchSize: 5,
+        concurrency: 1,
+        temperature: 0.3,
+        maxRetries: 1,
+        timeoutSec: 15,
+        twoPass: true,
+        polishModel: 'polish-pro-v2',
+        polishReasoningEffort: 'low',
+        polishApiBase: polishBase,
+        polishApiKeys: ['sk-polish-test-key'],
+        fallbackApiBase: fallbackBase,
+        fallbackApiKeys: ['sk-fallback-test-key'],
+        fallbackModel: 'deepseek-rescue',
+        glossary: {},
+      },
+      cacheTwoPass,
+    );
+    assert.ok(apiHits.some((h) => h.role === 'polish'), 'twoPass: true must call the polish endpoint');
+    assert.ok(apiHits.some((h) => h.role === 'fallback'), 'failed main line must invoke fallback endpoint');
+
+    // Reload from disk to verify JSON round-trip persistence of all stage fields
+    const reloadedCache = new TranslationCache(cacheTwoPassPath);
+    const recB = reloadedCache.getRecord(lineB, '繁體中文');
+    assert.ok(recB);
+    assert.ok(recB.mainTranslation?.includes('主力初翻'));
+    assert.equal(recB.mainModel, 'main-fast-v1');
+    assert.ok(recB.polishTranslation?.includes('潤色精修後'));
+    assert.equal(recB.polishModel, 'polish-pro-v2');
+    assert.equal(recB.fallbackTranslation, undefined);
+    assert.equal(recB.translatedText, recB.polishTranslation);
+    assert.equal(recB.finalSource, 'polish');
+
+    const recFb = reloadedCache.getRecord(lineFallback, '繁體中文');
+    assert.ok(recFb);
+    assert.equal(recFb.mainTranslation, undefined);
+    assert.ok(recFb.fallbackTranslation?.includes('備援搶救譯文'));
+    assert.equal(recFb.fallbackModel, 'deepseek-rescue');
+    assert.ok(recFb.polishTranslation?.includes('潤色精修後'));
+    assert.equal(recFb.polishModel, 'polish-pro-v2');
+    assert.equal(recFb.translatedText, recFb.polishTranslation);
+    assert.equal(recFb.finalSource, 'polish');
+
+    // 3. Legacy cache compatibility + polishExistingEntries preserves inferred mainTranslation
+    const legacyPath = path.join(tmpRoot, 'legacy_cache.json');
+    const legacySrc = '古いキャッシュに保存された大切な会話テキストだよ！';
+    fs.writeFileSync(
+      legacyPath,
+      JSON.stringify([
+        {
+          sourceHash: TranslationCache.hashText(legacySrc),
+          targetLang: '繁體中文',
+          sourceText: legacySrc,
+          translatedText: '舊版快取中的主力譯文內容！',
+          model: 'gemini-3.8-flash',
+          updatedAt: Date.now() / 1000,
+        },
+      ]),
+      'utf8',
+    );
+    const legacyCache = new TranslationCache(legacyPath);
+    const legacyViews = resolveStageViews(legacyCache.getRecord(legacySrc, '繁體中文'));
+    assert.equal(legacyViews.mainTranslation, '舊版快取中的主力譯文內容！');
+    assert.equal(legacyViews.mainModel, 'gemini-3.8-flash');
+    assert.equal(legacyViews.finalSource, 'main');
+
+    await polishExistingEntries(
+      [{ text: legacySrc, category: 'dialogue' }],
+      {
+        apiBase: mainBase,
+        apiKeys: ['sk-main-test-key'],
+        model: 'gemini-3.8-flash',
+        reasoningEffort: 'low',
+        targetLang: '繁體中文',
+        batchSize: 5,
+        concurrency: 1,
+        temperature: 0.3,
+        maxRetries: 1,
+        timeoutSec: 15,
+        twoPass: true,
+        polishModel: 'polish-pro-v2',
+        polishReasoningEffort: 'low',
+        polishApiBase: polishBase,
+        polishApiKeys: ['sk-polish-test-key'],
+        glossary: {},
+      },
+      legacyCache,
+    );
+    const legacyAfterPolish = legacyCache.getRecord(legacySrc, '繁體中文');
+    assert.ok(legacyAfterPolish);
+    assert.equal(legacyAfterPolish.mainTranslation, '舊版快取中的主力譯文內容！');
+    assert.ok(legacyAfterPolish.polishTranslation?.includes('潤色精修後'));
+    assert.equal(legacyAfterPolish.finalSource, 'polish');
+
+    // 4. Proofread Editor API: 5-stage search payload, stage preservation on manual save, failed row manual rescue, and AI single polish
+    const gameDir = path.join(tmpRoot, 'editor_game');
+    const dataDir = path.join(gameDir, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'System.json'), JSON.stringify({ gameTitle: 'StageTest' }), 'utf8');
+    const srcMulti = 'お兄ちゃん、ずっと待ってたんだよ！';
+    const srcFailed = 'この過激なセリフは翻訳に失敗してしまった！';
+    fs.writeFileSync(
+      path.join(dataDir, 'CommonEvents.json'),
+      JSON.stringify([
+        null,
+        {
+          id: 1,
+          name: 'Test',
+          list: [
+            { code: 401, indent: 0, parameters: [srcMulti] },
+            { code: 401, indent: 0, parameters: [srcFailed] },
+          ],
+        },
+      ]),
+      'utf8',
+    );
+
+    const isolatedDataDir = path.join(tmpRoot, 'faptool_data');
+    fs.mkdirSync(isolatedDataDir, { recursive: true });
+    process.env.FAPTOOL_DATA_DIR = isolatedDataDir;
+
+    const app = expressMod();
+    app.use(expressMod.json());
+    const ctx = createServerContext(0);
+    registerEditorRoutes(app, ctx);
+    const editorServer = http.createServer(app);
+    await new Promise<void>((resolve) => editorServer.listen(0, '127.0.0.1', () => resolve()));
+
+    try {
+      const editorPort = (editorServer.address() as { port: number }).port;
+      const baseUrl = `http://127.0.0.1:${editorPort}`;
+
+      const gCache = ctx.getGameCache(gameDir);
+      gCache.set(
+        srcMulti,
+        '繁體中文',
+        '哥哥，人家一直都在等你喔！',
+        'main-fast-v1+polish-pro-v2',
+        undefined,
+        {
+          mainTranslation: '哥哥，我一直在等你呢！',
+          mainModel: 'main-fast-v1',
+          polishTranslation: '哥哥，人家一直都在等你喔！',
+          polishModel: 'polish-pro-v2',
+          fallbackTranslation: '兄長，我一直在等待著你！',
+          fallbackModel: 'deepseek-rescue',
+          finalSource: 'polish',
+        },
+        { preserveStages: false },
+      );
+      gCache.set(srcFailed, '繁體中文', srcFailed, '__FAILED__', '模型拒答內容過濾');
+      gCache.flush();
+
+      // Search must return all 5 stage fields + empty dst for failed row + match stage text queries
+      const searchRes = await fetch(
+        `${baseUrl}/api/editor/search?game_dir=${encodeURIComponent(gameDir)}&target_lang=${encodeURIComponent('繁體中文')}`,
+      );
+      const searchJson = (await searchRes.json()) as {
+        rows: Array<{
+          src: string;
+          dst: string;
+          status: string;
+          main_translation: string;
+          main_model: string;
+          polish_translation: string;
+          polish_model: string;
+          fallback_translation: string;
+          fallback_model: string;
+          final_source: string;
+          fail_reason: string;
+        }>;
+      };
+      const multiRow = searchJson.rows.find((r) => r.src === srcMulti)!;
+      assert.ok(multiRow);
+      assert.equal(multiRow.main_translation, '哥哥，我一直在等你呢！');
+      assert.equal(multiRow.main_model, 'main-fast-v1');
+      assert.equal(multiRow.polish_translation, '哥哥，人家一直都在等你喔！');
+      assert.equal(multiRow.polish_model, 'polish-pro-v2');
+      assert.equal(multiRow.fallback_translation, '兄長，我一直在等待著你！');
+      assert.equal(multiRow.fallback_model, 'deepseek-rescue');
+      assert.equal(multiRow.dst, '哥哥，人家一直都在等你喔！');
+      assert.equal(multiRow.final_source, 'polish');
+
+      const failedRow = searchJson.rows.find((r) => r.src === srcFailed)!;
+      assert.ok(failedRow);
+      assert.equal(failedRow.status, 'failed');
+      assert.equal(failedRow.dst, '', 'failed row final text should be blank for clean manual translation');
+      assert.equal(failedRow.fail_reason, '模型拒答內容過濾');
+
+      // Querying a keyword that only exists in fallback_translation still finds the row
+      const fbQueryRes = await fetch(
+        `${baseUrl}/api/editor/search?game_dir=${encodeURIComponent(gameDir)}&q=${encodeURIComponent('兄長')}`,
+      );
+      const fbQueryJson = (await fbQueryRes.json()) as { rows: Array<{ src: string }> };
+      assert.equal(fbQueryJson.rows.length, 1);
+      assert.equal(fbQueryJson.rows[0].src, srcMulti);
+
+      // Manual edit on multiRow updates final text while PRESERVING main, polish, and fallback drafts!
+      const saveMultiRes = await fetch(`${baseUrl}/api/editor/save`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          game_dir: gameDir,
+          target_lang: '繁體中文',
+          src: srcMulti,
+          dst: '歐尼醬，我等你好久了啦！',
+        }),
+      });
+      const saveMultiJson = (await saveMultiRes.json()) as {
+        ok: boolean;
+        final_source: string;
+        main_translation: string;
+        polish_translation: string;
+        fallback_translation: string;
+      };
+      assert.equal(saveMultiJson.ok, true);
+      assert.equal(saveMultiJson.final_source, 'manual');
+      assert.equal(saveMultiJson.main_translation, '哥哥，我一直在等你呢！');
+      assert.equal(saveMultiJson.polish_translation, '哥哥，人家一直都在等你喔！');
+      assert.equal(saveMultiJson.fallback_translation, '兄長，我一直在等待著你！');
+
+      // Manual translation of failed row rescues it to status='translated'
+      const saveFailedRes = await fetch(`${baseUrl}/api/editor/save`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          game_dir: gameDir,
+          target_lang: '繁體中文',
+          src: srcFailed,
+          dst: '這句激烈台詞由玩家手工翻譯完成！',
+        }),
+      });
+      const saveFailedJson = (await saveFailedRes.json()) as { ok: boolean };
+      assert.equal(saveFailedJson.ok, true);
+
+      const searchAfterRes = await fetch(
+        `${baseUrl}/api/editor/search?game_dir=${encodeURIComponent(gameDir)}&target_lang=${encodeURIComponent('繁體中文')}`,
+      );
+      const searchAfterJson = (await searchAfterRes.json()) as {
+        failed_in_db: number;
+        rows: Array<{ src: string; dst: string; status: string; final_source: string; main_translation: string }>;
+      };
+      assert.equal(searchAfterJson.failed_in_db, 0);
+      const rescuedRow = searchAfterJson.rows.find((r) => r.src === srcFailed)!;
+      assert.equal(rescuedRow.status, 'translated');
+      assert.equal(rescuedRow.dst, '這句激烈台詞由玩家手工翻譯完成！');
+      assert.equal(rescuedRow.final_source, 'manual');
+
+      const editedMultiRow = searchAfterJson.rows.find((r) => r.src === srcMulti)!;
+      assert.equal(editedMultiRow.dst, '歐尼醬，我等你好久了啦！');
+      assert.equal(editedMultiRow.final_source, 'manual');
+      assert.equal(editedMultiRow.main_translation, '哥哥，我一直在等你呢！');
+
+      // 5. Verify Web UI includes explicit polish choice controls & 5-stage editor markup
+      const webUi = readModularWebUi();
+      assert.ok(webUi.combined.includes('id="btn-polish-mode-on"'));
+      assert.ok(webUi.combined.includes('id="btn-polish-mode-off"'));
+      assert.ok(webUi.combined.includes('id="btn-quick-two-pass"'));
+      assert.ok(webUi.combined.includes('setTwoPassEnabled'));
+      assert.ok(webUi.combined.includes('id="edit-main-text"'));
+      assert.ok(webUi.combined.includes('id="edit-polish-text"'));
+      assert.ok(webUi.combined.includes('id="edit-fallback-text"'));
+      assert.ok(webUi.combined.includes('adoptStageToFinal'));
+    } finally {
+      editorServer.close();
+    }
+  } finally {
+    mockAiServer.close();
+    if (prevDataDirEnv === undefined) {
+      delete process.env.FAPTOOL_DATA_DIR;
+    } else {
+      process.env.FAPTOOL_DATA_DIR = prevDataDirEnv;
+    }
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 
