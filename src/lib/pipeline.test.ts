@@ -6959,6 +6959,10 @@ test('v2.10.10 Commercial KiriKiri2 / Black Lilith (LBK-30068): v2.30 40-byte mi
     assert.equal(fs.existsSync(path.join(encDir, 'system')), false);
 
     // ---- Part 3: `/api/library` patch status & `/api/locale/launch` unpatched guard + v1->v2 auto-upgrade ----
+    // Remove dummy .exe so Windows CI exits cleanly at findPrimaryGameExe() right after auto-patching,
+    // avoiding live LocaleEmulator downloads and detached LEProc.exe handles locking `tools/LocaleEmulator`.
+    fs.rmSync(path.join(lbkDir, 'LBK-30068.exe'), { force: true });
+
     const isolatedDataDir = path.join(tmpRoot, 'faptool_data');
     fs.mkdirSync(isolatedDataDir, { recursive: true });
     process.env.FAPTOOL_DATA_DIR = isolatedDataDir;
