@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.1 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.2 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.1');
-  assert.equal(APP_VERSION, '3.0.1');
+  assert.equal(pkg.version, '3.0.2');
+  assert.equal(APP_VERSION, '3.0.2');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.1/m, 'README.md must include a v3.0.1 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.1-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.2/m, 'README.md must include a v3.0.2 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.2-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -8600,6 +8600,22 @@ test('v2.10.16 MZ UskAchievementSave.js (Scene_UskTitle Game_System.checkAchieve
       // Exact pattern from UskAchievementSave.js:319:29 — calls .includes() on module cache AND/OR $gameSystem property!
       return Boolean(moduleAchievementCache!.includes(id) || this._uskAchievement!.includes(id));
     };
+    (Game_System as unknown as { prototype: Record<string, unknown> }).prototype.removeAchievement = function (
+      this: { _uskAchievement: string[] | null },
+      id: string,
+    ) {
+      // Exact pattern from UskAchievementSave.js:347:39 (called by MIRA.resetAchievementPregEndId -> MIRA.initPreg)
+      const idx = moduleAchievementCache!.findIndex((x) => x === id);
+      if (idx >= 0) moduleAchievementCache!.splice(idx, 1);
+      const localIdx = this._uskAchievement!.findIndex((x) => x === id);
+      if (localIdx >= 0) this._uskAchievement!.splice(localIdx, 1);
+    };
+    (Game_System as unknown as { prototype: Record<string, unknown> }).prototype.getAchievementList = function () {
+      return moduleAchievementCache!.slice();
+    };
+    (Game_System as unknown as { prototype: Record<string, unknown> }).prototype.countAchievement = function () {
+      return moduleAchievementCache!.length;
+    };
 
     let createdSystem: Record<string, unknown> | null = null;
     const dataManager = {
@@ -8619,6 +8635,12 @@ test('v2.10.16 MZ UskAchievementSave.js (Scene_UskTitle Game_System.checkAchieve
             fileName: 'Usk.Achievement.rmmzsave',
             data: '["ach_clear_01"]',
             mtimeMs: 2000,
+          },
+          'CorruptNull': {
+            slot: 'CorruptNull',
+            fileName: 'CorruptNull.rmmzsave',
+            data: 'null',
+            mtimeMs: 2001,
           },
         },
       });
@@ -8663,6 +8685,13 @@ test('v2.10.16 MZ UskAchievementSave.js (Scene_UskTitle Game_System.checkAchieve
       });
     assert.ok(Array.isArray(moduleAchievementCache), 'Missing MZ save must enter .catch() and keep achievement list as [] (never null)');
 
+    // Case A2: Stale save file that previously serialized literal "null" MUST also reject instead of overwriting cache with null!
+    let corruptNullRejected = false;
+    await (mzStorage.loadObject as (n: string) => Promise<unknown>)('CorruptNull').catch(() => {
+      corruptNullRejected = true;
+    });
+    assert.equal(corruptNullRejected, true, 'StorageManager.loadObject must reject literal null save payloads');
+
     // Case B: Case-insensitive lookup of existing PC save ("usk.achievement" vs "Usk.Achievement")
     const loadedExisting = await (mzStorage.loadObject as (n: string) => Promise<string[]>)('usk.achievement');
     assert.deepEqual(loadedExisting, ['ach_clear_01']);
@@ -8672,14 +8701,23 @@ test('v2.10.16 MZ UskAchievementSave.js (Scene_UskTitle Game_System.checkAchieve
     dataManager.createGameObjects();
     assert.ok(createdSystem);
     const checkFn = (createdSystem as { checkAchievement: (id: string) => boolean }).checkAchievement;
+    const removeFn = (createdSystem as { removeAchievement: (id: string) => void }).removeAchievement;
+    const listFn = (createdSystem as { getAchievementList: () => string[] }).getAchievementList;
+    const countFn = (createdSystem as { countAchievement: () => number }).countAchievement;
     assert.equal(checkFn.call(createdSystem, 'ach_01'), false);
     assert.ok(Array.isArray((createdSystem as { _uskAchievement: unknown })._uskAchievement), 'Null achievement property on $gameSystem must self-heal to []');
 
-    // Case D: Even if module-closure cache is still null on Frame 1 of Scene_UskTitle before Promise settles, checkAchievement returns false cleanly
+    // Case D: Even if module-closure cache is still null, checkAchievement, removeAchievement (findIndex!),
+    //         getAchievementList, and countAchievement all degrade gracefully without crashing!
     moduleAchievementCache = null;
+    (createdSystem as { _uskAchievement: unknown })._uskAchievement = null;
     assert.doesNotThrow(() => {
       assert.equal(checkFn.call(createdSystem, 'ach_01'), false);
+      assert.equal(removeFn.call(createdSystem, 'preg_end_01'), undefined);
+      assert.deepEqual(Array.from(listFn.call(createdSystem)), []);
+      assert.equal(countFn.call(createdSystem), 0);
     });
+    assert.ok(Array.isArray((createdSystem as { _uskAchievement: unknown })._uskAchievement), 'removeAchievement must self-heal null property to []');
 
     // 3. Remote stream HiDPI (150%/200%) unaware-app L-deadzone crop & mobile aspect-preserving viewport fit
     const rdsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src', 'lib', 'remoteDesktopStream.ts'), 'utf8');
@@ -9229,6 +9267,18 @@ test('v3.0.1 KiriKiri F8 CG unlock fix: 100% pure TJS2 semantics (no closures, c
         name: 'data/scenario/h01.ks',
         content: '*scene_a\nあぁっ……！[p]\n*scene_b\nだめぇ……！[p]\n',
       },
+      {
+        name: 'data/system/title.ks',
+        content: [
+          '[if exp="sf.sys_voice_ti == 1"][call storage="sys_voice_ti.ks"][endif]',
+          '[if exp="sf.title_voice == 1"][playse storage="&sf.ev_custom_se"][endif]',
+          '[eval exp="sf.clear_voice = 0"][eval exp="sf.cg_page = 0"][eval exp="sf.cg_label = \'pg1\'"]',
+        ].join('\n'),
+      },
+      {
+        name: 'data/system/sys_voice_ti.ks',
+        content: '*ti_voice\n[playse storage="&sf.ti_voice_file"]\n[return]\n',
+      },
     ],
     1800,
     ['evimage/ev03c.png', 'bgimage/room01.png'],
@@ -9242,6 +9292,19 @@ test('v3.0.1 KiriKiri F8 CG unlock fix: 100% pure TJS2 semantics (no closures, c
   assert.ok(byKey.get('cg_dic')?.subKeys?.includes('ev03c'), 'Must materialize dynamic sub-dictionary sf.cg_dic["ev03c"]');
   assert.ok(byKey.has('trail_h01_scene_a'), 'Must extract KAG3 *label trail flag trail_h01_scene_a');
   assert.ok(byKey.has('trail_h01_scene_b'), 'Must extract KAG3 *label trail flag trail_h01_scene_b');
+  // Audio/voice/title/page/string/media sf keys (e.g. Lilith sys_voice_ti.ks) MUST be strictly excluded!
+  for (const forbidden of [
+    'sys_voice_ti',
+    'title_voice',
+    'clear_voice',
+    'ev_custom_se',
+    'ti_voice_file',
+    'cg_page',
+    'cg_label',
+    'trail_sys_voice_ti_ti_voice',
+  ]) {
+    assert.equal(byKey.has(forbidden), false, `Forbidden voice/title/media sf key "${forbidden}" must never be scanned as a CG flag`);
+  }
 
   // 2. Strict TJS2 language audit on generated Override.tjs
   const overrideTjs = buildKiriKiriTcFontOverrideTjs({
@@ -9422,15 +9485,28 @@ test('v3.0.1 KiriKiri F8 CG unlock fix: 100% pure TJS2 semantics (no closures, c
   // Step C: Now KAGWindow finishes initializing with existing user settings & partial progress
   const sflags = createTjsDict({
     bgmvol: 75,
+    clear_voice: 0,
+    sys_voice_ti: 0,
     cg_existing_seen: 1,
     cg_dynamic_unseen: 0,
     cg: createTjsDict({ ev00_prologue: 1, ev99_encrypted: 0 }),
   });
   const msgLayer = { userFace: 'MS Gothic', defaultFace: 'MS Gothic', font: { face: 'MS Gothic' } };
+  const playedSeFiles: string[] = [];
+  const tagHandlers = createTjsDict({
+    playse: (elm: { storage?: unknown }) => {
+      if (!elm || typeof elm.storage !== 'string' || elm.storage === '') {
+        throw new Error('"" は対応していないメディアタイプです');
+      }
+      playedSeFiles.push(elm.storage);
+      return 0;
+    },
+  });
   const fakeKag = {
     caption: '淫獄の館',
     focused: true,
     sflags,
+    tagHandlers,
     chDefaultFace: 'MS Gothic',
     defaultFace: 'MS Gothic',
     fore: { messages: createTjsArray([msgLayer]) },
@@ -9445,7 +9521,7 @@ test('v3.0.1 KiriKiri F8 CG unlock fix: 100% pure TJS2 semantics (no closures, c
   globalObj.sf = sflags;
   (tjsSandbox.Window as { mainWindow: unknown }).mainWindow = fakeKag;
 
-  // Run one tick -> fonts apply & onKeyDown binds
+  // Run one tick -> fonts apply & onKeyDown + playse guard bind
   simTickMs += 16;
   for (const h of [...continuousHandlers]) h();
   assert.equal(msgLayer.font.face, 'Microsoft JhengHei', 'Deferred TC font must apply once global.kag appears');
@@ -9466,6 +9542,14 @@ test('v3.0.1 KiriKiri F8 CG unlock fix: 100% pure TJS2 semantics (no closures, c
   assert.equal((sflags.cg as Record<string, unknown>).ev99_encrypted, 1, 'Runtime dynamic sub-dictionary key sf.cg["ev99_encrypted"] must be unlocked');
   assert.equal((sflags.cg as Record<string, unknown>).ev00_prologue, 1, 'Pre-existing seen sub-dictionary key must remain intact');
   assert.equal(sflags.bgmvol, 75, 'Audio volume sf.bgmvol MUST NEVER be modified');
+  assert.equal(sflags.clear_voice, 0, 'Voice selector sf.clear_voice MUST NEVER be modified at runtime');
+  assert.equal(sflags.sys_voice_ti, 0, 'Title voice selector sf.sys_voice_ti MUST NEVER be modified at runtime');
+  // Reproduces Lilith sys_voice_ti.ks:45 `[playse storage=""]` -> must return 0 cleanly, while normal SE still plays!
+  assert.doesNotThrow(() => {
+    assert.equal((tagHandlers.playse as (e: { storage: string }) => number)({ storage: '' }), 0);
+    assert.equal((tagHandlers.playse as (e: { storage: string }) => number)({ storage: 'sv01.ogg' }), 0);
+  });
+  assert.deepEqual(playedSeFiles, ['sv01.ogg']);
   assert.ok(fakeKag.caption.includes('全CG已開啟'), 'Window caption must reflect unlocked state');
   assert.ok(globalObj.__ft_toastLayer !== TJS_VOID, 'On-screen KiriKiri Layer toast banner must appear');
   assert.equal(savedSysVarsCount, 1);

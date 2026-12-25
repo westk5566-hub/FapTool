@@ -1190,9 +1190,30 @@ export function renderSaveSyncBridgeJs(
         if (hydratedFromHost || (slot && slotStore[slot])) {
           return Promise.reject(new Error("Savefile not found"));
         }
-        if (origLoadFromForage) return origLoadFromForage(saveName);
+        if (origLoadFromForage) {
+          return Promise.resolve(origLoadFromForage(saveName)).then(function (val) {
+            if (!isValidPayload(val)) {
+              return Promise.reject(new Error("Savefile not found"));
+            }
+            return val;
+          });
+        }
         return Promise.reject(new Error("Savefile not found"));
       };
+
+      if (typeof SM.loadObject === "function" && !SM.loadObject.__faptoolNullGuarded) {
+        var origLoadObject = SM.loadObject.bind(SM);
+        var guardedLoadObject = function (saveName) {
+          return Promise.resolve(origLoadObject(saveName)).then(function (obj) {
+            if (obj === null || obj === undefined) {
+              return Promise.reject(new Error("Savefile not found"));
+            }
+            return obj;
+          });
+        };
+        guardedLoadObject.__faptoolNullGuarded = true;
+        SM.loadObject = guardedLoadObject;
+      }
 
       SM.forageExists = function (saveName) {
         syncForageKeys();
@@ -1625,57 +1646,88 @@ export function renderSaveSyncBridgeJs(
     }, true);
   }
 
-  // Defense-in-depth for custom achievement/global save plugins (e.g. UskAchievementSave.js on Scene_UskTitle):
-  // Guards Game_System.prototype.*Achievement* against null.includes(...) if an async global save is still loading
-  // or if browser localStorage.getItem(key) -> JSON.parse(null) returned null before first save.
+  // Defense-in-depth for custom achievement/global save plugins (e.g. UskAchievementSave.js on Scene_UskTitle
+  // and UskMiraStatusEX.js calling Game_System.prototype.removeAchievement):
+  // Guards Game_System.prototype.*Achievement* and DataManager.*Achievement* against null/undefined array
+  // dereferences (includes, findIndex, indexOf, splice, filter, push, etc.) across V8/WebKit/Firefox.
+  function repairNullAchievementProps(target) {
+    try {
+      if (!target || typeof target !== "object") return;
+      var ownKeys = Object.keys(target);
+      for (var k = 0; k < ownKeys.length; k++) {
+        var prop = ownKeys[k];
+        if (/(?:achieve|ach|trophy|medal)/i.test(prop) && target[prop] == null) {
+          target[prop] = [];
+        }
+      }
+    } catch (_) {}
+  }
+
+  function achievementFallbackReturn(fnName) {
+    if (/^(?:check|is|has|can)/i.test(fnName)) return false;
+    if (/index/i.test(fnName)) return -1;
+    if (/(?:count|num|rate|percent|total)/i.test(fnName)) return 0;
+    if (/^(?:get|all|list|filter)/i.test(fnName)) return [];
+    return undefined;
+  }
+
+  function guardAchievementMethodsOn(host) {
+    if (!host || (typeof host !== "object" && typeof host !== "function")) return false;
+    var methodNames = Object.getOwnPropertyNames(host);
+    for (var i = 0; i < methodNames.length; i++) {
+      var fnName = methodNames[i];
+      if (!/achieve/i.test(fnName)) continue;
+      var origFn;
+      try {
+        origFn = host[fnName];
+      } catch (_) {
+        continue;
+      }
+      if (typeof origFn !== "function" || origFn.__faptoolAchGuarded) continue;
+      (function (name, orig) {
+        var wrapped = function () {
+          try {
+            return orig.apply(this, arguments);
+          } catch (err) {
+            var msg = err && err.message ? String(err.message) : "";
+            var errName = err && err.name ? String(err.name) : "";
+            var isNullDeref =
+              (err instanceof TypeError || errName === "TypeError") &&
+              (
+                /cannot (?:read|set) propert/i.test(msg) ||
+                /(?:null|undefined) is not an object/i.test(msg) ||
+                /\bis (?:null|undefined)\b/i.test(msg) ||
+                /is not iterable/i.test(msg) ||
+                /(?:includes|indexOf|lastIndexOf|findIndex|find|filter|map|forEach|some|every|reduce|push|pop|shift|unshift|splice|slice|concat|sort|join|length)/i.test(msg)
+              );
+            if (isNullDeref) {
+              repairNullAchievementProps(this);
+              repairNullAchievementProps(window.$gameSystem);
+              repairNullAchievementProps(window.DataManager);
+              repairNullAchievementProps(window.ConfigManager);
+              try {
+                return orig.apply(this, arguments);
+              } catch (_) {
+                return achievementFallbackReturn(name);
+              }
+            }
+            throw err;
+          }
+        };
+        wrapped.__faptoolAchGuarded = true;
+        host[name] = wrapped;
+      })(fnName, origFn);
+    }
+    return true;
+  }
+
   function wrapGameSystemPrototype() {
     try {
-      var GS = window.Game_System;
-      if (!GS || !GS.prototype) return false;
-      var proto = GS.prototype;
-      var methodNames = Object.getOwnPropertyNames(proto);
-      for (var i = 0; i < methodNames.length; i++) {
-        var fnName = methodNames[i];
-        if (!/achieve/i.test(fnName)) continue;
-        var origFn = proto[fnName];
-        if (typeof origFn !== "function" || origFn.__faptoolAchGuarded) continue;
-        (function (name, orig) {
-          var isChecker = /^(?:check|is|has)/i.test(name);
-          var wrapped = function () {
-            try {
-              return orig.apply(this, arguments);
-            } catch (err) {
-              var msg = err && err.message ? String(err.message) : "";
-              var errName = err && err.name ? String(err.name) : "";
-              if (
-                (err instanceof TypeError || errName === "TypeError") &&
-                (msg.indexOf("includes") !== -1 || msg.indexOf("indexOf") !== -1 || msg.indexOf("push") !== -1)
-              ) {
-                try {
-                  if (this && typeof this === "object") {
-                    var ownKeys = Object.keys(this);
-                    for (var k = 0; k < ownKeys.length; k++) {
-                      var prop = ownKeys[k];
-                      if (/achieve/i.test(prop) && this[prop] === null) {
-                        this[prop] = [];
-                      }
-                    }
-                  }
-                } catch (_) {}
-                try {
-                  return orig.apply(this, arguments);
-                } catch (_) {
-                  return isChecker ? false : undefined;
-                }
-              }
-              throw err;
-            }
-          };
-          wrapped.__faptoolAchGuarded = true;
-          proto[name] = wrapped;
-        })(fnName, origFn);
-      }
-      return true;
+      var GS = resolveGlobalClass("Game_System");
+      var DM = resolveGlobalClass("DataManager");
+      var ok1 = Boolean(GS && GS.prototype && guardAchievementMethodsOn(GS.prototype));
+      var ok2 = Boolean(DM && guardAchievementMethodsOn(DM));
+      return ok1 || ok2;
     } catch (_) {
       return false;
     }

@@ -41,7 +41,7 @@ import {
 export type AdvEngine = 'KiriKiri' | 'TyranoScript' | 'RenPy' | 'Artemis';
 
 export const ADV_BACKUP_DIR_NAME = 'faptool_adv_backup';
-export const CURRENT_ADV_PATCH_VERSION = 3;
+export const CURRENT_ADV_PATCH_VERSION = 4;
 const ADV_MANIFEST_NAME = 'manifest.json';
 
 const KIRIKIRI_HOOK_TJS_NAMES = [

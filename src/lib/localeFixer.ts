@@ -529,33 +529,36 @@ export interface KiriKiriOverrideTjsOptions {
 }
 
 const KIRIKIRI_GALLERY_FILE_RE =
-  /(?:cg|gallery|album|replay|scene|kaiso|recollect|omake|extra|bonus|title|menu|mode|memory|ev|event|still)/i;
+  /(?:cg|gallery|album|replay|kaiso|kaisou|recollect|omake|extra|bonus|memory|still)/i;
 
 const KIRIKIRI_STRICT_GALLERY_FILE_RE =
-  /(?:cg|gallery|album|replay|kaiso|recollect|omake|extra|bonus|memory|still)/i;
+  /(?:cg|gallery|album|replay|kaiso|kaisou|recollect|omake|extra|bonus|memory|still)/i;
 
 const KIRIKIRI_H_OR_EVENT_SCRIPT_RE =
-  /(?:^|\/)(?:h|ev|event|cg|scene|ero|sex|replay|kaiso|omake|extra|end|ending)[A-Za-z0-9_-]*/i;
+  /(?:^|\/)(?:h|ev|event|cg|scene|ero|sex|replay|kaiso|kaisou|omake|extra|end|ending)[A-Za-z0-9_-]*/i;
 
 const KIRIKIRI_CG_KEY_POSITIVE_RE =
-  /(?:^|_|-)(?:cg|ev|event|still|pic|img|scene|replay|kaiso|recollect|omake|extra|clear|end|ending|true|good|bad|route|hscene|h_scene|erocg|gallery|album|memory|complete|allclear|bonus|unlock|open|seen|viewed|flag_cg|flag_ev|flag_h|trail_)|^(?:trail_|cg|ev|still|scene|replay|kaiso|omake|clear|end|hscene)/i;
+  /(?:^|_|-)(?:cg|ev|event|still|pic|img|scene|replay|kaiso|kaisou|recollect|omake|extra|clear|end|ending|true|good|bad|route|hscene|h_scene|erocg|gallery|album|memory|complete|allclear|bonus|unlock|open|seen|viewed|flag_cg|flag_ev|flag_h|trail_)|^(?:trail_|cg|ev|still|scene|replay|kaiso|kaisou|omake|clear|end|hscene)/i;
 
 const KIRIKIRI_SF_DENY_RE =
-  /^(?:bgm|se|voice|vo|sound|audio|vol|volume|mute|master|system|sys|text|msg|message|font|face|win|window|screen|full|fullscreen|skip|auto|autospeed|chspeed|speed|wait|cursor|mouse|pad|key|hotkey|page|tab|slot|save|load|quicksave|quickload|bookmark|lang|locale|alpha|opacity|trans|effect|shake|confirm|dialog|history|backlog|version|ver|init|setup|config|opt|option|setting|aspect|zoom|scale|width|height|left|top|pos|x|y|color|size|bgmvol|sevol|voicevol|read|unread|last|current|cur|now|select|focus|hover|btn|button|layer|index|idx|count|num|max|min|tmp|temp|debug|test|__ft_.*)$/i;
+  /^(?:bgm|se|voice|vo|sv|sound|audio|music|movie|video|vol|volume|mute|master|system|sys|title|ti|text|msg|message|font|face|win|window|screen|full|fullscreen|skip|auto|autospeed|chspeed|speed|wait|cursor|mouse|pad|key|hotkey|page|tab|mode|slot|save|load|quicksave|quickload|bookmark|lang|locale|alpha|opacity|trans|effect|shake|confirm|dialog|history|backlog|version|ver|init|setup|config|cfg|opt|option|setting|aspect|zoom|scale|width|height|left|top|pos|x|y|color|size|bgmvol|sevol|voicevol|read|unread|last|prev|next|current|cur|now|select|focus|hover|btn|button|layer|index|idx|count|num|max|min|tmp|temp|debug|test|file|path|dir|storage|ext|name|play|stop|fade|loop|buf|pan|__ft_.*)$/i;
 
-const KIRIKIRI_SF_DENY_PART_RE =
-  /(?:vol|volume|mute|speed|font|window|fullscreen|opacity|alpha|confirm|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|version|width|height|margin|padding|color|size|backlog|history)/i;
+// Hard deny: audio/voice/sys/title/media/UI/config keys must NEVER be mutated by F8 CG unlock,
+// even if they also contain words like `clear`, `end`, `scene`, or appear inside a title/gallery script
+// (prevents e.g. Lilith `sys_voice_ti.ks` `[playse storage=""]` errors).
+const KIRIKIRI_SF_HARD_DENY_PART_RE =
+  /(?:voice|bgm|sound|audio|music|movie|video|volume|mute|font|window|fullscreen|speed|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|backlog|history|storage|sys_voice|title_voice)|(?:^|_|-)(?:vo|sv|se|vol|sys|system|title|ti|save|load|slot|page|tab|mode|lang|locale|text|msg|auto|skip|wait|play|stop|fade|loop|buf|pan|file|path|dir|ext|name|btn|button|layer|index|idx|select|focus|hover|last|prev|next|cur|now|tmp|temp|debug|test|alpha|opacity|confirm|width|height|margin|padding|color|size)(?:$|_|-)/i;
+
+const KIRIKIRI_GALLERY_SHORT_FLAG_RE = /^[a-z]{1,6}_?\d{1,4}[a-z]?$/i;
 
 function isSafeKiriKiriCgFlagKey(key: string, fromGalleryFile: boolean): boolean {
   const k = key.trim();
   if (!k || k.length > 96) return false;
   if (!/^[A-Za-z0-9_.\-/]+$/.test(k)) return false;
   if (KIRIKIRI_SF_DENY_RE.test(k)) return false;
-  if (KIRIKIRI_SF_DENY_PART_RE.test(k) && !/(?:cg|ev|replay|kaiso|scene|omake|extra|clear|end|trail_)/i.test(k)) {
-    return false;
-  }
+  if (KIRIKIRI_SF_HARD_DENY_PART_RE.test(k)) return false;
   if (fromGalleryFile) {
-    return k.length >= 2;
+    return KIRIKIRI_CG_KEY_POSITIVE_RE.test(k) || KIRIKIRI_GALLERY_SHORT_FLAG_RE.test(k);
   }
   return KIRIKIRI_CG_KEY_POSITIVE_RE.test(k);
 }
@@ -565,7 +568,17 @@ function isSafeKiriKiriSubDictKey(subKey: string): boolean {
   if (!k || k.length < 2 || k.length > 96) return false;
   if (!/^[A-Za-z0-9_.\-/]+$/.test(k)) return false;
   if (KIRIKIRI_SF_DENY_RE.test(k)) return false;
+  if (KIRIKIRI_SF_HARD_DENY_PART_RE.test(k)) return false;
   return true;
+}
+
+function isStringOrMediaSfContext(text: string, matchIndex: number, matchLen: number): boolean {
+  const head = text.slice(Math.max(0, matchIndex - 56), matchIndex);
+  const tail = text.slice(matchIndex + matchLen, Math.min(text.length, matchIndex + matchLen + 32));
+  if (/^\s*(?:=|===|==|!==|!=|\+=|\+)\s*["']/.test(tail)) return true;
+  if (/["']\s*\+\s*$/.test(head)) return true;
+  if (/\b(?:storage|file|graphic|voice|bgm|se|video|movie)\s*=\s*["']?&?$/i.test(head)) return true;
+  return false;
 }
 
 function parseComparisonTargetValue(tail: string): number {
@@ -589,6 +602,7 @@ export function scanKiriKiriCgFlagsFromScripts(
   assetFileNames: string[] = [],
 ): KiriKiriCgFlagSpec[] {
   const flagMap = new Map<string, KiriKiriCgFlagSpec>();
+  const poisonedNonFlagKeys = new Set<string>();
   const dynamicPrefixes = new Set<string>();
   const dynamicDictNames = new Set<string>();
   const galleryAssetBases = new Set<string>();
@@ -687,6 +701,10 @@ export function scanKiriKiriCgFlagsFromScripts(
       const key = m[1];
       const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 24);
       if (/^\s*\[/.test(tail)) continue; // handled as array or sub-dictionary above
+      if (isStringOrMediaSfContext(text, m.index, m[0].length)) {
+        poisonedNonFlagKeys.add(key);
+        continue;
+      }
       recordScalar(key, parseComparisonTargetValue(tail), fromGallery);
     }
 
@@ -696,6 +714,10 @@ export function scanKiriKiriCgFlagsFromScripts(
       const key = m[2];
       const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 24);
       if (/^\s*\[/.test(tail)) continue; // handled as sub-dictionary above
+      if (isStringOrMediaSfContext(text, m.index, m[0].length)) {
+        poisonedNonFlagKeys.add(key);
+        continue;
+      }
       recordScalar(key, parseComparisonTargetValue(tail), fromGallery);
     }
 
@@ -703,7 +725,7 @@ export function scanKiriKiriCgFlagsFromScripts(
     const dynPrefixRe = /\b(?:sf|kag\.sflags)\[\s*(["'])([A-Za-z0-9_]{2,24})\1\s*\+/g;
     while ((m = dynPrefixRe.exec(text)) !== null) {
       const pfx = m[2];
-      if (!KIRIKIRI_SF_DENY_PART_RE.test(pfx)) {
+      if (!KIRIKIRI_SF_HARD_DENY_PART_RE.test(pfx)) {
         dynamicPrefixes.add(pfx);
       }
     }
@@ -735,7 +757,12 @@ export function scanKiriKiriCgFlagsFromScripts(
     // 7. KAG3 autoRecordPageShowing label trails (`sf.trail_<storageBase>_<label>`)
     if (isKsFile) {
       const baseRaw = path.posix.basename(normName).replace(/\.ks$/i, '').toLowerCase();
-      if (baseRaw && /^[a-z0-9_-]+$/.test(baseRaw) && !/^(?:first|macro|sub|init|config|option|saveload)$/.test(baseRaw)) {
+      if (
+        baseRaw &&
+        /^[a-z0-9_-]+$/.test(baseRaw) &&
+        !/^(?:first|macro|sub|init|config|option|saveload|sys|title|menu|voice|sound|bgm|se|save|load)/i.test(baseRaw) &&
+        !KIRIKIRI_SF_HARD_DENY_PART_RE.test(baseRaw)
+      ) {
         const isPriorityScene = KIRIKIRI_H_OR_EVENT_SCRIPT_RE.test(normName) || fromGallery;
         const labelRe = /^\*([A-Za-z0-9_]{1,48})/gm;
         while ((m = labelRe.exec(text)) !== null) {
@@ -795,6 +822,11 @@ export function scanKiriKiriCgFlagsFromScripts(
         addedTrails++;
       }
     }
+  }
+
+  // Purge any key observed in a string/media/audio expression anywhere across the game scripts
+  for (const pk of poisonedNonFlagKeys) {
+    flagMap.delete(pk);
   }
 
   return Array.from(flagMap.values()).sort((a, b) => a.key.localeCompare(b.key));
@@ -951,8 +983,46 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '      if (typeof k != "String" || k.length < 2) return false;',
       '      var lk = k.toLowerCase();',
       '      if (lk.indexOf("__ft_") == 0) return false;',
-      '      if (/vol|mute|speed|font|window|fullscreen|opacity|alpha|confirm|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|version|backlog|history/.test(lk) && !/cg|ev|replay|kaiso|scene|omake|extra|clear|end|trail_/.test(lk)) return false;',
-      '      return /(^|_|-)(cg|ev|event|still|pic|img|scene|replay|kaiso|recollect|omake|extra|clear|end|ending|true|good|bad|route|hscene|erocg|gallery|album|memory|complete|allclear|bonus|unlock|open|seen|viewed|trail_)|^(trail_|cg|ev|still|scene|replay|kaiso|omake|clear|end|hscene)/.test(lk);',
+      '      if (/voice|bgm|sound|audio|music|movie|video|vol|mute|speed|font|window|fullscreen|opacity|alpha|confirm|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|version|backlog|history|storage/.test(lk)) return false;',
+      '      if (/(^|_|-)(vo|sv|se|sys|system|title|ti|save|load|slot|page|tab|mode|lang|locale|text|msg|auto|skip|wait|play|stop|fade|loop|buf|pan|file|path|dir|ext|name|btn|button|layer|index|idx|select|tmp|temp|debug|test)($|_|-)/.test(lk)) return false;',
+      '      return /(^|_|-)(cg|ev|event|still|pic|img|scene|replay|kaiso|kaisou|recollect|omake|extra|clear|end|ending|true|good|bad|route|hscene|erocg|gallery|album|memory|complete|allclear|bonus|unlock|open|seen|viewed|trail_)|^(trail_|cg|ev|still|scene|replay|kaiso|kaisou|omake|clear|end|hscene)/.test(lk);',
+      '    };',
+      '',
+      '    global.__ft_guardEmptyMediaTags = function(mw) {',
+      '      try {',
+      '        if (mw === null || typeof mw.tagHandlers == "undefined" || mw.tagHandlers === void || mw.tagHandlers === null) return;',
+      '        if (typeof mw.__ft_mediaTagGuarded != "undefined" && mw.__ft_mediaTagGuarded == 1) return;',
+      '        mw.__ft_mediaTagGuarded = 1;',
+      '        var th = mw.tagHandlers;',
+      '        if (typeof th.playse != "undefined" && th.playse !== void) {',
+      '          global.__ft_origTagPlaySe = th.playse;',
+      '          th.playse = function(elm) {',
+      '            if (elm === void || elm === null || elm.storage === void || elm.storage === null || (typeof elm.storage == "String" && elm.storage == "")) return 0;',
+      '            try { return global.__ft_origTagPlaySe(elm); } catch (e) { var s = global.__ft_getSfDict(); if (s !== null && s.__ft_cg_unlocked == 1) return 0; throw e; }',
+      '          };',
+      '        }',
+      '        if (typeof th.fadeinse != "undefined" && th.fadeinse !== void) {',
+      '          global.__ft_origTagFadeInSe = th.fadeinse;',
+      '          th.fadeinse = function(elm) {',
+      '            if (elm === void || elm === null || elm.storage === void || elm.storage === null || (typeof elm.storage == "String" && elm.storage == "")) return 0;',
+      '            try { return global.__ft_origTagFadeInSe(elm); } catch (e) { var s = global.__ft_getSfDict(); if (s !== null && s.__ft_cg_unlocked == 1) return 0; throw e; }',
+      '          };',
+      '        }',
+      '        if (typeof th.playbgm != "undefined" && th.playbgm !== void) {',
+      '          global.__ft_origTagPlayBgm = th.playbgm;',
+      '          th.playbgm = function(elm) {',
+      '            if (elm === void || elm === null || elm.storage === void || elm.storage === null || (typeof elm.storage == "String" && elm.storage == "")) return 0;',
+      '            try { return global.__ft_origTagPlayBgm(elm); } catch (e) { var s = global.__ft_getSfDict(); if (s !== null && s.__ft_cg_unlocked == 1) return 0; throw e; }',
+      '          };',
+      '        }',
+      '        if (typeof th.fadeinbgm != "undefined" && th.fadeinbgm !== void) {',
+      '          global.__ft_origTagFadeInBgm = th.fadeinbgm;',
+      '          th.fadeinbgm = function(elm) {',
+      '            if (elm === void || elm === null || elm.storage === void || elm.storage === null || (typeof elm.storage == "String" && elm.storage == "")) return 0;',
+      '            try { return global.__ft_origTagFadeInBgm(elm); } catch (e) { var s = global.__ft_getSfDict(); if (s !== null && s.__ft_cg_unlocked == 1) return 0; throw e; }',
+      '          };',
+      '        }',
+      '      } catch (e) {}',
       '    };',
       '',
       '    global.__ft_saveSfKey = function(sfObj, k) {',
@@ -987,6 +1057,7 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '      var sfObj = global.__ft_getSfDict();',
       '      if (sfObj === null) return false;',
       '      var mw = global.__ft_getMainWin();',
+      '      if (mw !== null) global.__ft_guardEmptyMediaTags(mw);',
       '      if (global.__ft_cgOrigCaption == "" && mw !== null && typeof mw.caption == "String") {',
       '        global.__ft_cgOrigCaption = mw.caption;',
       '      }',
@@ -1003,6 +1074,7 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '            var v = item[1];',
       '            var cur = sfObj[k];',
       '            if (typeof cur == "String" || (typeof cur == "Object" && cur !== null)) continue;',
+      '            if (cur !== void && (typeof cur == "Integer" || typeof cur == "Real") && cur >= v) continue;',
       '            global.__ft_saveSfKey(sfObj, k);',
       '            sfObj[k] = v;',
       '            appliedCount++;',
@@ -1151,6 +1223,7 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '    global.__ft_bindWinCgHotkey = function() {',
       '      var mw = global.__ft_getMainWin();',
       '      if (mw === null) return false;',
+      '      global.__ft_guardEmptyMediaTags(mw);',
       '      if (typeof mw.__ft_cgKeyHooked != "undefined" && mw.__ft_cgKeyHooked == 1) return true;',
       '      try {',
       '        mw.__ft_origOnKeyDown = mw.onKeyDown;',
