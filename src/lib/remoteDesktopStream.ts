@@ -17,8 +17,11 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { findPrimaryGameExe, launchGameWithLocaleEmulator } from './localeFixer';
+
+let psWorkerSeq = 0;
 
 export const FRAME_MAGIC = Buffer.from('FTFR', 'ascii');
 const FRAME_HEADER_BYTES = 16; // 4 magic + 4 width + 4 height + 4 payloadLen
@@ -99,6 +102,7 @@ export type RemoteWorkerFactory = (opts: {
   gameId: string;
   gameDir: string;
   exePath: string;
+  gameTitle?: string;
   quality: RemoteStreamQuality;
   onFrame: (width: number, height: number, jpeg: Buffer) => void;
   onStatus: (phase: RemoteStreamPhase, message?: string) => void;
@@ -255,7 +259,9 @@ export function clampStreamQuality(raw?: Partial<RemoteStreamQuality>): RemoteSt
 
 function buildWindowsCapturePowerShellScript(
   targetDir: string,
+  realTargetDir: string,
   exeName: string,
+  titleHint: string,
   q: RemoteStreamQuality,
 ): string {
   const escPs = (v: string) => `'${String(v || '').replace(/'/g, "''")}'`;
@@ -315,7 +321,13 @@ public static class FapRemoteHost {
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT pt);
@@ -325,6 +337,11 @@ public static class FapRemoteHost {
   [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint uCode, uint uMapType);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr hObject);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
 
   private static ImageCodecInfo _jpegCodec;
   private static ImageCodecInfo GetJpegCodec() {
@@ -339,50 +356,149 @@ public static class FapRemoteHost {
     try { SetProcessDPIAware(); } catch {}
   }
 
-  public static IntPtr FindGameWindow(string targetDir, string exeBase) {
+  private static bool IsExcludedProcName(string pName) {
+    if (string.IsNullOrEmpty(pName)) return true;
+    return pName == "powershell" || pName == "pwsh" || pName == "cmd" || pName == "conhost" ||
+           pName == "explorer" || pName == "faptool" || pName == "node" ||
+           pName == "leproc" || pName == "lrproc" || pName == "rundll32" || pName == "dwm";
+  }
+
+  private static string GetProcessImagePath(Process p) {
+    IntPtr hProc = IntPtr.Zero;
+    try {
+      hProc = OpenProcess(0x1000, false, p.Id); // PROCESS_QUERY_LIMITED_INFORMATION
+      if (hProc != IntPtr.Zero) {
+        var sb = new StringBuilder(1024);
+        int cap = sb.Capacity;
+        if (QueryFullProcessImageName(hProc, 0, sb, ref cap)) {
+          return sb.ToString();
+        }
+      }
+    } catch {} finally {
+      if (hProc != IntPtr.Zero) { try { CloseHandle(hProc); } catch {} }
+    }
+    try {
+      return p.MainModule != null ? (p.MainModule.FileName ?? "") : "";
+    } catch {
+      return "";
+    }
+  }
+
+  private static string GetWinTitle(IntPtr hWnd) {
+    try {
+      int len = GetWindowTextLength(hWnd);
+      if (len <= 0) return "";
+      var sb = new StringBuilder(Math.Min(512, len + 2));
+      GetWindowText(hWnd, sb, sb.Capacity);
+      return sb.ToString().Trim();
+    } catch {
+      return "";
+    }
+  }
+
+  public static IntPtr FindGameWindow(string targetDir, string realTargetDir, string exeBase, string titleHint) {
     string normDir = (targetDir ?? "").TrimEnd('\\\\', '/').ToLowerInvariant();
+    string normRealDir = (realTargetDir ?? "").TrimEnd('\\\\', '/').ToLowerInvariant();
     string normExe = (exeBase ?? "").ToLowerInvariant();
-    IntPtr best = IntPtr.Zero;
-    long bestArea = 0;
+    string normHint = (titleHint ?? "").Trim().ToLowerInvariant();
 
     var matchedPids = new HashSet<uint>();
+    var excludedPids = new HashSet<uint>();
     foreach (var p in Process.GetProcesses()) {
       try {
         string pName = (p.ProcessName ?? "").ToLowerInvariant();
+        if (IsExcludedProcName(pName)) {
+          excludedPids.Add((uint)p.Id);
+          continue;
+        }
         bool nameHit = !string.IsNullOrEmpty(normExe) && pName == normExe;
         bool dirHit = false;
-        try {
-          string full = (p.MainModule != null ? p.MainModule.FileName : "") ?? "";
-          if (!string.IsNullOrEmpty(full) && !string.IsNullOrEmpty(normDir) && full.ToLowerInvariant().StartsWith(normDir)) {
-            dirHit = true;
-          }
-        } catch {}
+        string full = GetProcessImagePath(p).ToLowerInvariant();
+        if (!string.IsNullOrEmpty(full)) {
+          if (!string.IsNullOrEmpty(normDir) && full.StartsWith(normDir)) dirHit = true;
+          else if (!string.IsNullOrEmpty(normRealDir) && full.StartsWith(normRealDir)) dirHit = true;
+        }
         if (nameHit || dirHit) {
           matchedPids.Add((uint)p.Id);
         }
       } catch {}
     }
-    if (matchedPids.Count == 0) return IntPtr.Zero;
 
-    EnumWindows((hWnd, lParam) => {
-      if (!IsWindowVisible(hWnd)) return true;
-      uint pid;
-      GetWindowThreadProcessId(hWnd, out pid);
-      if (!matchedPids.Contains(pid)) return true;
-      RECT rc;
-      if (!GetClientRect(hWnd, out rc)) return true;
-      long w = rc.Right - rc.Left;
-      long h = rc.Bottom - rc.Top;
-      if (w < 160 || h < 120) return true;
-      long area = w * h;
-      if (area > bestArea) {
-        bestArea = area;
-        best = hWnd;
-      }
-      return true;
-    }, IntPtr.Zero);
+    IntPtr best = IntPtr.Zero;
+    long bestScore = 0;
+
+    if (matchedPids.Count > 0) {
+      EnumWindows((hWnd, lParam) => {
+        if (!IsWindowVisible(hWnd)) return true;
+        int exStyle = GetWindowLong(hWnd, -20); // GWL_EXSTYLE
+        if ((exStyle & 0x00000080) != 0) return true; // WS_EX_TOOLWINDOW
+        uint pid;
+        GetWindowThreadProcessId(hWnd, out pid);
+        if (!matchedPids.Contains(pid)) return true;
+        RECT rc;
+        if (!GetClientRect(hWnd, out rc)) return true;
+        long w = rc.Right - rc.Left;
+        long h = rc.Bottom - rc.Top;
+        if (w < 160 || h < 120) return true;
+        long score = w * h + (GetWindowTextLength(hWnd) > 0 ? 50000 : 0);
+        if (score > bestScore) {
+          bestScore = score;
+          best = hWnd;
+        }
+        return true;
+      }, IntPtr.Zero);
+    }
+
+    if (best != IntPtr.Zero) return best;
+
+    // Fallback: title hint match for wrapped/unpacked launchers when folder/process path differs
+    if (normHint.Length >= 2 || normExe.Length >= 3) {
+      EnumWindows((hWnd, lParam) => {
+        if (!IsWindowVisible(hWnd)) return true;
+        int exStyle = GetWindowLong(hWnd, -20);
+        if ((exStyle & 0x00000080) != 0) return true;
+        uint pid;
+        GetWindowThreadProcessId(hWnd, out pid);
+        if (excludedPids.Contains(pid)) return true;
+        string wt = GetWinTitle(hWnd).ToLowerInvariant();
+        if (string.IsNullOrEmpty(wt)) return true;
+        bool titleMatch = (normHint.Length >= 2 && wt.Contains(normHint)) ||
+                          (normExe.Length >= 3 && wt.Contains(normExe));
+        if (!titleMatch) return true;
+        RECT rc;
+        if (!GetClientRect(hWnd, out rc)) return true;
+        long w = rc.Right - rc.Left;
+        long h = rc.Bottom - rc.Top;
+        if (w < 200 || h < 150) return true;
+        long score = w * h;
+        if (score > bestScore) {
+          bestScore = score;
+          best = hWnd;
+        }
+        return true;
+      }, IntPtr.Zero);
+    }
 
     return best;
+  }
+
+  private static bool IsMostlyBlack(Bitmap bmp) {
+    int w = bmp.Width;
+    int h = bmp.Height;
+    if (w <= 4 || h <= 4) return true;
+    int nonBlack = 0;
+    for (int gy = 1; gy <= 5; gy++) {
+      int py = (h * gy) / 6;
+      for (int gx = 1; gx <= 5; gx++) {
+        int px = (w * gx) / 6;
+        Color c = bmp.GetPixel(px, py);
+        if (c.R > 3 || c.G > 3 || c.B > 3) {
+          nonBlack++;
+          if (nonBlack >= 2) return false;
+        }
+      }
+    }
+    return true;
   }
 
   public static byte[] CaptureWindowJpeg(IntPtr hWnd, int maxWidth, long quality, out int outW, out int outH) {
@@ -416,10 +532,16 @@ public static class FapRemoteHost {
         }
       }
       using (var clientBmp = new Bitmap(cw, ch, PixelFormat.Format24bppRgb)) {
-        using (var cg = Graphics.FromImage(clientBmp)) {
-          if (ok && cropX + cw <= ww && cropY + ch <= wh) {
+        bool copied = false;
+        if (ok && cropX + cw <= ww && cropY + ch <= wh) {
+          using (var cg = Graphics.FromImage(clientBmp)) {
             cg.DrawImage(fullBmp, new Rectangle(0, 0, cw, ch), new Rectangle(cropX, cropY, cw, ch), GraphicsUnit.Pixel);
-          } else {
+          }
+          copied = !IsMostlyBlack(clientBmp);
+        }
+        if (!copied) {
+          // D3D/OpenGL/DirectDraw black-frame fallback: capture directly from screen client coordinates
+          using (var cg = Graphics.FromImage(clientBmp)) {
             cg.CopyFromScreen(tl.X, tl.Y, 0, 0, new Size(cw, ch), CopyPixelOperation.SourceCopy);
           }
         }
@@ -460,7 +582,23 @@ public static class FapRemoteHost {
   public static void FocusWindow(IntPtr hWnd) {
     if (hWnd == IntPtr.Zero) return;
     if (IsIconic(hWnd)) ShowWindow(hWnd, 9);
-    SetForegroundWindow(hWnd);
+    IntPtr fg = GetForegroundWindow();
+    if (fg == hWnd) return;
+    uint curTid = GetCurrentThreadId();
+    uint fgPid;
+    uint fgTid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out fgPid) : 0;
+    bool attached = false;
+    try {
+      if (fgTid != 0 && fgTid != curTid) {
+        attached = AttachThreadInput(curTid, fgTid, true);
+      }
+      BringWindowToTop(hWnd);
+      SetForegroundWindow(hWnd);
+    } catch {} finally {
+      if (attached) {
+        try { AttachThreadInput(curTid, fgTid, false); } catch {}
+      }
+    }
   }
 
   private static bool MovePointerToNormalized(IntPtr hWnd, double nx, double ny) {
@@ -543,7 +681,9 @@ Add-Type -TypeDefinition $csharp -ReferencedAssemblies System.Drawing
 [FapRemoteHost]::InitDpi()
 
 $targetDir = ${escPs(targetDir)}
+$realTargetDir = ${escPs(realTargetDir)}
 $exeBase = ${escPs(path.basename(exeName, path.extname(exeName)))}
+$titleHint = ${escPs(titleHint)}
 $fps = ${q.fps}
 $quality = ${q.quality}
 $maxWidth = ${q.maxWidth}
@@ -606,7 +746,10 @@ while ($running -and -not $readerTask.IsCompleted) {
   if ($hwnd -eq [IntPtr]::Zero -or -not [FapRemoteHost]::IsWindowVisible($hwnd)) {
     if (([DateTime]::UtcNow - $lastSearch).TotalMilliseconds -ge 650) {
       $lastSearch = [DateTime]::UtcNow
-      $hwnd = [FapRemoteHost]::FindGameWindow($targetDir, $exeBase)
+      $hwnd = [FapRemoteHost]::FindGameWindow($targetDir, $realTargetDir, $exeBase, $titleHint)
+      if ($hwnd -ne [IntPtr]::Zero -and -not $announcedStreaming) {
+        [FapRemoteHost]::FocusWindow($hwnd)
+      }
       if ($hwnd -eq [IntPtr]::Zero -and $announcedStreaming) {
         $announcedStreaming = $false
         [Console]::Error.WriteLine('FAP_STATUS:waiting_window')
@@ -646,17 +789,43 @@ function createWindowsPowerShellWorker(opts: {
   gameId: string;
   gameDir: string;
   exePath: string;
+  gameTitle?: string;
   quality: RemoteStreamQuality;
   onFrame: (width: number, height: number, jpeg: Buffer) => void;
   onStatus: (phase: RemoteStreamPhase, message?: string) => void;
   onExit: (code: number | null, errMsg?: string) => void;
 }): RemoteWorkerHandle {
-  const script = buildWindowsCapturePowerShellScript(opts.gameDir, path.basename(opts.exePath), opts.quality);
-  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  let realTargetDir = opts.gameDir;
+  try {
+    realTargetDir = fs.realpathSync(opts.gameDir);
+  } catch {
+    realTargetDir = opts.gameDir;
+  }
+  const script = buildWindowsCapturePowerShellScript(
+    opts.gameDir,
+    realTargetDir,
+    path.basename(opts.exePath),
+    opts.gameTitle || path.basename(opts.gameDir),
+    opts.quality,
+  );
+  // Write script to a short temp .ps1 file (with UTF-8 BOM for PowerShell 5.1 CJK path safety)
+  // rather than passing -EncodedCommand (~43KB base64), which hits Windows CreateProcess's 32KB ENAMETOOLONG limit.
+  const ps1Path = path.join(os.tmpdir(), `fap_rhost_${process.pid}_${++psWorkerSeq}.ps1`);
+  const utf8Bom = Buffer.from([0xef, 0xbb, 0xbf]);
+  fs.writeFileSync(ps1Path, Buffer.concat([utf8Bom, Buffer.from(script, 'utf8')]));
 
+  const cleanupScriptFile = () => {
+    try {
+      if (fs.existsSync(ps1Path)) fs.unlinkSync(ps1Path);
+    } catch {
+      // ignore cleanup error
+    }
+  };
+
+  let exited = false;
   const child: ChildProcess = spawn(
     'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', encoded],
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-STA', '-File', ps1Path],
     {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -692,10 +861,16 @@ function createWindowsPowerShellWorker(opts: {
   });
 
   child.on('error', (err) => {
+    if (exited) return;
+    exited = true;
+    cleanupScriptFile();
     opts.onExit(1, err.message);
   });
 
   child.on('exit', (code) => {
+    if (exited) return;
+    exited = true;
+    cleanupScriptFile();
     opts.onExit(code, lastErr || undefined);
   });
 
@@ -724,6 +899,7 @@ function createWindowsPowerShellWorker(opts: {
         } catch {
           // ignore
         }
+        cleanupScriptFile();
       }, 350);
     },
   };
@@ -934,6 +1110,7 @@ export class RemoteDesktopStreamManager {
       gameId: opts.gameId,
       gameDir: resolvedDir,
       exePath: detectedExe || exePath,
+      gameTitle: path.basename(resolvedDir),
       quality,
       onFrame: (width, height, jpeg) => {
         if (this.session !== sess) return;
@@ -961,6 +1138,7 @@ export class RemoteDesktopStreamManager {
         if (code && code !== 0) {
           sess.phase = 'error';
           sess.error = errMsg || `擷取工作程序結束（代碼 ${code}）`;
+          this.onLog?.(`遠端串流工作程序異常結束：${sess.error}`);
         } else {
           sess.phase = 'idle';
         }

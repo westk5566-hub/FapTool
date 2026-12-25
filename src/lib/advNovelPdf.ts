@@ -443,42 +443,159 @@ export function cleanAdvTextForNovel(raw: string): string {
   return cleanedLines.join('\n').trim();
 }
 
+const HIRAGANA_GLOBAL_RE = /[\u3041-\u3096]/g;
+
+function normalizeNovelPunctuation(text: string): string {
+  return text
+    .replace(/「{2,}/g, '「')
+    .replace(/」{2,}/g, '」')
+    .replace(/『{2,}/g, '『')
+    .replace(/』{2,}/g, '』')
+    .replace(/\.{3,}/g, '……')
+    .replace(/([，。！？；：、…]) +(?=[\u3000-\u9fff「『（【])/g, '$1');
+}
+
+/**
+ * Joins single `\n` wraps (ADV textbox `[r]` wraps) smoothly into flowing prose
+ * while preserving explicit blank-line paragraph breaks (`\n\n`).
+ */
+export function mergeSoftLineBreaks(text: string): string {
+  if (!text) return '';
+  const paragraphs = text.split(/\n{2,}/);
+  const mergedParas: string[] = [];
+  for (const para of paragraphs) {
+    const subLines = para
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (subLines.length === 0) continue;
+    let combined = subLines[0];
+    for (let i = 1; i < subLines.length; i++) {
+      const next = subLines[i];
+      const needSpace = /[A-Za-z0-9]$/.test(combined) && /^[A-Za-z0-9]/.test(next);
+      combined += needSpace ? ` ${next}` : next;
+    }
+    mergedParas.push(normalizeNovelPunctuation(combined));
+  }
+  return mergedParas.join('\n').trim();
+}
+
+function lookupTranslationValue(raw: string, transMap: Map<string, string>): string | undefined {
+  if (!raw || transMap.size === 0) return undefined;
+  const noRuby = raw.replace(/\[ruby\b[^\]]*\]/gi, '').replace(/\[endruby\]/gi, '');
+  const noCont = raw.replace(/[ \t]*\\[ \t]*$/gm, '');
+  const cleaned = cleanAdvTextForNovel(raw);
+  const collapsed = cleaned.replace(/\s+/g, ' ').trim();
+  const candidates = [raw, raw.trim(), noCont, noCont.trim(), noRuby, noRuby.trim(), cleaned, collapsed];
+  for (const key of candidates) {
+    if (!key) continue;
+    const hit = transMap.get(key);
+    if (hit && hit.trim()) {
+      return hit;
+    }
+  }
+  return undefined;
+}
+
+function looksLikeUntranslatedJpTranslation(src: string, dst: string): boolean {
+  const sTrim = src.trim();
+  const dTrim = dst.trim();
+  if (!dTrim) return true;
+  if (sTrim && dTrim === sTrim && HAS_JP_KANA_RE.test(dTrim)) return true;
+  // Traditional Chinese novel translations should not contain multi-character Hiragana phrases/particles
+  const hiraganaHits = dTrim.match(HIRAGANA_GLOBAL_RE);
+  if (hiraganaHits && hiraganaHits.length >= 4) return true;
+  return false;
+}
+
 function resolveLineTranslation(
   sourceCore: string,
   transMap: Map<string, string>,
   glossary?: Record<string, string>,
 ): { text: string; isTranslated: boolean } {
-  const exact = transMap.get(sourceCore) ?? transMap.get(sourceCore.trim());
+  const exact = lookupTranslationValue(sourceCore, transMap);
   if (exact && exact.trim()) {
     const cleaned = cleanAdvTextForNovel(exact);
-    return { text: cleaned, isTranslated: Boolean(cleaned) };
+    if (cleaned && !looksLikeUntranslatedJpTranslation(sourceCore, cleaned)) {
+      return { text: mergeSoftLineBreaks(cleaned), isTranslated: true };
+    }
+    return { text: mergeSoftLineBreaks(cleaned || exact.trim()), isTranslated: false };
   }
+
+  // Handle combined multi-line strings containing `[r]` / `\n` where lines were translated individually
+  if (transMap.size > 0 && /\[(?:r|lr)\]|\n/i.test(sourceCore)) {
+    const segs = sourceCore
+      .replace(/\[(?:r|lr)\]/gi, '\n')
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (segs.length > 1) {
+      const resolvedSegs: string[] = [];
+      let anyHit = false;
+      for (const seg of segs) {
+        const subHit = lookupTranslationValue(seg, transMap);
+        if (subHit && subHit.trim()) {
+          const cleanedSub = cleanAdvTextForNovel(subHit);
+          if (cleanedSub && !looksLikeUntranslatedJpTranslation(seg, cleanedSub)) {
+            resolvedSegs.push(cleanedSub);
+            anyHit = true;
+          }
+        } else {
+          const cleanedSrcSeg = cleanAdvTextForNovel(seg);
+          const glossSeg = applyGlossaryFallback(cleanedSrcSeg, glossary);
+          if (glossSeg && !HAS_JP_KANA_RE.test(glossSeg)) {
+            resolvedSegs.push(glossSeg);
+          }
+        }
+      }
+      if (anyHit && resolvedSegs.length > 0) {
+        return { text: mergeSoftLineBreaks(resolvedSegs.join('\n')), isTranslated: true };
+      }
+    }
+  }
+
   const cleanedSrc = cleanAdvTextForNovel(sourceCore);
   if (!cleanedSrc) {
     return { text: '', isTranslated: false };
   }
   const glossed = applyGlossaryFallback(cleanedSrc, glossary);
-  // Only count as translated if glossary replaced terms OR text already contains CJK Han without Japanese Kana
-  const isTranslated =
-    glossed !== cleanedSrc || (HAS_CJK_HAN_RE.test(glossed) && !HAS_JP_KANA_RE.test(glossed));
-  return { text: glossed, isTranslated };
+  // Glossary substitution alone must NOT mark a sentence containing remaining Japanese Kana as translated
+  const hasKana = HAS_JP_KANA_RE.test(glossed);
+  const isTranslated = !hasKana && (glossed !== cleanedSrc || HAS_CJK_HAN_RE.test(glossed));
+  return { text: mergeSoftLineBreaks(glossed), isTranslated };
 }
 
 function resolveSpeakerName(
   rawSpeaker: string,
   transMap: Map<string, string>,
   glossary?: Record<string, string>,
+  requireTranslated = false,
 ): string {
-  const trimmed = rawSpeaker.replace(/^【|】$/g, '').trim();
+  const noRuby = rawSpeaker.replace(/\[ruby\b[^\]]*\]/gi, '').replace(/\[endruby\]/gi, '');
+  const trimmed = noRuby.replace(/^【|】$/g, '').trim();
   if (!trimmed) return '';
-  const direct = transMap.get(trimmed) ?? transMap.get(`【${trimmed}】`);
+  const direct =
+    lookupTranslationValue(trimmed, transMap) ??
+    lookupTranslationValue(`【${trimmed}】`, transMap);
   if (direct && direct.trim()) {
-    return cleanAdvTextForNovel(direct).replace(/^【|】$/g, '').trim();
+    const cleanDirect = cleanAdvTextForNovel(direct).replace(/^【|】$/g, '').trim();
+    if (cleanDirect && !looksLikeUntranslatedJpTranslation(trimmed, cleanDirect)) {
+      return cleanDirect;
+    }
   }
   if (glossary && glossary[trimmed]) {
-    return glossary[trimmed].trim();
+    const gVal = glossary[trimmed].trim();
+    if (!requireTranslated || !HAS_JP_KANA_RE.test(gVal)) {
+      return gVal;
+    }
   }
-  return cleanAdvTextForNovel(applyGlossaryFallback(trimmed, glossary)).replace(/^【|】$/g, '').trim();
+  const fallback = cleanAdvTextForNovel(applyGlossaryFallback(trimmed, glossary))
+    .replace(/^【|】$/g, '')
+    .trim();
+  if (requireTranslated && HAS_JP_KANA_RE.test(fallback)) {
+    return '';
+  }
+  return fallback;
 }
 
 function extractKsCommandSpeaker(trimmedLine: string): { matched: true; speaker: string | null } | { matched: false } {
@@ -553,9 +670,14 @@ function formatChapterTitleFromPath(relPath: string, index: number, explicitHead
     return `第 ${String(index).padStart(2, '0')} 章　${cleanHeading}`;
   }
   const readableBase = base.replace(/^[_-]+|[_-]+$/g, '');
+  if (HAS_JP_KANA_RE.test(readableBase)) {
+    return `第 ${String(index).padStart(2, '0')} 章`;
+  }
   if (dir && dir !== '.' && !/^(?:scenario|scn|script|scripts|game|data)$/i.test(dir)) {
     const lastDir = path.posix.basename(dir);
-    return `第 ${String(index).padStart(2, '0')} 章　${lastDir} / ${readableBase}`;
+    if (!HAS_JP_KANA_RE.test(lastDir)) {
+      return `第 ${String(index).padStart(2, '0')} 章　${lastDir} / ${readableBase}`;
+    }
   }
   return `第 ${String(index).padStart(2, '0')} 章　${readableBase}`;
 }
@@ -688,6 +810,10 @@ function parseKsScriptToNovelBlocks(
     openParagraph = null;
   };
 
+  const hasAnyTranslations = transMap.size > 0;
+  const shouldDropUntranslated = (resolved: { text: string; isTranslated: boolean }): boolean =>
+    hasAnyTranslations && !resolved.isTranslated && HAS_JP_KANA_RE.test(resolved.text);
+
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
@@ -725,7 +851,7 @@ function parseKsScriptToNovelBlocks(
       if (pipeIdx > 0) {
         const rawTitle = trimmed.slice(pipeIdx + 1).trim();
         if (rawTitle && !rawTitle.startsWith('&') && HAS_CJK_OR_ALPHA_RE.test(rawTitle)) {
-          const resolvedTitle = resolveSpeakerName(rawTitle, transMap, glossary);
+          const resolvedTitle = resolveSpeakerName(rawTitle, transMap, glossary, hasAnyTranslations);
           if (resolvedTitle) {
             flushParagraph();
             flushChoices();
@@ -758,7 +884,7 @@ function parseKsScriptToNovelBlocks(
         totalLineCount++;
         const resolved = resolveLineTranslation(tm[2], transMap, glossary);
         if (resolved.isTranslated) translatedLineCount++;
-        if (resolved.text) {
+        if (resolved.text && !shouldDropUntranslated(resolved)) {
           pendingChoices.push(resolved.text);
         }
       }
@@ -770,7 +896,9 @@ function parseKsScriptToNovelBlocks(
     if (spCmd.matched) {
       flushParagraph();
       flushChoices();
-      activeSpeaker = spCmd.speaker ? resolveSpeakerName(spCmd.speaker, transMap, glossary) : null;
+      activeSpeaker = spCmd.speaker
+        ? resolveSpeakerName(spCmd.speaker, transMap, glossary, hasAnyTranslations) || null
+        : null;
       speakerPersistsAcrossPages = false;
       pendingStandaloneSpeaker = null;
       continue;
@@ -802,7 +930,7 @@ function parseKsScriptToNovelBlocks(
     const cjkMacroMatch = /^\[([\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]{1,10})\]$/.exec(trimmed);
     if (cjkMacroMatch) {
       flushParagraph();
-      activeSpeaker = resolveSpeakerName(cjkMacroMatch[1], transMap, glossary);
+      activeSpeaker = resolveSpeakerName(cjkMacroMatch[1], transMap, glossary, hasAnyTranslations) || null;
       speakerPersistsAcrossPages = false;
       continue;
     }
@@ -824,7 +952,7 @@ function parseKsScriptToNovelBlocks(
     if (parts.prefix.endsWith('#')) {
       flushParagraph();
       flushChoices();
-      activeSpeaker = resolveSpeakerName(parts.core, transMap, glossary);
+      activeSpeaker = resolveSpeakerName(parts.core, transMap, glossary, hasAnyTranslations) || null;
       speakerPersistsAcrossPages = true;
       continue;
     }
@@ -836,7 +964,9 @@ function parseKsScriptToNovelBlocks(
       if (resolved.text) {
         totalLineCount++;
         if (resolved.isTranslated) translatedLineCount++;
-        pendingChoices.push(resolved.text);
+        if (!shouldDropUntranslated(resolved)) {
+          pendingChoices.push(resolved.text);
+        }
       }
       continue;
     }
@@ -847,7 +977,8 @@ function parseKsScriptToNovelBlocks(
     const standaloneBracketSpeaker = /^【([^】\r\n]{1,16})】$/.exec(parts.core.trim());
     if (standaloneBracketSpeaker) {
       flushParagraph();
-      pendingStandaloneSpeaker = resolveSpeakerName(standaloneBracketSpeaker[1], transMap, glossary);
+      pendingStandaloneSpeaker =
+        resolveSpeakerName(standaloneBracketSpeaker[1], transMap, glossary, hasAnyTranslations) || null;
       continue;
     }
 
@@ -856,13 +987,20 @@ function parseKsScriptToNovelBlocks(
     if (!lineText) continue;
     totalLineCount++;
     if (resolved.isTranslated) translatedLineCount++;
+    if (shouldDropUntranslated(resolved)) {
+      pendingStandaloneSpeaker = null;
+      continue;
+    }
 
     let lineSpeaker: string | undefined = pendingStandaloneSpeaker || activeSpeaker || undefined;
     pendingStandaloneSpeaker = null;
 
     const inlineSp = splitInlineSpeakerPrefix(lineText);
     if (inlineSp) {
-      lineSpeaker = resolveSpeakerName(inlineSp.speaker, transMap, glossary) || lineSpeaker;
+      const spCandidate = resolveSpeakerName(inlineSp.speaker, transMap, glossary, hasAnyTranslations);
+      if (spCandidate) {
+        lineSpeaker = spCandidate;
+      }
       lineText = inlineSp.body;
     }
 
@@ -883,7 +1021,7 @@ function parseKsScriptToNovelBlocks(
     ) {
       const joiner =
         /[A-Za-z0-9]$/.test(openParagraph.text) && /^[A-Za-z0-9]/.test(lineText) ? ' ' : '';
-      openParagraph.text += `${joiner}${lineText}`;
+      openParagraph.text = normalizeNovelPunctuation(`${openParagraph.text}${joiner}${lineText}`);
     } else {
       flushParagraph();
       openParagraph = {
@@ -1014,6 +1152,7 @@ function parseRenpyScriptToNovelBlocks(
     }
   };
 
+  const hasAnyTranslations = transMap.size > 0;
   for (const line of lines) {
     const trimmed = line.trim();
     const indent = line.length - line.trimStart().length;
@@ -1077,6 +1216,7 @@ function parseRenpyScriptToNovelBlocks(
     const resolved = resolveLineTranslation(rawVal, transMap, glossary);
     if (resolved.isTranslated) translatedLineCount++;
     if (!resolved.text) continue;
+    if (hasAnyTranslations && !resolved.isTranslated && HAS_JP_KANA_RE.test(resolved.text)) continue;
 
     if (isMenuChoice) {
       pendingChoices.push(resolved.text);
@@ -1084,9 +1224,10 @@ function parseRenpyScriptToNovelBlocks(
     }
 
     flushChoices();
-    const speaker = speakerVar
+    const rawSpeaker = speakerVar
       ? charMap.get(speakerVar) || (speakerVar === 'narrator' || speakerVar === 'centered' ? undefined : speakerVar)
       : undefined;
+    const speaker = rawSpeaker ? resolveSpeakerName(rawSpeaker, transMap, glossary, hasAnyTranslations) || undefined : undefined;
 
     if (speaker || /^[「『（]/.test(resolved.text)) {
       blocks.push({ kind: 'dialogue', speaker, text: resolved.text });
@@ -1151,6 +1292,7 @@ function parseArtemisScriptToNovelBlocks(
     }
   };
 
+  const hasAnyTranslations = transMap.size > 0;
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('--')) continue;
@@ -1166,7 +1308,7 @@ function parseArtemisScriptToNovelBlocks(
     if (!HAS_CJK_OR_ALPHA_RE.test(val) || ASSET_LIKE_RE.test(val)) continue;
 
     if (key === 'name' || currentSection === 'name') {
-      currentSpeaker = resolveSpeakerName(val, transMap, glossary) || undefined;
+      currentSpeaker = resolveSpeakerName(val, transMap, glossary, hasAnyTranslations) || undefined;
       continue;
     }
 
@@ -1174,7 +1316,9 @@ function parseArtemisScriptToNovelBlocks(
       totalLineCount++;
       const resolved = resolveLineTranslation(val, transMap, glossary);
       if (resolved.isTranslated) translatedLineCount++;
-      if (resolved.text) pendingChoices.push(resolved.text);
+      if (resolved.text && !(hasAnyTranslations && !resolved.isTranslated && HAS_JP_KANA_RE.test(resolved.text))) {
+        pendingChoices.push(resolved.text);
+      }
       continue;
     }
 
@@ -1186,6 +1330,10 @@ function parseArtemisScriptToNovelBlocks(
     const resolved = resolveLineTranslation(val, transMap, glossary);
     if (resolved.isTranslated) translatedLineCount++;
     if (!resolved.text) continue;
+    if (hasAnyTranslations && !resolved.isTranslated && HAS_JP_KANA_RE.test(resolved.text)) {
+      currentSpeaker = undefined;
+      continue;
+    }
 
     if (currentSpeaker || /^[「『（]/.test(resolved.text)) {
       blocks.push({ kind: 'dialogue', speaker: currentSpeaker, text: resolved.text });
@@ -1224,7 +1372,7 @@ export function buildAdvNovelChapters(
       const blocks: NovelBlock[] = [];
       let charCount = 0;
       for (const e of slice) {
-        const tr = cleanAdvTextForNovel(transMap.get(e.text) || '');
+        const tr = mergeSoftLineBreaks(cleanAdvTextForNovel(transMap.get(e.text) || ''));
         if (!tr) continue;
         charCount += tr.length;
         const sp = splitInlineSpeakerPrefix(tr);
@@ -1558,7 +1706,12 @@ export async function generateAdvNovelPdf(
     throw new Error('本遊戲尚無已翻譯文本，請先完成翻譯後再輸出小說 PDF');
   }
 
-  const bookTitle = (options.gameTitle || structured.gameTitle || path.basename(gameDir)).trim();
+  const rawBookTitle = (options.gameTitle || structured.gameTitle || path.basename(gameDir)).trim();
+  const bookTitle = (
+    options.translations[rawBookTitle]?.trim() ||
+    applyGlossaryFallback(rawBookTitle, options.glossary) ||
+    rawBookTitle
+  ).trim();
   const { fontBytes } = await resolveNovelCjkFontBytes(options.assetsDir, options.customFontPath);
 
   const pdfDoc = await PDFDocument.create();
@@ -1577,27 +1730,43 @@ export async function generateAdvNovelPdf(
   // JIS B5 Light-Novel Geometry (498.90 x 708.66 pt)
   const PAGE_W = 498.9;
   const PAGE_H = 708.66;
-  const MARGIN_X = 48;
-  const MARGIN_TOP = 54;
-  const MARGIN_BOTTOM = 50;
-  const CONTENT_W = PAGE_W - MARGIN_X * 2; // 402.9 pt
+  const MARGIN_X = 52;
+  const MARGIN_TOP = 60;
+  const MARGIN_BOTTOM = 52;
+  const CONTENT_W = PAGE_W - MARGIN_X * 2; // 394.9 pt (~34 CJK chars/line)
   const TOP_Y = PAGE_H - MARGIN_TOP;
   const MIN_Y = MARGIN_BOTTOM;
 
-  const BODY_SIZE = 12;
+  const BODY_SIZE = 11.5;
   const BODY_LEADING = 20.5;
-  const PARA_GAP = 6.5;
+  const PARA_GAP = 7.5;
 
   // Palette: Warm Ivory Paper + Crisp Charcoal Ink + Plum Speaker Accent
-  const COLOR_PAPER = rgb(0.988, 0.981, 0.965);
-  const COLOR_INK = rgb(0.135, 0.135, 0.155);
-  const COLOR_MUTED = rgb(0.46, 0.45, 0.48);
-  const COLOR_SPEAKER = rgb(0.56, 0.15, 0.24);
-  const COLOR_ACCENT = rgb(0.28, 0.24, 0.36);
-  const COLOR_CHOICE = rgb(0.18, 0.34, 0.52);
-  const COLOR_RULE = rgb(0.84, 0.81, 0.77);
+  const COLOR_PAPER = rgb(0.988, 0.982, 0.968);
+  const COLOR_INK = rgb(0.13, 0.13, 0.15);
+  const COLOR_MUTED = rgb(0.47, 0.46, 0.49);
+  const COLOR_SPEAKER = rgb(0.56, 0.15, 0.25);
+  const COLOR_ACCENT = rgb(0.24, 0.21, 0.34);
+  const COLOR_CHOICE = rgb(0.16, 0.33, 0.51);
+  const COLOR_RULE = rgb(0.83, 0.8, 0.76);
 
-  // Step 1: Lay out all body chapters into virtual pages first so TOC has 100% exact page numbers!
+  const truncateToWidth = (txt: string, size: number, maxW: number): string => {
+    const safe = fh.sanitizeText(txt);
+    if (fh.textWidth(safe, size) <= maxW) return safe;
+    const ellW = fh.textWidth('…', size);
+    const chars = Array.from(safe);
+    let acc = '';
+    let accW = 0;
+    for (const ch of chars) {
+      const cw = fh.charWidth(ch, size);
+      if (accW + cw + ellW > maxW) break;
+      acc += ch;
+      accW += cw;
+    }
+    return `${acc}…`;
+  };
+
+  // Step 1: Lay out all body chapters into virtual pages first so TOC has exact page numbers
   const bodyPages: VirtualBodyPage[] = [];
   const chapterStartBodyIdx: number[] = [];
 
@@ -1622,9 +1791,8 @@ export async function generateAdvNovelPdf(
   for (let ci = 0; ci < structured.chapters.length; ci++) {
     const ch = structured.chapters[ci];
     const safeChTitle = fh.sanitizeText(ch.title);
-    const safeSource = fh.sanitizeText(ch.sourceFile);
 
-    // Major chapters start on a fresh page; tiny <5-block micro-scenes can share a page if >50% height remains
+    // Major chapters start on a fresh page; tiny micro-scenes share space when >52% remains
     const canSharePage =
       curPage !== null &&
       ch.blocks.length <= 4 &&
@@ -1633,26 +1801,26 @@ export async function generateAdvNovelPdf(
     if (!canSharePage) {
       startNewBodyPage(safeChTitle);
     } else {
-      cursorY -= 18;
+      cursorY -= 20;
       curPage!.chapterTitle = safeChTitle;
     }
 
     chapterStartBodyIdx.push(bodyPages.length - 1);
 
-    // Chapter Header Block
-    const chTitleLines = fh.wrapParagraph(safeChTitle, 16.5, CONTENT_W, CONTENT_W);
-    const headerBlockHeight = 16 + chTitleLines.length * 24 + 22;
+    // Clean Chapter Header Block (no internal .ks/.rpy file path clutter)
+    const chTitleLines = fh.wrapParagraph(safeChTitle, 16, CONTENT_W, CONTENT_W);
+    const headerBlockHeight = 16 + chTitleLines.length * 23 + 22;
     const pHead = ensureSpace(headerBlockHeight, safeChTitle);
 
     pHead.items.push({
       kind: 'text',
-      text: fh.sanitizeText(`CHAPTER ${String(ch.index).padStart(2, '0')}  ·  ${safeSource}`),
+      text: fh.sanitizeText(`CHAPTER ${String(ch.index).padStart(2, '0')}`),
       x: MARGIN_X,
-      y: cursorY - 9,
+      y: cursorY - 8.5,
       size: 8.5,
       color: 'muted',
     });
-    cursorY -= 18;
+    cursorY -= 17;
 
     for (const tl of chTitleLines) {
       pHead.items.push({
@@ -1660,7 +1828,7 @@ export async function generateAdvNovelPdf(
         text: tl,
         x: MARGIN_X,
         y: cursorY - 16,
-        size: 16.5,
+        size: 16,
         color: 'accent',
       });
       cursorY -= 23;
@@ -1672,22 +1840,26 @@ export async function generateAdvNovelPdf(
       x: MARGIN_X,
       x2: PAGE_W - MARGIN_X,
       y: cursorY,
-      thickness: 0.75,
+      thickness: 0.7,
     });
-    cursorY -= 16;
+    cursorY -= 18;
+
+    let lastDisplayedSpeaker: string | null = null;
 
     // Chapter Body Blocks
     for (const blk of ch.blocks) {
       if (blk.kind === 'scene_break') {
-        const p = ensureSpace(BODY_LEADING * 1.4, safeChTitle);
+        lastDisplayedSpeaker = null;
+        const p = ensureSpace(BODY_LEADING * 1.6, safeChTitle);
         const divider = fh.sanitizeText('＊　　＊　　＊');
-        const dw = fh.textWidth(divider, 10.5);
+        const dw = fh.textWidth(divider, 10);
+        cursorY -= 4;
         p.items.push({
           kind: 'text',
           text: divider,
           x: MARGIN_X + Math.max(0, (CONTENT_W - dw) / 2),
-          y: cursorY - 13,
-          size: 10.5,
+          y: cursorY - 12,
+          size: 10,
           color: 'muted',
         });
         cursorY -= BODY_LEADING + PARA_GAP;
@@ -1695,153 +1867,112 @@ export async function generateAdvNovelPdf(
       }
 
       if (blk.kind === 'heading') {
-        const subLines = fh.wrapParagraph(`◆ ${blk.title}`, 13, CONTENT_W, CONTENT_W);
+        lastDisplayedSpeaker = null;
+        const subLines = fh.wrapParagraph(`◆ ${blk.title}`, 12.5, CONTENT_W, CONTENT_W);
         cursorY -= 6;
         for (const sl of subLines) {
-          const p = ensureSpace(22, safeChTitle);
+          const p = ensureSpace(24, safeChTitle);
           p.items.push({
             kind: 'text',
             text: sl,
             x: MARGIN_X,
-            y: cursorY - 13,
-            size: 13,
+            y: cursorY - 12.5,
+            size: 12.5,
             color: 'accent',
           });
           cursorY -= 21;
         }
-        cursorY -= 4;
+        cursorY -= 5;
         continue;
       }
 
       if (blk.kind === 'choice') {
+        lastDisplayedSpeaker = null;
+        cursorY -= 3;
         for (const opt of blk.options) {
-          const prefix = '◆ 選項：';
-          const optLines = fh.wrapParagraph(`${prefix}${opt}`, 11, CONTENT_W - 16, CONTENT_W - 28);
+          const optLines = fh.wrapParagraph(`▸ 選項：${opt}`, 10.8, CONTENT_W - 22, CONTENT_W - 34);
           for (let li = 0; li < optLines.length; li++) {
             const p = ensureSpace(19, safeChTitle);
             p.items.push({
               kind: 'text',
               text: optLines[li],
               x: MARGIN_X + (li === 0 ? 12 : 24),
-              y: cursorY - 11.5,
-              size: 11,
+              y: cursorY - 11,
+              size: 10.8,
               color: 'choice',
             });
             cursorY -= 18.5;
           }
         }
-        cursorY -= PARA_GAP;
+        cursorY -= PARA_GAP + 2;
         continue;
       }
 
       if (blk.kind === 'dialogue') {
-        const spTag = blk.speaker ? fh.sanitizeText(`【${blk.speaker}】`) : '';
-        let speechBody = blk.text.trim();
+        const cleanSp = blk.speaker ? fh.sanitizeText(blk.speaker).trim() : '';
+        let speechBody = mergeSoftLineBreaks(blk.text.trim());
         // Add CJK quotation marks when speaker is explicit and line isn't already wrapped in quotes/parens
-        if (spTag && !/^[「『（(“"]/.test(speechBody)) {
+        if (cleanSp && !/^[「『（(“"]/.test(speechBody)) {
           speechBody = `「${speechBody}」`;
         }
+        if (speechBody.startsWith('「') && !speechBody.includes('」')) {
+          speechBody = `${speechBody}」`;
+        }
 
-        if (spTag) {
-          const spWidth = fh.textWidth(spTag, BODY_SIZE) + 2;
-          // If speaker tag is compact (<= 7 chars), render speaker inline with hanging indent for continuation lines
-          if (spWidth < CONTENT_W * 0.34) {
-            const indentX = Math.min(spWidth, BODY_SIZE * 6.5);
-            const lines = fh.wrapParagraph(
-              speechBody,
-              BODY_SIZE,
-              CONTENT_W - spWidth,
-              CONTENT_W - indentX,
-            );
-            for (let li = 0; li < lines.length; li++) {
-              const p = ensureSpace(BODY_LEADING, safeChTitle);
-              const lineY = cursorY - BODY_SIZE;
-              if (li === 0) {
-                p.items.push({
-                  kind: 'text',
-                  text: spTag,
-                  x: MARGIN_X,
-                  y: lineY,
-                  size: BODY_SIZE,
-                  color: 'speaker',
-                });
-                p.items.push({
-                  kind: 'text',
-                  text: lines[li],
-                  x: MARGIN_X + spWidth,
-                  y: lineY,
-                  size: BODY_SIZE,
-                  color: 'ink',
-                });
-              } else {
-                p.items.push({
-                  kind: 'text',
-                  text: lines[li],
-                  x: MARGIN_X + indentX,
-                  y: lineY,
-                  size: BODY_SIZE,
-                  color: 'ink',
-                });
-              }
-              cursorY -= BODY_LEADING;
-            }
-          } else {
-            // Long speaker name: speaker on its own line, speech indented below
-            const pSp = ensureSpace(BODY_LEADING * 2, safeChTitle);
+        const hang = /^[「『（(“"]/.test(speechBody) ? BODY_SIZE : 0;
+        const lines = fh.wrapParagraph(speechBody, BODY_SIZE, CONTENT_W, CONTENT_W - hang);
+        const needSpeakerLabel = Boolean(cleanSp) && cleanSp !== lastDisplayedSpeaker;
+
+        if (cleanSp) {
+          if (needSpeakerLabel) {
+            // Keep speaker label together with at least the first line of speech (no orphan speaker at page bottom)
+            const spLabelHeight = 16;
+            const pSp = ensureSpace(spLabelHeight + BODY_LEADING * 1.1, safeChTitle);
+            cursorY -= 2;
             pSp.items.push({
               kind: 'text',
-              text: spTag,
+              text: fh.sanitizeText(`▸ ${cleanSp}`),
               x: MARGIN_X,
-              y: cursorY - BODY_SIZE,
-              size: BODY_SIZE,
+              y: cursorY - 9.8,
+              size: 9.8,
               color: 'speaker',
             });
-            cursorY -= BODY_LEADING - 2;
-            const lines = fh.wrapParagraph(speechBody, BODY_SIZE, CONTENT_W - BODY_SIZE, CONTENT_W - BODY_SIZE);
-            for (const ln of lines) {
-              const p = ensureSpace(BODY_LEADING, safeChTitle);
-              p.items.push({
-                kind: 'text',
-                text: ln,
-                x: MARGIN_X + BODY_SIZE,
-                y: cursorY - BODY_SIZE,
-                size: BODY_SIZE,
-                color: 'ink',
-              });
-              cursorY -= BODY_LEADING;
-            }
+            cursorY -= 15.5;
           }
+          lastDisplayedSpeaker = cleanSp;
         } else {
-          // Unattributed spoken quote
-          const hang = BODY_SIZE;
-          const lines = fh.wrapParagraph(speechBody, BODY_SIZE, CONTENT_W, CONTENT_W - hang);
-          for (let li = 0; li < lines.length; li++) {
-            const p = ensureSpace(BODY_LEADING, safeChTitle);
-            p.items.push({
-              kind: 'text',
-              text: lines[li],
-              x: MARGIN_X + (li === 0 ? 0 : hang),
-              y: cursorY - BODY_SIZE,
-              size: BODY_SIZE,
-              color: 'ink',
-            });
-            cursorY -= BODY_LEADING;
-          }
+          lastDisplayedSpeaker = null;
+        }
+
+        for (let li = 0; li < lines.length; li++) {
+          const p = ensureSpace(BODY_LEADING, safeChTitle);
+          p.items.push({
+            kind: 'text',
+            text: lines[li],
+            x: MARGIN_X + (li === 0 ? 0 : hang),
+            y: cursorY - BODY_SIZE,
+            size: BODY_SIZE,
+            color: 'ink',
+          });
+          cursorY -= BODY_LEADING;
         }
         cursorY -= PARA_GAP;
         continue;
       }
 
-      // Narration paragraph: apply traditional 2-ideograph indent (`　　`)
-      const narRaw = blk.text.trim();
-      const indented = /^[　\s「『（]/.test(narRaw) ? narRaw : `\u3000\u3000${narRaw}`;
-      const lines = fh.wrapParagraph(indented, BODY_SIZE, CONTENT_W, CONTENT_W);
-      for (const ln of lines) {
+      // Narration paragraph: traditional 2-ideograph indent (`　　`)
+      lastDisplayedSpeaker = null;
+      const narRaw = mergeSoftLineBreaks(blk.text.trim());
+      const startsWithOpenBracket = /^[「『（]/.test(narRaw);
+      const indented = startsWithOpenBracket || /^[\u3000\s]/.test(narRaw) ? narRaw : `\u3000\u3000${narRaw}`;
+      const narHang = startsWithOpenBracket ? BODY_SIZE : 0;
+      const lines = fh.wrapParagraph(indented, BODY_SIZE, CONTENT_W, CONTENT_W - narHang);
+      for (let li = 0; li < lines.length; li++) {
         const p = ensureSpace(BODY_LEADING, safeChTitle);
         p.items.push({
           kind: 'text',
-          text: ln,
-          x: MARGIN_X,
+          text: lines[li],
+          x: MARGIN_X + (li === 0 ? 0 : narHang),
           y: cursorY - BODY_SIZE,
           size: BODY_SIZE,
           color: 'ink',
@@ -1852,8 +1983,8 @@ export async function generateAdvNovelPdf(
     }
   }
 
-  // Step 2: Compute TOC page count so exact 1-based page numbers are known for every chapter!
-  const TOC_ROWS_PER_PAGE = 24;
+  // Step 2: Compute TOC page count so exact 1-based page numbers are known for every chapter
+  const TOC_ROWS_PER_PAGE = 23;
   const tocPageCount = Math.max(1, Math.ceil(structured.chapters.length / TOC_ROWS_PER_PAGE));
   const frontMatterPages = 1 + tocPageCount; // Cover (1) + TOC (tocPageCount)
   const totalPdfPages = frontMatterPages + bodyPages.length;
@@ -1868,18 +1999,18 @@ export async function generateAdvNovelPdf(
     });
   };
 
-  // Step 3A: Draw Cover / Title Page (Page 1)
+  // Step 3A: Draw Centered Editorial Cover / Title Page (Page 1)
   const coverPage = pdfDoc.addPage([PAGE_W, PAGE_H]);
   paintPageBackground(coverPage);
 
-  // Decorative double frame
+  // Refined double frame
   coverPage.drawRectangle({
     x: 28,
     y: 28,
     width: PAGE_W - 56,
     height: PAGE_H - 56,
     borderColor: COLOR_RULE,
-    borderWidth: 1.2,
+    borderWidth: 1.0,
   });
   coverPage.drawRectangle({
     x: 33,
@@ -1887,36 +2018,38 @@ export async function generateAdvNovelPdf(
     width: PAGE_W - 66,
     height: PAGE_H - 66,
     borderColor: COLOR_RULE,
-    borderWidth: 0.5,
+    borderWidth: 0.45,
   });
 
   const kicker = fh.sanitizeText(`ADV 視覺小說劇本整理集 · ${targetLang}`);
+  const kickerW = fh.textWidth(kicker, 10);
   coverPage.drawText(kicker, {
-    x: MARGIN_X + 8,
-    y: PAGE_H - 135,
-    size: 10.5,
+    x: (PAGE_W - kickerW) / 2,
+    y: PAGE_H - 180,
+    size: 10,
     font: cjkFont,
     color: COLOR_SPEAKER,
   });
 
-  const titleLines = fh.wrapParagraph(bookTitle, 23, CONTENT_W - 16, CONTENT_W - 16);
-  let titleY = PAGE_H - 178;
+  const titleLines = fh.wrapParagraph(bookTitle, 22, CONTENT_W - 24, CONTENT_W - 24);
+  let titleY = PAGE_H - 228;
   for (const tl of titleLines.slice(0, 4)) {
+    const tlw = fh.textWidth(tl, 22);
     coverPage.drawText(tl, {
-      x: MARGIN_X + 8,
+      x: Math.max(MARGIN_X, (PAGE_W - tlw) / 2),
       y: titleY,
-      size: 23,
+      size: 22,
       font: cjkFont,
       color: COLOR_INK,
     });
-    titleY -= 33;
+    titleY -= 32;
   }
 
   coverPage.drawLine({
-    start: { x: MARGIN_X + 8, y: titleY - 6 },
-    end: { x: PAGE_W - MARGIN_X - 8, y: titleY - 6 },
-    thickness: 1,
-    color: COLOR_RULE,
+    start: { x: PAGE_W / 2 - 42, y: titleY - 8 },
+    end: { x: PAGE_W / 2 + 42, y: titleY - 8 },
+    thickness: 1.0,
+    color: COLOR_SPEAKER,
   });
 
   const nowStr = new Date().toISOString().slice(0, 10);
@@ -1924,24 +2057,29 @@ export async function generateAdvNovelPdf(
     `遊戲引擎：${structured.engine}`,
     ...(options.productCode ? [`作品編號：${options.productCode}`] : []),
     ...(options.styleName ? [`翻譯風格：${options.styleName}`] : []),
-    `收錄章節：共 ${structured.chapters.length} 章（${totalPdfPages} 頁）`,
-    `劇本規模：共 ${totalLines.toLocaleString()} 句（已譯 ${totalTranslatedLines.toLocaleString()} 句 · ${totalChars.toLocaleString()} 字）`,
+    `收錄章節：共 ${structured.chapters.length} 章 · ${totalPdfPages} 頁`,
+    `劇本統計：已收錄 ${totalTranslatedLines.toLocaleString()} 句 · 約 ${totalChars.toLocaleString()} 字`,
     `整理日期：${nowStr}`,
   ];
 
-  let metaY = 178;
+  let metaY = 186;
   for (const row of metaRows) {
-    coverPage.drawText(fh.sanitizeText(row), {
-      x: MARGIN_X + 8,
+    const safeRow = fh.sanitizeText(row);
+    const rw = fh.textWidth(safeRow, 9.5);
+    coverPage.drawText(safeRow, {
+      x: Math.max(MARGIN_X, (PAGE_W - rw) / 2),
       y: metaY,
-      size: 10,
+      size: 9.5,
       font: cjkFont,
       color: COLOR_MUTED,
     });
-    metaY -= 19;
+    metaY -= 18;
   }
 
-  // Step 3B: Draw Table of Contents Pages
+  // Step 3B: Draw Table of Contents Pages with Dotted Leaders (no solid strikethrough bar)
+  const dotChar = fh.sanitizeText('・');
+  const dotGapW = fh.textWidth(`${dotChar} `, 9);
+
   for (let ti = 0; ti < tocPageCount; ti++) {
     const tocPage = pdfDoc.addPage([PAGE_W, PAGE_H]);
     paintPageBackground(tocPage);
@@ -1949,33 +2087,29 @@ export async function generateAdvNovelPdf(
     const tocHeading = fh.sanitizeText(ti === 0 ? '目　錄' : `目　錄（續 ${ti + 1}）`);
     tocPage.drawText(tocHeading, {
       x: MARGIN_X,
-      y: TOP_Y - 16,
-      size: 17,
+      y: TOP_Y - 14,
+      size: 16.5,
       font: cjkFont,
       color: COLOR_ACCENT,
     });
     tocPage.drawLine({
-      start: { x: MARGIN_X, y: TOP_Y - 26 },
-      end: { x: PAGE_W - MARGIN_X, y: TOP_Y - 26 },
-      thickness: 0.8,
+      start: { x: MARGIN_X, y: TOP_Y - 25 },
+      end: { x: PAGE_W - MARGIN_X, y: TOP_Y - 25 },
+      thickness: 0.7,
       color: COLOR_RULE,
     });
 
     const slice = structured.chapters.slice(ti * TOC_ROWS_PER_PAGE, (ti + 1) * TOC_ROWS_PER_PAGE);
-    let rowY = TOP_Y - 52;
+    let rowY = TOP_Y - 54;
     for (let si = 0; si < slice.length; si++) {
       const ch = slice[si];
       const chIdx = ti * TOC_ROWS_PER_PAGE + si;
       const targetPageNum = frontMatterPages + chapterStartBodyIdx[chIdx] + 1;
       const pageStr = fh.sanitizeText(`P. ${targetPageNum}`);
-      const pageStrW = fh.textWidth(pageStr, 10);
+      const pageStrW = fh.textWidth(pageStr, 9.8);
 
-      let label = fh.sanitizeText(ch.title);
-      const maxLabelW = CONTENT_W - pageStrW - 24;
-      if (fh.textWidth(label, 10.5) > maxLabelW) {
-        const wrapped = fh.wrapParagraph(label, 10.5, maxLabelW - 14, maxLabelW - 14);
-        label = `${wrapped[0] || ''}…`;
-      }
+      const maxLabelW = CONTENT_W - pageStrW - 28;
+      const label = truncateToWidth(ch.title, 10.5, maxLabelW);
 
       tocPage.drawText(label, {
         x: MARGIN_X,
@@ -1988,11 +2122,14 @@ export async function generateAdvNovelPdf(
       const labelW = fh.textWidth(label, 10.5);
       const dotStart = MARGIN_X + labelW + 8;
       const dotEnd = PAGE_W - MARGIN_X - pageStrW - 8;
-      if (dotEnd - dotStart > 12) {
-        tocPage.drawLine({
-          start: { x: dotStart, y: rowY + 3.5 },
-          end: { x: dotEnd, y: rowY + 3.5 },
-          thickness: 0.4,
+      if (dotEnd - dotStart > dotGapW * 2) {
+        const count = Math.floor((dotEnd - dotStart) / Math.max(4, dotGapW));
+        const leaderStr = Array.from({ length: count }, () => dotChar).join(' ');
+        tocPage.drawText(leaderStr, {
+          x: dotStart,
+          y: rowY + 0.5,
+          size: 9,
+          font: cjkFont,
           color: COLOR_RULE,
         });
       }
@@ -2000,20 +2137,19 @@ export async function generateAdvNovelPdf(
       tocPage.drawText(pageStr, {
         x: PAGE_W - MARGIN_X - pageStrW,
         y: rowY,
-        size: 10,
+        size: 9.8,
         font: cjkFont,
         color: COLOR_MUTED,
       });
 
-      rowY -= 22.5;
+      rowY -= 23.5;
     }
 
-    // Footer on TOC page
     const tocFooter = fh.sanitizeText(`— ${2 + ti} / ${totalPdfPages} —`);
     const tfw = fh.textWidth(tocFooter, 8.5);
     tocPage.drawText(tocFooter, {
       x: (PAGE_W - tfw) / 2,
-      y: 24,
+      y: 26,
       size: 8.5,
       font: cjkFont,
       color: COLOR_MUTED,
@@ -2021,10 +2157,7 @@ export async function generateAdvNovelPdf(
   }
 
   // Step 3C: Render All Body Pages
-  const safeRunningBookTitle = (() => {
-    const t = fh.sanitizeText(bookTitle);
-    return t.length > 22 ? `${t.slice(0, 21)}…` : t;
-  })();
+  const safeRunningBookTitle = truncateToWidth(bookTitle, 8, CONTENT_W * 0.46);
 
   const pickColor = (c?: PositionedDrawItem['color']) => {
     if (c === 'speaker') return COLOR_SPEAKER;
@@ -2040,27 +2173,27 @@ export async function generateAdvNovelPdf(
     const page = pdfDoc.addPage([PAGE_W, PAGE_H]);
     paintPageBackground(page);
 
-    // Running Header
+    // Clean non-overlapping Running Header
     page.drawText(safeRunningBookTitle, {
       x: MARGIN_X,
-      y: PAGE_H - 30,
+      y: PAGE_H - 32,
       size: 8,
       font: cjkFont,
       color: COLOR_MUTED,
     });
-    const runCh = vp.chapterTitle.length > 24 ? `${vp.chapterTitle.slice(0, 23)}…` : vp.chapterTitle;
+    const runCh = truncateToWidth(vp.chapterTitle, 8, CONTENT_W * 0.48);
     const runChW = fh.textWidth(runCh, 8);
     page.drawText(runCh, {
-      x: Math.max(MARGIN_X + 180, PAGE_W - MARGIN_X - runChW),
-      y: PAGE_H - 30,
+      x: PAGE_W - MARGIN_X - runChW,
+      y: PAGE_H - 32,
       size: 8,
       font: cjkFont,
       color: COLOR_MUTED,
     });
     page.drawLine({
-      start: { x: MARGIN_X, y: PAGE_H - 36 },
-      end: { x: PAGE_W - MARGIN_X, y: PAGE_H - 36 },
-      thickness: 0.4,
+      start: { x: MARGIN_X, y: PAGE_H - 38 },
+      end: { x: PAGE_W - MARGIN_X, y: PAGE_H - 38 },
+      thickness: 0.35,
       color: COLOR_RULE,
     });
 
@@ -2089,7 +2222,7 @@ export async function generateAdvNovelPdf(
     const fw = fh.textWidth(footerStr, 8.5);
     page.drawText(footerStr, {
       x: (PAGE_W - fw) / 2,
-      y: 24,
+      y: 26,
       size: 8.5,
       font: cjkFont,
       color: COLOR_MUTED,

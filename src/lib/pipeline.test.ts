@@ -1636,11 +1636,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.10.13 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.10.14 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.10.13');
-  assert.equal(APP_VERSION, '2.10.13');
+  assert.equal(pkg.version, '2.10.14');
+  assert.equal(APP_VERSION, '2.10.14');
   assert.equal(RUNTIME_VERSION, '2');
 
   const webUi = readModularWebUi();
@@ -8141,6 +8141,57 @@ test('v2.10.13 ADV Novel PDF TrueType glyf/no-subset + KAG macro/anim filter fix
       assert.match(pdfHttpRes.headers.get('content-type') || '', /application\/pdf/);
       const pdfHttpBuf = Buffer.from(await pdfHttpRes.arrayBuffer());
       assert.equal(pdfHttpBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+
+      // 8. Regression checks: RemoteDesktopStream MUST NOT pass huge C# script via -EncodedCommand (Windows ENAMETOOLONG)
+      const rdsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src', 'lib', 'remoteDesktopStream.ts'), 'utf8');
+      assert.equal(rdsSrc.includes("'-EncodedCommand'"), false, 'Must NEVER pass inline worker via -EncodedCommand (Windows 32KB ENAMETOOLONG)');
+      assert.ok(rdsSrc.includes("'-File', ps1Path"), 'Must execute PowerShell worker from temp .ps1 file');
+      assert.ok(rdsSrc.includes('QueryFullProcessImageName'), 'Must use QueryFullProcessImageName for WOW64-safe exe matching');
+      assert.ok(rdsSrc.includes('IsMostlyBlack'), 'Must fall back to CopyFromScreen when PrintWindow paints D3D/OpenGL black frames');
+      assert.ok(rdsSrc.includes('AttachThreadInput'), 'Must attach thread input for reliable Win32 window foreground focus');
+
+      // 9. Regression checks: ADV Novel PDF filters out untranslated Japanese lines/labels/speakers & merges [r] wraps
+      const mixedKrDir = path.join(tmpRoot, 'MixedJp_KR');
+      fs.mkdirSync(path.join(mixedKrDir, 'scenario'), { recursive: true });
+      fs.writeFileSync(path.join(mixedKrDir, 'Config.tjs'), ';System.title = "テスト作品";\r\n', 'utf8');
+      fs.writeFileSync(
+        path.join(mixedKrDir, 'scenario', '01_mixed.ks'),
+        [
+          '*lbl|未翻訳のラベル名',
+          '@nm t="ゆきかぜ"',
+          '「今夜の任務は[r]絶対に失敗できないわね！」[p]',
+          '@nm t="モブ兵士"',
+          'ここは日本語のまま残ってしまった未翻訳のセリフです。[p]',
+          '「翻譯遺漏のテスト文そのまま」[p]',
+          '*sub_untr|未翻訳サブ見出し',
+          '「冷靜に確認しよう。」[p]',
+        ].join('\r\n'),
+        'utf8',
+      );
+      const mixedChapters = buildAdvNovelChapters(
+        mixedKrDir,
+        {
+          'テスト作品': '測試作品',
+          '「今夜の任務は[r]絶対に失敗できないわね！」': '「今晚的任務[r]絕對不能失敗呢！」',
+          // Untranslated passthrough identical to JP source (must be filtered out!)
+          '「翻譯遺漏のテスト文そのまま」': '「翻譯遺漏のテスト文そのまま」',
+          '「冷靜に確認しよう。」': '「冷靜地確認一下吧。」',
+        },
+        { ゆきかぜ: '雪風' },
+      );
+      assert.equal(mixedChapters.chapters.length, 1);
+      assert.equal(
+        mixedChapters.chapters[0].title.includes('未翻訳'),
+        false,
+        'Untranslated Japanese label heading must NOT leak into chapter title',
+      );
+      const mixedSerialized = JSON.stringify(mixedChapters.chapters[0].blocks);
+      assert.equal(mixedSerialized.includes('ここは日本語のまま'), false, 'Untranslated Japanese narration/dialogue must be excluded');
+      assert.equal(mixedSerialized.includes('翻訳遺漏'), false, 'Identity untranslated JP passthrough must be excluded');
+      assert.equal(mixedSerialized.includes('未翻訳サブ見出し'), false, 'Untranslated Japanese sub-heading must be excluded');
+      assert.equal(mixedSerialized.includes('モブ兵士'), false, 'Untranslated Japanese speaker tag must not leak');
+      assert.ok(mixedSerialized.includes('「今晚的任務絕對不能失敗呢！」'), 'Soft [r] line wraps must merge cleanly into flowing prose');
+      assert.ok(mixedSerialized.includes('「冷靜地確認一下吧。」'));
     } finally {
       ctx.remoteStream.shutdown();
       ctx.flushCaches();

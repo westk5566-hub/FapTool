@@ -840,13 +840,22 @@ function renderUnifiedRemotePlayShellHtml(
         try {
           var cw = frame.contentWindow;
           if (!cw) return;
-          var evt = new cw.KeyboardEvent(pressed ? "keydown" : "keyup", {
-            key: keyName, code: keyName, keyCode: keyCode, which: keyCode,
-            bubbles: true, cancelable: true
-          });
-          Object.defineProperty(evt, "keyCode", { get: function () { return keyCode; } });
-          Object.defineProperty(evt, "which", { get: function () { return keyCode; } });
-          cw.document.dispatchEvent(evt);
+          var evtName = pressed ? "keydown" : "keyup";
+          var makeEvt = function () {
+            var e = new cw.KeyboardEvent(evtName, {
+              key: keyName, code: keyName, keyCode: keyCode, which: keyCode,
+              bubbles: true, cancelable: true
+            });
+            try {
+              Object.defineProperty(e, "keyCode", { get: function () { return keyCode; } });
+              Object.defineProperty(e, "which", { get: function () { return keyCode; } });
+            } catch (_) {}
+            return e;
+          };
+          cw.document.dispatchEvent(makeEvt());
+          cw.dispatchEvent(makeEvt());
+          var cnv = cw.document.querySelector("canvas");
+          if (cnv) cnv.dispatchEvent(makeEvt());
         } catch (_) {}
       }
 
@@ -1362,6 +1371,7 @@ function renderUnifiedRemotePlayShellHtml(
 
       var pollStarted = false;
       function startRemoteHostStream() {
+        lastSeq = 0;
         setOverlayState(true, "正在主機電腦免轉區啟動遊戲並建立遠端畫面串流...");
         postRemote("/start", { fps: 15, quality: 68, maxWidth: 960 })
           .then(function (st) {
@@ -1374,7 +1384,7 @@ function renderUnifiedRemotePlayShellHtml(
               setOverlayState(true, "串流啟動提示：" + st.error);
               return;
             }
-            setOverlayState(true, "主機遊戲啟動中，正在偵測遊戲視窗並傳回第一幀畫面...");
+            setOverlayState(true, st.detail || "主機遊戲啟動中，正在偵測遊戲視窗並傳回第一幀畫面...");
             if (!pollStarted) {
               pollStarted = true;
               pollNextFrameLoop();
@@ -1393,6 +1403,13 @@ function renderUnifiedRemotePlayShellHtml(
           .then(function (st) {
             if (!st) return;
             updateStreamHud(st);
+            if (st.running && !pollStarted) {
+              pollStarted = true;
+              pollNextFrameLoop();
+            }
+            if (st.running && st.phase !== "streaming" && st.detail && overlay && overlay.classList.contains("visible")) {
+              setOverlayState(true, st.detail);
+            }
             if (!st.running && st.phase === "error" && st.error) {
               setOverlayState(true, "主機串流中斷：" + st.error);
             }
