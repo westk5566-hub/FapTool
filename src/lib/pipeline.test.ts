@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.2 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.3 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.2');
-  assert.equal(APP_VERSION, '3.0.2');
+  assert.equal(pkg.version, '3.0.3');
+  assert.equal(APP_VERSION, '3.0.3');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.2/m, 'README.md must include a v3.0.2 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.2-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.3/m, 'README.md must include a v3.0.3 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.3-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -9550,7 +9550,7 @@ test('v3.0.1 KiriKiri F8 CG unlock fix: 100% pure TJS2 semantics (no closures, c
     assert.equal((tagHandlers.playse as (e: { storage: string }) => number)({ storage: 'sv01.ogg' }), 0);
   });
   assert.deepEqual(playedSeFiles, ['sv01.ogg']);
-  assert.ok(fakeKag.caption.includes('全CG已開啟'), 'Window caption must reflect unlocked state');
+  assert.ok(fakeKag.caption.includes('全CG/場景/動畫已開啟'), 'Window caption must reflect unlocked state');
   assert.ok(globalObj.__ft_toastLayer !== TJS_VOID, 'On-screen KiriKiri Layer toast banner must appear');
   assert.equal(savedSysVarsCount, 1);
 
@@ -9616,4 +9616,293 @@ test('v3.0.1 KiriKiri F8 CG unlock fix: 100% pure TJS2 semantics (no closures, c
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('RPG Maker MV/MZ anti-unofficial-translation watermark neutralizer: source sanitizer + multi-layer runtime sandwich hooks', async () => {
+  const {
+    stripAntiTranslationWatermark,
+    sanitizeAntiTranslationPluginSource,
+  } = await import('./antiWatermark');
+  const { renderSaveSyncBridgeJs } = await import('./saveSync');
+  const { renderMenuHookPluginJs } = await import('./menuHookPlugin');
+
+  // 1. Pure text stripper checks (exact, prefixed, color-escaped, truncated, suffix, and zero false positives)
+  assert.equal(stripAntiTranslationWatermark('【非公式翻訳 / Unofficial Translation】'), '');
+  assert.equal(stripAntiTranslationWatermark('【非公式翻訳 / Unofficial Translation】\n從頭開始'), '從頭開始');
+  assert.equal(
+    stripAntiTranslationWatermark('\\C[18]【非公式翻訳/ Unofficial Translation】\\C[0]\nつづきから'),
+    'つづきから',
+  );
+  assert.equal(stripAntiTranslationWatermark('【非公式翻訳 / '), '');
+  assert.equal(stripAntiTranslationWatermark('v1.0.0 【非公式翻訳 / Unofficial Translation】'), 'v1.0.0');
+  assert.equal(stripAntiTranslationWatermark('【非官方翻譯 / Unofficial Translation】\nラストダイブ'), 'ラストダイブ');
+  // Normal text must remain 100% untouched
+  assert.equal(stripAntiTranslationWatermark('ミラと遊蕩の主'), 'ミラと遊蕩の主');
+  assert.equal(stripAntiTranslationWatermark('從頭開始'), '從頭開始');
+  assert.equal(stripAntiTranslationWatermark('公式ガイドブック'), '公式ガイドブック');
+
+  // 2. In-memory JS plugin source sanitizer (all 5 obfuscation patterns used by SceneCustomMenuEx.js & similar plugins)
+  const wm = '【非公式翻訳 / Unofficial Translation】';
+  const charCodes = Array.from(wm).map((ch) => ch.charCodeAt(0));
+  const b64Wm = Buffer.from(wm, 'utf8').toString('base64');
+  const obfuscatedPlugin = `
+    function getWmLiteral() { return "【非公式翻訳 / Unofficial Translation】\\n"; }
+    function getWmUnicode() { return "\\u3010\\u975e\\u516c\\u5f0f\\u7ffb\\u8a33 / Unofficial Translation\\u3011"; }
+    function getWmFromCharCode() { return String.fromCharCode(${charCodes.join(',')}); }
+    function getWmFromArray() { return [${charCodes.join(',')}].map(function(c){ return String.fromCharCode(c); }).join(""); }
+    function getWmAtob() { return atob("${b64Wm}"); }
+    function getNormalMenu() { return "つづきから"; }
+    globalThis.__sanitizedResults = [
+      getWmLiteral(), getWmUnicode(), getWmFromCharCode(), getWmFromArray(), getWmAtob(), getNormalMenu()
+    ];
+  `;
+  const sanitized = sanitizeAntiTranslationPluginSource(obfuscatedPlugin);
+  assert.ok(sanitized.neutralized >= 5, `Expected >= 5 neutralized watermark builders, got ${sanitized.neutralized}`);
+  const sanCtx = vm.createContext({
+    atob: (s: string) => Buffer.from(s, 'base64').toString('utf8'),
+    globalThis: {} as Record<string, unknown>,
+  });
+  sanCtx.globalThis = sanCtx;
+  vm.runInContext(sanitized.code, sanCtx);
+  assert.deepEqual(Array.from(sanCtx.__sanitizedResults as string[]), ['', '', '', '', '', 'つづきから']);
+
+  // 3. Full runtime sandwich simulation:
+  //    __r18_save_sync.js -> rmmz_core.js -> rmmz_windows.js -> SceneCustomMenuEx (injects dynamically obfuscated watermark!)
+  //    -> FapTool_MenuTranslate.js -> verify ZERO watermark leaks & menu items STILL translate!
+  const loadListeners: Array<(ev: { target: { tagName: string; getAttribute: () => string; src: string } }) => void> = [];
+  const drawnCanvasTexts: string[] = [];
+  const drawnBitmapTexts: string[] = [];
+  const addedCommands: Array<{ name: string; symbol: string }> = [];
+  const pixiRenderedTexts: string[] = [];
+
+  class FakeCanvas2D {
+    fillText(text: string) {
+      drawnCanvasTexts.push(text);
+    }
+    strokeText(text: string) {
+      drawnCanvasTexts.push(text);
+    }
+    measureText(text: string) {
+      return { width: text.length * 10 };
+    }
+  }
+
+  const winObj: Record<string, unknown> = {
+    CanvasRenderingContext2D: FakeCanvas2D,
+    document: {
+      title: '【非公式翻訳】 ミラと遊蕩の主',
+      addEventListener(type: string, fn: (ev: { target: { tagName: string; getAttribute: () => string; src: string } }) => void) {
+        if (type === 'load') loadListeners.push(fn);
+      },
+      removeEventListener() {},
+      getElementsByTagName: () => [],
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    location: { origin: 'http://127.0.0.1:3000', href: 'http://127.0.0.1:3000/game/test/index.html', pathname: '/game/test/index.html' },
+    setInterval: () => ({ unref() {} }),
+    clearInterval() {},
+    setTimeout: () => 0,
+    clearTimeout() {},
+    fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }),
+    console,
+  };
+  winObj.window = winObj;
+  winObj.self = winObj;
+  winObj.globalThis = winObj;
+
+  const rtCtx = vm.createContext(winObj);
+  const fireScript = (src: string) => {
+    for (const fn of [...loadListeners]) {
+      fn({ target: { tagName: 'SCRIPT', getAttribute: () => src, src } });
+    }
+  };
+
+  // Load __r18_save_sync.js first
+  vm.runInContext(renderSaveSyncBridgeJs('test-wm', 'MZ', 'inst-wm'), rtCtx);
+
+  // Load rmmz_core.js (Bitmap + PIXI.Text)
+  vm.runInContext(
+    `
+    class Bitmap {
+      drawText(text) { globalThis.__drawnBitmapTexts.push(text); }
+      measureTextWidth(text) { return String(text).length * 10; }
+    }
+    var PIXI = {
+      Text: function(t) { this._text = t; }
+    };
+    PIXI.Text.prototype.updateText = function() { globalThis.__pixiRenderedTexts.push(this._text); };
+    window.Bitmap = Bitmap;
+    window.PIXI = PIXI;
+    `,
+    Object.assign(rtCtx, { __drawnBitmapTexts: drawnBitmapTexts, __pixiRenderedTexts: pixiRenderedTexts }),
+  );
+  fireScript('js/rmmz_core.js');
+
+  // Load rmmz_windows.js (Window_Base + Window_Command)
+  vm.runInContext(
+    `
+    class Window_Base {
+      convertEscapeCharacters(text) { return String(text); }
+      createTextState(text) { return { text: text, outputWidth: String(text).length * 12 }; }
+      drawText(text) { globalThis.__drawnBitmapTexts.push(text); }
+      drawTextEx(text) { var st = this.createTextState(this.convertEscapeCharacters(text)); globalThis.__drawnBitmapTexts.push(st.text); return st.outputWidth; }
+      textSizeEx(text) { var st = this.createTextState(this.convertEscapeCharacters(text)); return { width: st.outputWidth, height: st.text.split("\\n").length * 36 }; }
+    }
+    class Window_Command extends Window_Base {
+      addCommand(name, symbol) { globalThis.__addedCommands.push({ name: name, symbol: symbol }); }
+    }
+    window.Window_Base = Window_Base;
+    window.Window_Command = Window_Command;
+    `,
+    Object.assign(rtCtx, { __addedCommands: addedCommands }),
+  );
+  fireScript('js/rmmz_windows.js');
+
+  // Simulate an obfuscated plugin (SceneCustomMenuEx.js) that dynamically concatenates watermark inside drawTextEx!
+  vm.runInContext(
+    `
+    (function() {
+      var _origDrawTextEx = Window_Base.prototype.drawTextEx;
+      Window_Base.prototype.drawTextEx = function(text, x, y, width) {
+        var prefix = "【" + "非公式" + "翻訳 / Unofficial Translation】\\n";
+        return _origDrawTextEx.call(this, prefix + text, x, y, width);
+      };
+    })();
+    `,
+    rtCtx,
+  );
+  fireScript('js/plugins/SceneCustomMenuEx.js');
+
+  // Load FapTool_MenuTranslate.js at end of plugins
+  const menuJs = renderMenuHookPluginJs({
+    つづきから: '繼續遊戲',
+    ラストダイブ: '最後深潛',
+    シーン回想: '場景回想',
+  });
+  vm.runInContext(menuJs, rtCtx);
+  fireScript('js/plugins/FapTool_MenuTranslate.js');
+
+  // Exercise all attack vectors!
+  vm.runInContext(
+    `
+    globalThis.__fromCharCodeWm = String.fromCharCode(${charCodes.join(',')});
+    globalThis.__fromCharCodeOk = String.fromCharCode(65, 66, 67);
+    var cmd = new Window_Command();
+    cmd.addCommand("【非公式翻訳 / Unofficial Translation】\\nつづきから", "continue");
+    globalThis.__drawTextExWidth = cmd.drawTextEx("【非公式翻訳 / Unofficial Translation】\\nラストダイブ", 0, 0, 200);
+    globalThis.__drawTextExWmOnlyWidth = cmd.drawTextEx("【非公式翻訳 / Unofficial Translation】", 0, 0, 200);
+    var bm = new Bitmap();
+    bm.drawText("【非公式翻訳 / Unofficial Translation】");
+    bm.drawText("【非公式翻訳 / Unofficial Translation】 シーン回想");
+    var c2d = new CanvasRenderingContext2D();
+    c2d.fillText("【非公式翻訳 / Unofficial Translation】");
+    c2d.fillText("【非公式翻訳 / Unofficial Translation】\\n從頭開始");
+    var pt = new PIXI.Text("【非公式翻訳 / Unofficial Translation】");
+    pt.updateText();
+    `,
+    rtCtx,
+  );
+
+  assert.equal(rtCtx.__fromCharCodeWm, '', 'String.fromCharCode watermark builder must return empty string');
+  assert.equal(rtCtx.__fromCharCodeOk, 'ABC', 'Normal String.fromCharCode must remain intact');
+  assert.deepEqual(
+    addedCommands.map((c) => ({ name: c.name, symbol: c.symbol })),
+    [{ name: '繼續遊戲', symbol: 'continue' }],
+    'Window_Command.addCommand must strip watermark BEFORE dictionary lookup and preserve symbol',
+  );
+  assert.equal(typeof rtCtx.__drawTextExWidth, 'number');
+  assert.ok((rtCtx.__drawTextExWidth as number) > 0, 'drawTextEx must return positive width for translated text');
+  assert.equal(rtCtx.__drawTextExWmOnlyWidth, 0, 'drawTextEx on watermark-only text must return numeric 0 (never NaN)');
+  assert.ok(
+    drawnBitmapTexts.every((t) => !t.includes('非公式翻訳') && !t.includes('Unofficial Translation')),
+    `No watermark may reach Bitmap/Window drawing: ${JSON.stringify(drawnBitmapTexts)}`,
+  );
+  assert.ok(drawnBitmapTexts.includes('最後深潛'), 'SceneCustomMenuEx dynamic inner injection must be stripped while translation succeeds');
+  assert.ok(drawnBitmapTexts.includes('場景回想'), 'Bitmap.drawText must strip watermark and translate menu label');
+  assert.deepEqual(drawnCanvasTexts, ['從頭開始'], 'Canvas2D.fillText must skip watermark-only draw and strip prefix');
+  assert.deepEqual(pixiRenderedTexts, [''], 'PIXI.Text overlay watermark must be cleared to empty string');
+  assert.equal((winObj.document as { title: string }).title, 'ミラと遊蕩の主', 'document.title watermark must be stripped');
+});
+
+test('KiriKiri F8 unlock covers scene replays (場景回想) and animation/movie replays (動畫回想) while protecting voice/config keys', async () => {
+  const { scanKiriKiriCgFlagsFromScripts, buildKiriKiriTcFontOverrideTjs } = await import('./localeFixer');
+  const { CURRENT_ADV_PATCH_VERSION } = await import('./advParser');
+
+  assert.ok(CURRENT_ADV_PATCH_VERSION >= 5, 'CURRENT_ADV_PATCH_VERSION must be bumped to >= 5 for auto-upgrade');
+
+  // Build >= 45 dummy CG flags so we also verify scene trails still emit when flagMap.size >= 40!
+  const manyCgLines = Array.from({ length: 45 }, (_, i) => `[eval exp="sf.cg_${String(i + 1).padStart(2, '0')} = 1"]`).join('\n');
+
+  const scanned = scanKiriKiriCgFlagsFromScripts(
+    [
+      {
+        name: 'scenario/cg_gallery.ks',
+        content: `${manyCgLines}\n[if exp="sf.scene_bits & (1 << 0)"][endif]\n[if exp="sf.scene_bits & (1 << 3)"][endif]\n`,
+      },
+      {
+        name: 'scenario/kaisou.ks',
+        content: `
+          [if exp="sf.scene_01 == 1"][button storage="h01.ks" target="*scene_a"][endif]
+          [if exp="sf.kaisou[2] >= 1"][endif]
+          [if exp="sf.hscene['s01'] == 1"][endif]
+          [if exp="sf.sc01 == 1 && sf.hs02 == 1"][endif]
+        `,
+      },
+      {
+        name: 'scenario/movie_mode.ks',
+        content: `
+          [if exp="sf.movie_01 == 1"][playvideo storage="mv01.mpg"][endif]
+          [if exp="sf.movie['op01'] == 1"][endif]
+          [if exp="sf.anime_01 == 1"][endif]
+          [if exp="sf.anime[1] == 1"][endif]
+          [if exp="sf.hanime_02 == 1 && sf.motion_01 == 1 && sf.video_01 == 1"][endif]
+          [eval exp="sf.movie_vol = 80"]
+          [eval exp="sf.movie_skip = 0"]
+          [eval exp="sf.movie_storage = 'op01.mpg'"]
+        `,
+      },
+      {
+        name: 'scenario/sys_voice_ti.ks',
+        content: `
+          [if exp="sf.sys_voice_ti == 0"][eval exp="f.ti = 'sv01.ogg'"][endif]
+          [playse storage="&f.ti"]
+        `,
+      },
+    ],
+    1800,
+    ['movie/mv02.mpg', 'anime/anm01.asd', 'evimage/ev09.png'],
+  );
+
+  const byKey = new Map(scanned.map((s) => [s.key, s]));
+  // Scene replay checks
+  assert.ok(byKey.has('scene_01'), 'Must scan scene_01');
+  assert.equal(byKey.get('kaisou')?.isArray, true);
+  assert.equal(byKey.get('kaisou')?.arrayLen, 3);
+  assert.ok(byKey.get('hscene')?.subKeys?.includes('s01'), 'Must scan hscene["s01"] sub-dictionary');
+  assert.ok(byKey.has('sc01') && byKey.has('hs02'), 'Must scan short scene/h-scene flags sc01 & hs02');
+  assert.equal(byKey.get('scene_bits')?.value, 9, 'Must bitwise-OR scene_bits masks (1<<0 | 1<<3 = 9)');
+  assert.ok(byKey.has('trail_h01_scene_a'), 'Must capture replay jump trail_h01_scene_a even when >= 40 CG flags exist');
+  // Animation / Movie replay checks
+  assert.ok(byKey.has('movie_01'), 'Must scan movie_01');
+  assert.ok(byKey.get('movie')?.subKeys?.includes('op01'), 'Must scan movie["op01"] sub-dictionary');
+  assert.ok(byKey.has('anime_01'), 'Must scan anime_01');
+  assert.equal(byKey.get('anime')?.isArray, true);
+  assert.equal(byKey.get('anime')?.arrayLen, 2);
+  assert.ok(byKey.has('hanime_02') && byKey.has('motion_01') && byKey.has('video_01'), 'Must scan hanime/motion/video replay flags');
+  assert.ok(byKey.has('mv02') && byKey.has('anm01'), 'Must scan .mpg/.asd animation/movie asset basenames');
+  // Safety exclusions MUST hold!
+  assert.equal(byKey.has('movie_vol'), false, 'movie_vol config MUST be excluded');
+  assert.equal(byKey.has('movie_skip'), false, 'movie_skip config MUST be excluded');
+  assert.equal(byKey.has('movie_storage'), false, 'movie_storage string path MUST be excluded');
+  assert.equal(byKey.has('sys_voice_ti'), false, 'sys_voice_ti MUST remain excluded');
+
+  // Verify Override.tjs runtime includes playvideo guard & expanded anime/movie/kaisou runtime tables
+  const tjs = buildKiriKiriTcFontOverrideTjs({ enableCgUnlock: true, cgFlags: scanned });
+  assert.ok(tjs.includes('"kaisouList"'));
+  assert.ok(tjs.includes('"movieList"'));
+  assert.ok(tjs.includes('"animeList"'));
+  assert.ok(tjs.includes('th.playvideo'));
+  assert.ok(tjs.includes('已開啟全 CG／場景／動畫回想'));
+});
+
 

@@ -6,6 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { renderAntiWatermarkRuntimeSnippet } from './antiWatermark';
 import { findWebRoot } from './library';
 import { detectRpgmEngine } from './rpgmParser';
 
@@ -1597,6 +1598,7 @@ export function renderSaveSyncBridgeJs(
           bootSceneStarted = true;
           installEscapeCharacterGuards();
           wrapGameSystemPrototype();
+          if (typeof window.__ftInstallAntiWatermarkHooks === "function") window.__ftInstallAntiWatermarkHooks();
           return _origBootStart.apply(this, arguments);
         };
         guardedBootStart.__faptoolBootStartGuarded = true;
@@ -1629,18 +1631,23 @@ export function renderSaveSyncBridgeJs(
           if (typeof window.$plugins === "undefined" || !Array.isArray(window.$plugins)) {
             ensurePluginsDefinedSync("post-load-missing");
           }
+        } else if (/(?:^|\\/)js\\/(?:rpg_core|rmmz_core)\\.js(?:\\?|#|$)/i.test(s)) {
+          if (typeof window.__ftInstallAntiWatermarkHooks === "function") window.__ftInstallAntiWatermarkHooks();
         } else if (/(?:^|\\/)js\\/(?:rpg_windows|rmmz_windows)\\.js(?:\\?|#|$)/i.test(s)) {
           if (!hasPluginsScriptTag() && typeof window.$plugins === "undefined") {
             ensurePluginsDefinedSync("missing-script-tag");
           }
           installEscapeCharacterGuards();
+          if (typeof window.__ftInstallAntiWatermarkHooks === "function") window.__ftInstallAntiWatermarkHooks();
         } else if (/(?:^|\\/)js\\/(?:rpg_scenes|rmmz_scenes)\\.js(?:\\?|#|$)/i.test(s)) {
           installSceneBootDataGate();
+          if (typeof window.__ftInstallAntiWatermarkHooks === "function") window.__ftInstallAntiWatermarkHooks();
         } else if (/\\/js\\/plugins\\/.+\\.js(?:\\?|#|$)/i.test(s) || /^js\\/plugins\\/.+\\.js(?:\\?|#|$)/i.test(s)) {
           wrapGameSystemPrototype();
           installDataManagerGuards();
           installEscapeCharacterGuards();
           installSceneBootDataGate();
+          if (typeof window.__ftInstallAntiWatermarkHooks === "function") window.__ftInstallAntiWatermarkHooks();
         }
       } catch (_) {}
     }, true);
@@ -1743,6 +1750,7 @@ export function renderSaveSyncBridgeJs(
       DM.createGameObjects = function () {
         wrapGameSystemPrototype();
         installEscapeCharacterGuards();
+        if (typeof window.__ftInstallAntiWatermarkHooks === "function") window.__ftInstallAntiWatermarkHooks();
         return _origCreateGameObjects.apply(this, arguments);
       };
       return true;
@@ -1750,6 +1758,8 @@ export function renderSaveSyncBridgeJs(
       return false;
     }
   }
+
+  ${renderAntiWatermarkRuntimeSnippet()}
 
   // Attach hooks as soon as PluginManager / StorageManager / SceneManager / Graphics are defined.
   // Capture-phase "load" fires synchronously right after rmmz_managers.js / rpg_managers.js runs,
@@ -1761,6 +1771,7 @@ export function renderSaveSyncBridgeJs(
   wrapGameSystemPrototype();
   installEscapeCharacterGuards();
   installSceneBootDataGate();
+  if (typeof window.__ftInstallAntiWatermarkHooks === "function") window.__ftInstallAntiWatermarkHooks();
 
   function tryAttachAllBootHooks() {
     if (!paramGuardReady) paramGuardReady = installPluginParamGuard();
@@ -1771,6 +1782,7 @@ export function renderSaveSyncBridgeJs(
     wrapGameSystemPrototype();
     installEscapeCharacterGuards();
     installSceneBootDataGate();
+    if (typeof window.__ftInstallAntiWatermarkHooks === "function") window.__ftInstallAntiWatermarkHooks();
     return storageReady && errHooksReady && paramGuardReady;
   }
 

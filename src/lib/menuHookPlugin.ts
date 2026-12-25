@@ -14,6 +14,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { renderAntiWatermarkRuntimeSnippet } from './antiWatermark';
 import { upsertFapToolPlugin } from './pluginsConfig';
 import { findDataDir } from './rpgmParser';
 
@@ -115,6 +116,10 @@ const MENU_HOOK_TEMPLATE = `//==================================================
 
     function translateDisplay(text) {
         if (typeof text !== "string" || !text) return text;
+        if (typeof window.__ftStripAntiTranslationWatermark === "function") {
+            text = window.__ftStripAntiTranslationWatermark(text);
+            if (!text) return "";
+        }
         if (!HAS_JP.test(text)) return text;
 
         var direct = translateSingleLine(text);
@@ -214,6 +219,8 @@ const MENU_HOOK_TEMPLATE = `//==================================================
         guardStringEscapeMethod(_pmx, "convertEscapeCharacters");
     }
 
+    __ANTI_WATERMARK_SNIPPET__
+
     window.__FAPTOOL_MENU_TRANSLATE__ = translateDisplay;
 })();
 `;
@@ -221,7 +228,10 @@ const MENU_HOOK_TEMPLATE = `//==================================================
 export function renderMenuHookPluginJs(dict: Record<string, string>): string {
   // Escape </script> just in case for safety; use function replacer so $& / $' / $$ never corrupt JS
   const safeJson = JSON.stringify(dict).replace(/<\//g, '<\\/');
-  return MENU_HOOK_TEMPLATE.replace('__MENU_DICT_JSON__', () => safeJson);
+  return MENU_HOOK_TEMPLATE.replace('__MENU_DICT_JSON__', () => safeJson).replace(
+    '__ANTI_WATERMARK_SNIPPET__',
+    () => renderAntiWatermarkRuntimeSnippet(),
+  );
 }
 
 function findJsDir(gameRoot: string): string {

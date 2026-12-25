@@ -41,7 +41,7 @@ import {
 export type AdvEngine = 'KiriKiri' | 'TyranoScript' | 'RenPy' | 'Artemis';
 
 export const ADV_BACKUP_DIR_NAME = 'faptool_adv_backup';
-export const CURRENT_ADV_PATCH_VERSION = 4;
+export const CURRENT_ADV_PATCH_VERSION = 5;
 const ADV_MANIFEST_NAME = 'manifest.json';
 
 const KIRIKIRI_HOOK_TJS_NAMES = [
@@ -2301,10 +2301,10 @@ export function patchAdvGame(
       const looseImages = listFilesRecursive(
         root,
         4,
-        (_full, n) => /\.(?:png|jpg|jpeg|bmp|tlg|webp)$/i.test(n),
+        (_full, n) => /\.(?:png|jpg|jpeg|bmp|tlg|webp|mpg|mpeg|wmv|mp4|webm|avi|ogv|swf|asd)$/i.test(n),
       );
       for (const imgPath of looseImages) {
-        if (cgAssetNames.length >= 2000) break;
+        if (cgAssetNames.length >= 2500) break;
         cgAssetNames.push(path.relative(root, imgPath).replace(/\\/g, '/'));
       }
     }
@@ -2349,7 +2349,11 @@ export function patchAdvGame(
       const parsed = inspectXp3Archive(xp3Path, snap);
       if (!parsed.valid) continue;
       for (const entry of parsed.entries) {
-        if (enableCgUnlock && /\.(?:png|jpg|jpeg|bmp|tlg|webp)$/i.test(entry.name) && cgAssetNames.length < 2000) {
+        if (
+          enableCgUnlock &&
+          /\.(?:png|jpg|jpeg|bmp|tlg|webp|mpg|mpeg|wmv|mp4|webm|avi|ogv|swf|asd)$/i.test(entry.name) &&
+          cgAssetNames.length < 2500
+        ) {
           cgAssetNames.push(entry.name);
         }
         const isTjs = /\.tjs$/i.test(entry.name);

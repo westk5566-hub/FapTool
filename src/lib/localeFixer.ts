@@ -529,25 +529,28 @@ export interface KiriKiriOverrideTjsOptions {
 }
 
 const KIRIKIRI_GALLERY_FILE_RE =
-  /(?:cg|gallery|album|replay|kaiso|kaisou|recollect|omake|extra|bonus|memory|still)/i;
+  /(?:cg|gallery|album|replay|kaiso|kaisou|recollect|scene|hscene|h_scene|movie|anime|anim|anm|video|motion|omake|extra|bonus|memory|still|episode|chapter|theater|theatre|cinema|special|viewer|archive)/i;
 
 const KIRIKIRI_STRICT_GALLERY_FILE_RE =
-  /(?:cg|gallery|album|replay|kaiso|kaisou|recollect|omake|extra|bonus|memory|still)/i;
+  /(?:cg|gallery|album|replay|kaiso|kaisou|recollect|scene|hscene|h_scene|movie|anime|anim|anm|video|motion|omake|extra|bonus|memory|still|theater|theatre|cinema|viewer)/i;
+
+const KIRIKIRI_DENIED_SYSTEM_FILE_RE =
+  /(?:^|\/)(?:sys|system|title|voice|sound|bgm|se|config|option|saveload|first|macro|init)[A-Za-z0-9_-]*\.(?:ks|tjs)$/i;
 
 const KIRIKIRI_H_OR_EVENT_SCRIPT_RE =
-  /(?:^|\/)(?:h|ev|event|cg|scene|ero|sex|replay|kaiso|kaisou|omake|extra|end|ending)[A-Za-z0-9_-]*/i;
+  /(?:^|\/)(?:h|ev|event|cg|scene|scn|ero|sex|replay|kaiso|kaisou|recollect|movie|mov|mv|anime|anim|anm|video|motion|omake|extra|end|ending|ep|episode|chapter|story|route|special)[A-Za-z0-9_-]*/i;
 
 const KIRIKIRI_CG_KEY_POSITIVE_RE =
-  /(?:^|_|-)(?:cg|ev|event|still|pic|img|scene|replay|kaiso|kaisou|recollect|omake|extra|clear|end|ending|true|good|bad|route|hscene|h_scene|erocg|gallery|album|memory|complete|allclear|bonus|unlock|open|seen|viewed|flag_cg|flag_ev|flag_h|trail_)|^(?:trail_|cg|ev|still|scene|replay|kaiso|kaisou|omake|clear|end|hscene)/i;
+  /(?:^|_|-)(?:cg|ev|event|still|pic|img|scene|scn|replay|rep|kaiso|kaisou|recollect|recollection|movie|mov|hmovie|anime|anim|anm|animation|hanime|video|vid|motion|mot|emote|live2d|spine|cutin|cut_in|clip|reel|omake|extra|clear|end|ending|true|good|bad|normal|route|hscene|h_scene|hscn|h_scn|hevent|h_ev|hev|erocg|hcg|eroscene|ero|gallery|album|memory|mem|episode|chapter|chap|scenario|story|theater|theatre|cinema|special|complete|allclear|comp|bonus|unlock|open|seen|viewed|flag_cg|flag_ev|flag_h|flag_sc|flag_mv|flag_anm|trail_)|^(?:trail_|cg|ev|still|scene|scn|replay|kaiso|kaisou|recollect|movie|mov|hmovie|anime|anim|anm|hanime|video|motion|emote|live2d|spine|omake|clear|end|hscene|erocg|hcg)|^(?:sc|hs|h|ep|ch|mv|sp|ex|op|ed)_?\d/i;
 
 const KIRIKIRI_SF_DENY_RE =
-  /^(?:bgm|se|voice|vo|sv|sound|audio|music|movie|video|vol|volume|mute|master|system|sys|title|ti|text|msg|message|font|face|win|window|screen|full|fullscreen|skip|auto|autospeed|chspeed|speed|wait|cursor|mouse|pad|key|hotkey|page|tab|mode|slot|save|load|quicksave|quickload|bookmark|lang|locale|alpha|opacity|trans|effect|shake|confirm|dialog|history|backlog|version|ver|init|setup|config|cfg|opt|option|setting|aspect|zoom|scale|width|height|left|top|pos|x|y|color|size|bgmvol|sevol|voicevol|read|unread|last|prev|next|current|cur|now|select|focus|hover|btn|button|layer|index|idx|count|num|max|min|tmp|temp|debug|test|file|path|dir|storage|ext|name|play|stop|fade|loop|buf|pan|__ft_.*)$/i;
+  /^(?:bgm|se|voice|vo|sv|sound|audio|music|vol|volume|mute|master|system|sys|title|ti|text|msg|message|font|face|win|window|screen|full|fullscreen|skip|auto|autospeed|chspeed|speed|wait|cursor|mouse|pad|key|hotkey|page|tab|mode|slot|save|load|quicksave|quickload|bookmark|lang|locale|alpha|opacity|trans|effect|shake|confirm|dialog|history|backlog|version|ver|init|setup|config|cfg|opt|option|setting|aspect|zoom|scale|width|height|left|top|pos|x|y|color|size|bgmvol|sevol|voicevol|movievol|videovol|read|unread|last|prev|next|current|cur|now|select|focus|hover|btn|button|layer|index|idx|count|num|max|min|tmp|temp|debug|test|file|path|dir|storage|ext|name|play|stop|fade|loop|buf|pan|__ft_.*)$/i;
 
-// Hard deny: audio/voice/sys/title/media/UI/config keys must NEVER be mutated by F8 CG unlock,
-// even if they also contain words like `clear`, `end`, `scene`, or appear inside a title/gallery script
+// Hard deny: audio/voice/sys/title/UI/config keys and media-player config keys (e.g. movie_vol, movie_skip,
+// movie_storage) must NEVER be mutated by F8 unlock — even inside gallery/scene/movie scripts
 // (prevents e.g. Lilith `sys_voice_ti.ks` `[playse storage=""]` errors).
 const KIRIKIRI_SF_HARD_DENY_PART_RE =
-  /(?:voice|bgm|sound|audio|music|movie|video|volume|mute|font|window|fullscreen|speed|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|backlog|history|storage|sys_voice|title_voice)|(?:^|_|-)(?:vo|sv|se|vol|sys|system|title|ti|save|load|slot|page|tab|mode|lang|locale|text|msg|auto|skip|wait|play|stop|fade|loop|buf|pan|file|path|dir|ext|name|btn|button|layer|index|idx|select|focus|hover|last|prev|next|cur|now|tmp|temp|debug|test|alpha|opacity|confirm|width|height|margin|padding|color|size)(?:$|_|-)/i;
+  /(?:voice|bgm|sound|audio|music|volume|mute|font|window|fullscreen|speed|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|backlog|history|storage|sys_voice|title_voice|(?:movie|video|anime|anim)_?(?:vol|mute|skip|play|stop|loop|mode|file|path|dir|ext|buf|size|width|height|quality|enable|disable|off|on)|(?:no|skip|disable|mute)_?(?:movie|video|anime|anim))|(?:^|_|-)(?:vo|sv|se|vol|sys|system|title|ti|save|load|slot|page|tab|mode|lang|locale|text|msg|auto|skip|wait|play|stop|fade|loop|buf|pan|file|path|dir|ext|name|btn|button|layer|index|idx|select|focus|hover|last|prev|next|cur|now|tmp|temp|debug|test|alpha|opacity|confirm|width|height|margin|padding|color|size)(?:$|_|-)/i;
 
 const KIRIKIRI_GALLERY_SHORT_FLAG_RE = /^[a-z]{1,6}_?\d{1,4}[a-z]?$/i;
 
@@ -581,14 +584,30 @@ function isStringOrMediaSfContext(text: string, matchIndex: number, matchLen: nu
   return false;
 }
 
-function parseComparisonTargetValue(tail: string): number {
+function parseComparisonTargetValue(tail: string): { value: number; isBitmask?: boolean } {
+  // Bitmask checks / assignments: `sf.scene_bits & (1 << 5)`, `sf.movie_flag |= 0x10`, `sf.cg_mask & 8`
+  const shiftM = /^\s*(?:&|\|=)\s*\(?\s*1\s*<<\s*(\d{1,2})\s*\)?/.exec(tail);
+  if (shiftM) {
+    const bit = Number.parseInt(shiftM[1], 10);
+    if (bit >= 0 && bit <= 30) {
+      return { value: 1 << bit, isBitmask: true };
+    }
+  }
+  const maskM = /^\s*(?:&|\|=)\s*(0x[0-9a-fA-F]{1,8}|\d{1,10})\b/.exec(tail);
+  if (maskM) {
+    const raw = maskM[1];
+    const n = raw.startsWith('0x') || raw.startsWith('0X') ? Number.parseInt(raw.slice(2), 16) : Number.parseInt(raw, 10);
+    if (Number.isFinite(n) && n > 0 && n <= 0x7fffffff) {
+      return { value: n, isBitmask: true };
+    }
+  }
   const m = /^\s*(===|==|>=|>)\s*(\d+)/.exec(tail);
-  if (!m) return 1;
+  if (!m) return { value: 1 };
   const op = m[1];
   const n = Number.parseInt(m[2], 10);
-  if (!Number.isFinite(n) || n < 0 || n > 999) return 1;
-  if (op === '>') return Math.min(999, n + 1);
-  return Math.max(1, n);
+  if (!Number.isFinite(n) || n < 0 || n > 999) return { value: 1 };
+  if (op === '>') return { value: Math.min(999, n + 1) };
+  return { value: Math.max(1, n) };
 }
 
 /**
@@ -606,35 +625,62 @@ export function scanKiriKiriCgFlagsFromScripts(
   const dynamicPrefixes = new Set<string>();
   const dynamicDictNames = new Set<string>();
   const galleryAssetBases = new Set<string>();
-  const trailCandidates: string[] = [];
+  const priorityTrailCandidates: string[] = [];
+  const generalTrailCandidates: string[] = [];
 
-  const recordScalar = (key: string, val: number, fromGallery: boolean) => {
+  const recordScalar = (
+    key: string,
+    parsed: number | { value: number; isBitmask?: boolean },
+    fromGallery: boolean,
+  ) => {
     if (!isSafeKiriKiriCgFlagKey(key, fromGallery)) return;
     if (flagMap.size >= maxFlags && !flagMap.has(key)) return;
     const prev = flagMap.get(key);
     if (prev && (prev.isArray || (prev.subKeys && prev.subKeys.length > 0))) return;
-    const nextVal = Math.max(1, Math.min(999, Math.round(val || 1)));
-    if (!prev || nextVal > prev.value) {
+    const isBitmask = typeof parsed === 'object' && Boolean(parsed.isBitmask);
+    const rawVal = typeof parsed === 'object' ? parsed.value : parsed;
+    const nextVal = isBitmask
+      ? Math.max(1, Math.min(0x7fffffff, Math.round(rawVal || 1)))
+      : Math.max(1, Math.min(999, Math.round(rawVal || 1)));
+    if (!prev) {
+      flagMap.set(key, { key, value: nextVal });
+    } else if (isBitmask) {
+      flagMap.set(key, { key, value: (prev.value | nextVal) >>> 0 });
+    } else if (nextVal > prev.value) {
       flagMap.set(key, { key, value: nextVal });
     }
   };
 
-  const recordArray = (key: string, index: number, val: number, fromGallery: boolean) => {
+  const recordArray = (
+    key: string,
+    index: number,
+    parsed: number | { value: number; isBitmask?: boolean },
+    fromGallery: boolean,
+  ) => {
     if (!isSafeKiriKiriCgFlagKey(key, fromGallery)) return;
     if (!Number.isFinite(index) || index < 0 || index > 511) return;
     if (flagMap.size >= maxFlags && !flagMap.has(key)) return;
     const prev = flagMap.get(key);
     const neededLen = Math.min(512, index + 1);
-    const nextVal = Math.max(1, Math.min(999, Math.round(val || 1)));
+    const isBitmask = typeof parsed === 'object' && Boolean(parsed.isBitmask);
+    const rawVal = typeof parsed === 'object' ? parsed.value : parsed;
+    const nextVal = isBitmask
+      ? Math.max(1, Math.min(0x7fffffff, Math.round(rawVal || 1)))
+      : Math.max(1, Math.min(999, Math.round(rawVal || 1)));
     flagMap.set(key, {
       key,
-      value: Math.max(prev?.value || 1, nextVal),
+      value: isBitmask && prev ? ((prev.value | nextVal) >>> 0) : Math.max(prev?.value || 1, nextVal),
       isArray: true,
       arrayLen: Math.max(prev?.arrayLen || 0, neededLen),
     });
   };
 
-  const recordDictSubKey = (dictKey: string, subKey: string, val: number, fromGallery: boolean) => {
+  const recordDictSubKey = (
+    dictKey: string,
+    subKey: string,
+    parsed: number | { value: number; isBitmask?: boolean },
+    fromGallery: boolean,
+  ) => {
     if (!isSafeKiriKiriCgFlagKey(dictKey, fromGallery)) return;
     if (!isSafeKiriKiriSubDictKey(subKey)) return;
     if (flagMap.size >= maxFlags && !flagMap.has(dictKey)) return;
@@ -643,10 +689,14 @@ export function scanKiriKiriCgFlagsFromScripts(
     const nextSubs = prev?.subKeys ? [...prev.subKeys] : [];
     if (nextSubs.length >= 600) return;
     if (!nextSubs.includes(subKey)) nextSubs.push(subKey);
-    const nextVal = Math.max(1, Math.min(999, Math.round(val || 1)));
+    const isBitmask = typeof parsed === 'object' && Boolean(parsed.isBitmask);
+    const rawVal = typeof parsed === 'object' ? parsed.value : parsed;
+    const nextVal = isBitmask
+      ? Math.max(1, Math.min(0x7fffffff, Math.round(rawVal || 1)))
+      : Math.max(1, Math.min(999, Math.round(rawVal || 1)));
     flagMap.set(dictKey, {
       key: dictKey,
-      value: Math.max(prev?.value || 1, nextVal),
+      value: isBitmask && prev ? ((prev.value | nextVal) >>> 0) : Math.max(prev?.value || 1, nextVal),
       subKeys: nextSubs,
     });
   };
@@ -657,8 +707,9 @@ export function scanKiriKiriCgFlagsFromScripts(
     const text = sc.content || '';
     if (!text || text.length > 2_000_000) continue;
     const normName = (sc.name || '').replace(/\\/g, '/');
-    const fromGallery = KIRIKIRI_GALLERY_FILE_RE.test(normName);
-    const fromStrictGallery = KIRIKIRI_STRICT_GALLERY_FILE_RE.test(normName);
+    const isDeniedSysFile = KIRIKIRI_DENIED_SYSTEM_FILE_RE.test(normName);
+    const fromGallery = !isDeniedSysFile && KIRIKIRI_GALLERY_FILE_RE.test(normName);
+    const fromStrictGallery = !isDeniedSysFile && KIRIKIRI_STRICT_GALLERY_FILE_RE.test(normName);
     const isKsFile = /\.ks$/i.test(normName);
 
     if (/\btrail_|\bautoRecordPageShowing\s*=\s*true\b/.test(text)) {
@@ -667,13 +718,13 @@ export function scanKiriKiriCgFlagsFromScripts(
 
     let m: RegExpExecArray | null;
 
-    // 1. Sub-dictionary string-key form: sf.cg["ev01a"], kag.sflags.ev['cg_01'], sf["cg"]["ev01a"]
+    // 1. Sub-dictionary string-key form: sf.cg["ev01a"], kag.sflags.movie['op01'], sf["scene"]["h01"]
     const subDictDotRe =
       /\b(?:sf|kag\.sflags)\.([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*(["'])([^"'\r\n]{2,96})\2\s*\]/g;
     while ((m = subDictDotRe.exec(text)) !== null) {
       const dictKey = m[1];
       const subKey = m[3];
-      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 24);
+      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 28);
       recordDictSubKey(dictKey, subKey, parseComparisonTargetValue(tail), fromGallery);
     }
 
@@ -682,24 +733,24 @@ export function scanKiriKiriCgFlagsFromScripts(
     while ((m = subDictBrRe.exec(text)) !== null) {
       const dictKey = m[2];
       const subKey = m[4];
-      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 24);
+      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 28);
       recordDictSubKey(dictKey, subKey, parseComparisonTargetValue(tail), fromGallery);
     }
 
-    // 2. Integer Array form: sf.cg[12], kag.sflags.ev[3] == 1
+    // 2. Integer Array form: sf.cg[12], sf.kaisou[3], sf.movie[2], kag.sflags.ev[3] == 1
     const arrRe = /\b(?:sf|kag\.sflags)\.([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*(\d{1,3})\s*\]/g;
     while ((m = arrRe.exec(text)) !== null) {
       const key = m[1];
       const idx = Number.parseInt(m[2], 10);
-      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 24);
+      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 28);
       recordArray(key, idx, parseComparisonTargetValue(tail), fromGallery);
     }
 
-    // 3. Dot scalar form: sf.cg_01, sf.clear, kag.sflags.ev_02 >= 2
+    // 3. Dot scalar form: sf.cg_01, sf.scene_01, sf.movie_01, sf.anime_01, sf.clear, sf.scene_bits & 0x04
     const dotRe = /\b(?:sf|kag\.sflags)\.([A-Za-z_][A-Za-z0-9_]*)(?!\s*\()/g;
     while ((m = dotRe.exec(text)) !== null) {
       const key = m[1];
-      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 24);
+      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 28);
       if (/^\s*\[/.test(tail)) continue; // handled as array or sub-dictionary above
       if (isStringOrMediaSfContext(text, m.index, m[0].length)) {
         poisonedNonFlagKeys.add(key);
@@ -708,11 +759,11 @@ export function scanKiriKiriCgFlagsFromScripts(
       recordScalar(key, parseComparisonTargetValue(tail), fromGallery);
     }
 
-    // 4. Bracket string key form: sf["cg_01"], sf['trail_ep01_start'], kag.sflags["ev01"]
+    // 4. Bracket string key form: sf["cg_01"], sf['trail_ep01_start'], sf["movie_01"], kag.sflags["anime01"]
     const brRe = /\b(?:sf|kag\.sflags)\[\s*(["'])([^"'\r\n]{2,96})\1\s*\]/g;
     while ((m = brRe.exec(text)) !== null) {
       const key = m[2];
-      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 24);
+      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 28);
       if (/^\s*\[/.test(tail)) continue; // handled as sub-dictionary above
       if (isStringOrMediaSfContext(text, m.index, m[0].length)) {
         poisonedNonFlagKeys.add(key);
@@ -721,7 +772,7 @@ export function scanKiriKiriCgFlagsFromScripts(
       recordScalar(key, parseComparisonTargetValue(tail), fromGallery);
     }
 
-    // 5. Dynamic prefix / dynamic sub-dictionary templates inside macros (e.g. sf['cg_' + mp.storage] = 1, sf.cg[mp.file] = true)
+    // 5. Dynamic prefix / dynamic sub-dictionary templates inside macros (e.g. sf['cg_' + mp.storage] = 1, sf.movie[mp.file] = 1)
     const dynPrefixRe = /\b(?:sf|kag\.sflags)\[\s*(["'])([A-Za-z0-9_]{2,24})\1\s*\+/g;
     while ((m = dynPrefixRe.exec(text)) !== null) {
       const pfx = m[2];
@@ -737,25 +788,36 @@ export function scanKiriKiriCgFlagsFromScripts(
       }
     }
 
-    // 6. Gallery macro attributes: flag="cg_01", storage="ev01a", file="cg01_a", cg="ev02"
+    // 6. Gallery / Scene Replay / Animation Replay macro attributes:
+    //    flag="cg_01", storage="ev01a.png", storage="mv01.mpg", storage="h01.ks" target="*scene1"
     if (fromStrictGallery) {
-      const attrFlagRe = /\b(?:flag|sflag|cond_flag)\s*=\s*(["']?)([A-Za-z0-9_]{2,64})\1/gi;
+      const attrFlagRe = /\b(?:flag|sflag|cond_flag|unlock_flag)\s*=\s*(["']?)([A-Za-z0-9_]{2,64})\1/gi;
       while ((m = attrFlagRe.exec(text)) !== null) {
         const cleaned = m[2].replace(/^sf\./i, '');
         recordScalar(cleaned, 1, true);
       }
       const attrStorageRe =
-        /\b(?:storage|file|graphic|cg|ev|image|img|pic|still)\s*=\s*(["'])([A-Za-z0-9_-]{3,48})(?:\.(?:png|jpg|jpeg|bmp|tlg|webp))?\1/gi;
+        /\b(?:storage|file|graphic|cg|ev|image|img|pic|still|movie|video|anime|scene)\s*=\s*(["'])([A-Za-z0-9_-]{3,48})(?:\.(?:png|jpg|jpeg|bmp|tlg|webp|mpg|mpeg|wmv|mp4|webm|avi|ogv|swf|asd|ks))?\1/gi;
       while ((m = attrStorageRe.exec(text)) !== null) {
         const base = m[2];
-        if (/^(?:cg|ev|still|h|ero|scene|pic|img)[A-Za-z0-9_-]*\d/i.test(base)) {
+        if (/^(?:cg|ev|still|h|ero|scene|scn|kaisou|replay|pic|img|mv|mov|movie|anm|anim|anime|vid|video|op|ed)[A-Za-z0-9_-]*\d/i.test(base)) {
           galleryAssetBases.add(base);
+        }
+      }
+      // Capture direct scene replay jumps in kaisou/replay menus: storage="h01.ks" target="*scene1"
+      const replayJumpRe =
+        /\bstorage\s*=\s*(["'])([A-Za-z0-9_-]{2,48})(?:\.ks)?\1[^\r\n\]]{0,120}\btarget\s*=\s*(["'])\*([A-Za-z0-9_]{1,48})\3/gi;
+      while ((m = replayJumpRe.exec(text)) !== null) {
+        const scBase = m[2].toLowerCase();
+        const lbl = m[4];
+        if (!KIRIKIRI_SF_HARD_DENY_PART_RE.test(scBase)) {
+          priorityTrailCandidates.push(`trail_${scBase}_${lbl}`);
         }
       }
     }
 
     // 7. KAG3 autoRecordPageShowing label trails (`sf.trail_<storageBase>_<label>`)
-    if (isKsFile) {
+    if (isKsFile && !isDeniedSysFile) {
       const baseRaw = path.posix.basename(normName).replace(/\.ks$/i, '').toLowerCase();
       if (
         baseRaw &&
@@ -768,31 +830,34 @@ export function scanKiriKiriCgFlagsFromScripts(
         while ((m = labelRe.exec(text)) !== null) {
           const trailKey = `trail_${baseRaw}_${m[1]}`;
           if (isPriorityScene) {
-            trailCandidates.unshift(trailKey);
-          } else if (trailCandidates.length < 800) {
-            trailCandidates.push(trailKey);
+            if (priorityTrailCandidates.length < 600) priorityTrailCandidates.push(trailKey);
+          } else if (generalTrailCandidates.length < 800) {
+            generalTrailCandidates.push(trailKey);
           }
         }
       }
     }
   }
 
-  // Incorporate CG/event image basenames from archive/folder listings when dynamic macro patterns exist
+  // Incorporate CG/event image AND animation/movie/asd basenames from archive/folder listings
   for (const rawAsset of assetFileNames) {
     const norm = rawAsset.replace(/\\/g, '/');
-    if (!/\.(?:png|jpg|jpeg|bmp|tlg|webp)$/i.test(norm)) continue;
+    const isImg = /\.(?:png|jpg|jpeg|bmp|tlg|webp)$/i.test(norm);
+    const isAnimOrVideo = /\.(?:mpg|mpeg|wmv|mp4|webm|avi|ogv|swf|asd)$/i.test(norm);
+    if (!isImg && !isAnimOrVideo) continue;
     const base = path.posix.basename(norm).replace(/\.[^.]+$/, '');
     if (
-      /(?:^|\/)(?:evimage|cg|cgimage|event|still)\//i.test(norm) ||
-      /^(?:ev|cg|still|hcg|erocg)[_-]?\d{2,}/i.test(base)
+      /(?:^|\/)(?:evimage|cg|cgimage|event|still|movie|video|anime|anim|anm|motion|scene|hscene|kaisou|replay)\//i.test(norm) ||
+      /^(?:ev|cg|still|hcg|erocg|mv|mov|movie|anm|anim|anime|hanime|vid|video|hscene|scene|scn|kaisou|replay)[_-]?\d{1,4}/i.test(base) ||
+      (isAnimOrVideo && /^[A-Za-z0-9_-]{3,48}$/.test(base) && !KIRIKIRI_SF_HARD_DENY_PART_RE.test(base))
     ) {
-      if (galleryAssetBases.size < 450 && /^[A-Za-z0-9_-]{3,48}$/.test(base)) {
+      if (galleryAssetBases.size < 550 && /^[A-Za-z0-9_-]{3,48}$/.test(base)) {
         galleryAssetBases.add(base);
       }
     }
   }
 
-  // Materialize gallery asset basename flags into detected prefixes, sub-dictionaries, and direct keys
+  // Materialize gallery/scene/movie/animation asset basename flags into detected prefixes, sub-dictionaries, and direct keys
   for (const base of galleryAssetBases) {
     for (const baseVariant of new Set([base, base.toLowerCase(), base.toUpperCase()])) {
       if (dynamicPrefixes.size > 0) {
@@ -805,17 +870,25 @@ export function scanKiriKiriCgFlagsFromScripts(
           recordDictSubKey(dk, baseVariant, 1, true);
         }
       }
-      // Many KiriKiri games directly check `sf[storage]` (e.g. `sf["ev01a"] = 1` / `sf.ev01a = 1`)
-      if (/^(?:ev|cg|still|hcg|erocg|scene)[A-Za-z0-9_-]*\d/i.test(baseVariant)) {
+      // Many KiriKiri games directly check `sf[storage]` (e.g. `sf["ev01a"] = 1`, `sf["mv01"] = 1`, `sf["anime01"] = 1`)
+      if (/^(?:ev|cg|still|hcg|erocg|scene|scn|hscene|kaisou|replay|mv|mov|movie|anm|anim|anime|hanime|vid|video)[A-Za-z0-9_-]*\d/i.test(baseVariant)) {
         recordScalar(baseVariant, 1, true);
       }
     }
   }
 
-  // Materialize KAG3 label trail flags (`sf.trail_<script>_<label>`) so KAG3 scene/replay galleries unlock cleanly
+  // Materialize KAG3 label trail flags (`sf.trail_<script>_<label>`):
+  // Always include priority H/scene/replay/movie trails so scene replays unlock even when >= 40 CG flags exist.
+  let addedTrails = 0;
+  for (const tk of priorityTrailCandidates) {
+    if (addedTrails >= 450 || flagMap.size >= maxFlags) break;
+    if (!flagMap.has(tk)) {
+      recordScalar(tk, 1, false);
+      addedTrails++;
+    }
+  }
   if (usesKagTrail || flagMap.size < 40) {
-    let addedTrails = 0;
-    for (const tk of trailCandidates) {
+    for (const tk of generalTrailCandidates) {
       if (addedTrails >= 450 || flagMap.size >= maxFlags) break;
       if (!flagMap.has(tk)) {
         recordScalar(tk, 1, false);
@@ -983,9 +1056,9 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '      if (typeof k != "String" || k.length < 2) return false;',
       '      var lk = k.toLowerCase();',
       '      if (lk.indexOf("__ft_") == 0) return false;',
-      '      if (/voice|bgm|sound|audio|music|movie|video|vol|mute|speed|font|window|fullscreen|opacity|alpha|confirm|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|version|backlog|history|storage/.test(lk)) return false;',
+      '      if (/voice|bgm|sound|audio|music|vol|mute|speed|font|window|fullscreen|opacity|alpha|confirm|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|version|backlog|history|storage|(movie|video|anime|anim)_?(vol|mute|skip|play|stop|loop|mode|file|path|dir|ext|buf|size|width|height|quality|enable|disable|off|on)|(no|skip|disable|mute)_?(movie|video|anime|anim)/.test(lk)) return false;',
       '      if (/(^|_|-)(vo|sv|se|sys|system|title|ti|save|load|slot|page|tab|mode|lang|locale|text|msg|auto|skip|wait|play|stop|fade|loop|buf|pan|file|path|dir|ext|name|btn|button|layer|index|idx|select|tmp|temp|debug|test)($|_|-)/.test(lk)) return false;',
-      '      return /(^|_|-)(cg|ev|event|still|pic|img|scene|replay|kaiso|kaisou|recollect|omake|extra|clear|end|ending|true|good|bad|route|hscene|erocg|gallery|album|memory|complete|allclear|bonus|unlock|open|seen|viewed|trail_)|^(trail_|cg|ev|still|scene|replay|kaiso|kaisou|omake|clear|end|hscene)/.test(lk);',
+      '      return /(^|_|-)(cg|ev|event|still|pic|img|scene|scn|replay|rep|kaiso|kaisou|recollect|recollection|movie|mov|hmovie|anime|anim|anm|animation|hanime|video|vid|motion|mot|emote|live2d|spine|cutin|cut_in|clip|reel|omake|extra|clear|end|ending|true|good|bad|normal|route|hscene|h_scene|hscn|h_scn|hevent|h_ev|hev|erocg|hcg|eroscene|ero|gallery|album|memory|mem|episode|chapter|chap|scenario|story|theater|theatre|cinema|special|complete|allclear|comp|bonus|unlock|open|seen|viewed|trail_)|^(trail_|cg|ev|still|scene|scn|replay|kaiso|kaisou|recollect|movie|mov|hmovie|anime|anim|anm|hanime|video|motion|emote|live2d|spine|omake|clear|end|hscene|erocg|hcg)|^(sc|hs|h|ep|ch|mv|sp|ex|op|ed)_?[0-9]/.test(lk);',
       '    };',
       '',
       '    global.__ft_guardEmptyMediaTags = function(mw) {',
@@ -1020,6 +1093,20 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '          th.fadeinbgm = function(elm) {',
       '            if (elm === void || elm === null || elm.storage === void || elm.storage === null || (typeof elm.storage == "String" && elm.storage == "")) return 0;',
       '            try { return global.__ft_origTagFadeInBgm(elm); } catch (e) { var s = global.__ft_getSfDict(); if (s !== null && s.__ft_cg_unlocked == 1) return 0; throw e; }',
+      '          };',
+      '        }',
+      '        if (typeof th.playvideo != "undefined" && th.playvideo !== void) {',
+      '          global.__ft_origTagPlayVideo = th.playvideo;',
+      '          th.playvideo = function(elm) {',
+      '            if (elm === void || elm === null || elm.storage === void || elm.storage === null || (typeof elm.storage == "String" && elm.storage == "")) return 0;',
+      '            try { return global.__ft_origTagPlayVideo(elm); } catch (e) { var s = global.__ft_getSfDict(); if (s !== null && s.__ft_cg_unlocked == 1) return 0; throw e; }',
+      '          };',
+      '        }',
+      '        if (typeof th.openvideo != "undefined" && th.openvideo !== void) {',
+      '          global.__ft_origTagOpenVideo = th.openvideo;',
+      '          th.openvideo = function(elm) {',
+      '            if (elm === void || elm === null || elm.storage === void || elm.storage === null || (typeof elm.storage == "String" && elm.storage == "")) return 0;',
+      '            try { return global.__ft_origTagOpenVideo(elm); } catch (e) { var s = global.__ft_getSfDict(); if (s !== null && s.__ft_cg_unlocked == 1) return 0; throw e; }',
       '          };',
       '        }',
       '      } catch (e) {}',
@@ -1160,8 +1247,8 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '            }',
       '          }',
       '        } catch (e) {}',
-      '        // 5. Runtime global CG / replay list discovery (encrypted XP3 custom tables)',
-      '        var tblNames = ["cgList","evList","galleryList","replayList","sceneList","cgTable","evTable","cgdata","evdata","cg_list","ev_list"];',
+      '        // 5. Runtime global CG / scene replay / animation replay list discovery (encrypted XP3 custom tables)',
+      '        var tblNames = ["cgList","evList","galleryList","replayList","sceneList","kaisouList","kaisoList","movieList","animeList","anmList","videoList","hsceneList","cgTable","evTable","sceneTable","replayTable","movieTable","animeTable","cgdata","evdata","scenedata","replaydata","moviedata","animedata","cg_list","ev_list","scene_list","replay_list","kaisou_list","movie_list","anime_list","h_list","hscene_list"];',
       '        for (var ti = 0; ti < tblNames.count; ti++) {',
       '          try {',
       '            var tn = tblNames[ti];',
@@ -1170,14 +1257,21 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '              if (tbl instanceof "Array") {',
       '                for (var bi = 0; bi < tbl.count && bi < 1024; bi++) {',
       '                  var ent = tbl[bi];',
-      '                  if (typeof ent == "String" && ent.length >= 2) {',
+      '                  if (typeof ent == "String" && ent.length >= 2 && global.__ft_cgKeyOk(ent)) {',
       '                    global.__ft_saveSfKey(sfObj, ent);',
       '                    sfObj[ent] = 1;',
       '                    appliedCount++;',
-      '                  } else if (typeof ent == "Object" && ent !== null && ent.flag !== void && typeof ent.flag == "String") {',
-      '                    global.__ft_saveSfKey(sfObj, ent.flag);',
-      '                    sfObj[ent.flag] = 1;',
-      '                    appliedCount++;',
+      '                  } else if (typeof ent == "Object" && ent !== null) {',
+      '                    var candFlag = void;',
+      '                    if (ent.flag !== void && typeof ent.flag == "String") candFlag = ent.flag;',
+      '                    else if (ent.sflag !== void && typeof ent.sflag == "String") candFlag = ent.sflag;',
+      '                    else if (ent.flagName !== void && typeof ent.flagName == "String") candFlag = ent.flagName;',
+      '                    else if (ent.key !== void && typeof ent.key == "String") candFlag = ent.key;',
+      '                    if (candFlag !== void && global.__ft_cgKeyOk(candFlag)) {',
+      '                      global.__ft_saveSfKey(sfObj, candFlag);',
+      '                      sfObj[candFlag] = 1;',
+      '                      appliedCount++;',
+      '                    }',
       '                  }',
       '                }',
       '              } else if (tbl instanceof "Dictionary") {',
@@ -1197,8 +1291,8 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '        }',
       '        sfObj.__ft_cg_unlocked = 1;',
       '        global.__ft_saveSysVars();',
-      '        try { if (mw !== null && global.__ft_cgOrigCaption != "") mw.caption = global.__ft_cgOrigCaption + " [FapTool: 全CG已開啟 / 再按F8還原]"; } catch (e) {}',
-      '        global.__ft_showToast("FapTool: 已開啟全 CG／回想（請重進鑑賞選單刷新，再按 F8 還原）", false);',
+      '        try { if (mw !== null && global.__ft_cgOrigCaption != "") mw.caption = global.__ft_cgOrigCaption + " [FapTool: 全CG/場景/動畫已開啟 / 再按F8還原]"; } catch (e) {}',
+      '        global.__ft_showToast("FapTool: 已開啟全 CG／場景／動畫回想（請重進鑑賞選單刷新，再按 F8 還原）", false);',
       '        return true;',
       '      } else {',
       '        // Restore exact pre-unlock sf backup',
@@ -1215,7 +1309,7 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '        try { delete sfObj.__ft_cg_unlocked; } catch (e) { sfObj.__ft_cg_unlocked = 0; }',
       '        global.__ft_saveSysVars();',
       '        try { if (mw !== null && global.__ft_cgOrigCaption != "") mw.caption = global.__ft_cgOrigCaption; } catch (e) {}',
-      '        global.__ft_showToast("FapTool: 已還原原本 CG／回想存檔狀態", true);',
+      '        global.__ft_showToast("FapTool: 已還原原本 CG／場景／動畫回想存檔狀態", true);',
       '        return false;',
       '      }',
       '    };',

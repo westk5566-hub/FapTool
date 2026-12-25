@@ -9,6 +9,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { renderAntiWatermarkRuntimeSnippet } from './antiWatermark';
 import { upsertFapToolPlugin } from './pluginsConfig';
 import { findDataDir } from './rpgmParser';
 
@@ -1264,7 +1265,11 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
                 guardFn(pmx, "convertEscapeCharacters");
             }
         } catch (_) {}
+        try {
+            if (typeof window.__ftInstallAntiWatermarkHooks === "function") window.__ftInstallAntiWatermarkHooks();
+        } catch (_) {}
     }
+    __ANTI_WATERMARK_SNIPPET__
     installStandaloneEscapeGuards();
 
     window.__R18_QOL_API__ = {
@@ -1309,7 +1314,10 @@ export function renderQolPluginJs(gameRoot: string, overrideMapId?: number): {
     }
   }
   const safeMetaJson = JSON.stringify(analysis).replace(/<\//g, '<\\/');
-  const code = PLUGIN_JS_TEMPLATE.replace('__QOL_META_JSON__', () => safeMetaJson);
+  const code = PLUGIN_JS_TEMPLATE.replace('__QOL_META_JSON__', () => safeMetaJson).replace(
+    '__ANTI_WATERMARK_SNIPPET__',
+    () => renderAntiWatermarkRuntimeSnippet(),
+  );
   return { code, analysis };
 }
 

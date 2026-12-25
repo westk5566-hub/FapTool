@@ -8,6 +8,7 @@ import path from 'node:path';
 import type { Express, Request, Response } from 'express';
 
 import { hasAdvBackup, inspectAdvGame, isAdvEngine, needsAdvRepatch, patchAdvGame } from '../lib/advParser';
+import { sanitizeAntiTranslationPluginSource } from '../lib/antiWatermark';
 import { getCachePath } from '../lib/cache';
 import { type AppConfig, loadConfig, loadGameProfile, saveConfig } from '../lib/configManager';
 import { renderPlayShellHtml, renderPortalHtml } from '../lib/lanPortal';
@@ -981,6 +982,21 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
         healMutatedPluginFileIfNeeded(target);
       } catch {
         // Non-fatal
+      }
+      const basePluginLow = path.basename(target).toLowerCase();
+      if (basePluginLow !== 'faptool_menutranslate.js' && basePluginLow !== 'r18translator_qol.js') {
+        try {
+          const pluginText = decodeTextBufferSmart(fs.readFileSync(target));
+          const sanitized = sanitizeAntiTranslationPluginSource(pluginText);
+          if (sanitized.neutralized > 0) {
+            res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.send(sanitized.code);
+            return;
+          }
+        } catch {
+          // Non-fatal: fall through to raw file
+        }
       }
     }
 
