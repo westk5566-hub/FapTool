@@ -7,11 +7,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Express, Request, Response } from 'express';
 
-import { hasAdvBackup, inspectAdvGame, isAdvEngine, needsAdvRepatch } from '../lib/advParser';
+import { hasAdvBackup, inspectAdvGame, isAdvEngine, needsAdvRepatch, patchAdvGame } from '../lib/advParser';
 import { getCachePath } from '../lib/cache';
 import { type AppConfig, loadConfig, loadGameProfile, saveConfig } from '../lib/configManager';
 import { renderPlayShellHtml, renderPortalHtml } from '../lib/lanPortal';
 import { detectEngine, findWebRoot } from '../lib/library';
+import { detectLocaleEmulator } from '../lib/localeFixer';
 import {
   isAccessGateActive,
   isDirectLocalHostRequest,
@@ -595,6 +596,35 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
         return;
       }
       try {
+        if (
+          !ctx.state.running &&
+          isAdvEngine(game.engine) &&
+          hasAdvBackup(game.game_dir) &&
+          needsAdvRepatch(game.game_dir)
+        ) {
+          try {
+            const cfg = loadConfig(ctx.configPath);
+            const profile = loadGameProfile(game.game_dir);
+            const lang = String(profile.target_lang || cfg.target_lang || '繁體中文').trim();
+            let mapping: Record<string, string> = {};
+            if (fs.existsSync(getCachePath(game.game_dir))) {
+              const cache = ctx.getGameCache(game.game_dir);
+              cache.flush();
+              cache.sanitizePolluted(lang);
+              mapping = cache.getAllMap(lang);
+            }
+            const leStatus = detectLocaleEmulator(ctx.toolsDir);
+            patchAdvGame(game.game_dir, mapping, {
+              createBackup: true,
+              applyLocaleFix: true,
+              enableCgUnlock: (profile.install_qol_plugin ?? cfg.install_qol_plugin) !== false,
+              managedLeProcPath: leStatus.le_proc_path || undefined,
+            });
+            ctx.invalidateGameEntryCache(game.game_dir);
+          } catch {
+            // Non-fatal: continue starting remote stream even if auto-repatch skipped
+          }
+        }
         const status = await ctx.remoteStream.startSession({
           gameId: gid,
           gameDir: game.game_dir,

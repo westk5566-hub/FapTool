@@ -4,7 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { wrapRpgmText } from './controlCodes';
+import { repairTranslatedControlCodes, wrapRpgmText } from './controlCodes';
 import { healMutatedPluginFileIfNeeded } from './pluginsConfig';
 import {
   extractSafePluginJsStrings,
@@ -259,7 +259,7 @@ export function shouldTranslate(text: unknown): text is string {
   return true;
 }
 
-type Visitor = (text: string, category: EntryCategory) => string | null;
+type Visitor = (text: string, category: EntryCategory, allowWrap?: boolean) => string | null;
 
 function visitEventList(commands: unknown, visitor: Visitor): void {
   if (!Array.isArray(commands)) return;
@@ -273,7 +273,7 @@ function visitEventList(commands: unknown, visitor: Visitor): void {
     // 401: Show Text, 405: Show Scrolling Text
     if ((code === 401 || code === 405) && params.length >= 1 && shouldTranslate(params[0])) {
       const cat: EntryCategory = isR18Text(params[0]) ? 'r18' : 'dialogue';
-      const newVal = visitor(params[0], cat);
+      const newVal = visitor(params[0], cat, true);
       if (newVal !== null) params[0] = newVal;
     } else if (code === 102 && params.length >= 1 && Array.isArray(params[0])) {
       // 102: Show Choices
@@ -616,10 +616,11 @@ export function patchGame(
     const data = readJsonFile(jsonPath);
     let fileReplaced = 0;
 
-    const replace: Visitor = (text, category) => {
+    const replace: Visitor = (text, _category, allowWrap) => {
       let translated = translations[text];
       if (typeof translated === 'string' && translated.trim().length > 0 && translated !== text) {
-        if ((category === 'dialogue' || category === 'r18') && wrapWidth > 0) {
+        translated = repairTranslatedControlCodes(text, translated);
+        if (allowWrap && wrapWidth > 0) {
           translated = wrapRpgmText(translated, wrapWidth);
         }
         fileReplaced++;

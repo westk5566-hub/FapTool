@@ -8,11 +8,13 @@ const CONTROL_CODE_PATTERNS = [
   String.raw`\\[Pp][XxYy]\[-?\d+\]`, // \PX[-10], \PY[10]
   String.raw`\\[Ff][Ss]\[\d+\]`, // \FS[24]
   String.raw`\\(?:AF|af)\[\d+\]`, // \AF[1]
-  String.raw`\\[A-Za-z_]{1,12}\[[A-Za-z0-9_#.,+-]+\]`, // \SE[voice_01], \W[30], \OC[1], \OW[4], etc.
+  // Protect ASCII & Unicode/Japanese plugin lookup/eval codes (\tx[スキル], \term[攻撃], \csv[...], \js[$dataItems[1].name], \SE[voice_01])
+  // while deliberately excluding furigana tags (\r[漢字,かな], \rb[...], \ruby[...]) so furigana prose remains translatable.
+  String.raw`\\(?!(?:r|rb|ruby)\[)[A-Za-z_]{1,16}\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\]){1,160}\]`,
   String.raw`\\(?:fb|fi|fr|FB|FI|FR)(?![A-Za-z])`, // MessageCore bold/italic/reset toggles
   String.raw`\\[!.$|><^{}\\]`, // \!, \., \$, \|, \>, \<, \^, \{, \}, \\
   String.raw`\\[Gg]`, // \G
-  String.raw`\\[nrt]`, // \n, \r, \t
+  String.raw`\\[nrt](?![A-Za-z\[])`, // \n, \r, \t (never split \r[...] furigana or \tx[...] tags)
   String.raw`<br\s*/?>`, // <br>
   String.raw`%\d+`, // %1, %2
   String.raw`%[sd]`, // %s, %d
@@ -49,6 +51,9 @@ const COMBINED_SOURCE = CONTROL_CODE_PATTERNS.map((p) => `(${p})`).join('|');
 const COMBINED_REGEX_G = new RegExp(COMBINED_SOURCE, 'g');
 const COMBINED_FULL_REGEX = new RegExp(`^(?:${COMBINED_SOURCE})$`);
 
+const BRACKET_CMD_RE_G =
+  /\\(?!(?:r|rb|ruby)\[)([A-Za-z_]{1,16})\[((?:[^\[\]\r\n]|\[[^\[\]\r\n]*\]){1,160})\]/g;
+
 const BREAK_AFTER_CHARS = new Set(Array.from('，。！？、；：…」』）~～♥♡ '));
 
 export function protectControlCodes(
@@ -79,6 +84,62 @@ export function restoreControlCodes(translatedText: string, tags: string[]): str
     result = result.replace(pattern, () => originalTag);
   }
   return result;
+}
+
+/**
+ * Self-heals existing cached RPG Maker translations whose custom plugin lookup control codes
+ * (e.g. `\tx[スキル説明]` -> `\tx[技能說明]` or `＼tx【技能說明】`) had their identifier arguments
+ * translated before Unicode bracket code masking was added.
+ */
+export function repairTranslatedControlCodes(sourceText: string, translatedText: string): string {
+  if (!sourceText || !translatedText || !sourceText.includes('\\')) {
+    return translatedText;
+  }
+
+  const srcByCmd = new Map<string, string[]>();
+  BRACKET_CMD_RE_G.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = BRACKET_CMD_RE_G.exec(sourceText)) !== null) {
+    const cmdLower = m[1].toLowerCase();
+    const list = srcByCmd.get(cmdLower);
+    if (list) list.push(m[0]);
+    else srcByCmd.set(cmdLower, [m[0]]);
+  }
+  if (srcByCmd.size === 0) return translatedText;
+
+  // Normalize full-width slash / brackets (e.g. ＼tx【...】 or \tx【...】) ONLY for commands present in sourceText
+  let normalized = translatedText.replace(
+    /[\\＼]([A-Za-z_]{1,16})[\[【]([^\[\]【】\r\n]{1,160})[\]】]/g,
+    (full, cmd: string, inner: string) => {
+      if (!srcByCmd.has(cmd.toLowerCase())) return full;
+      return `\\${cmd}[${inner}]`;
+    },
+  );
+
+  // Count occurrences per command in normalized translation
+  const dstCountByCmd = new Map<string, number>();
+  BRACKET_CMD_RE_G.lastIndex = 0;
+  while ((m = BRACKET_CMD_RE_G.exec(normalized)) !== null) {
+    const cmdLower = m[1].toLowerCase();
+    if (!srcByCmd.has(cmdLower)) continue;
+    dstCountByCmd.set(cmdLower, (dstCountByCmd.get(cmdLower) ?? 0) + 1);
+  }
+
+  // When a command's occurrence count matches 1-to-1 between source and translation, restore exact source tags
+  const cursorByCmd = new Map<string, number>();
+  BRACKET_CMD_RE_G.lastIndex = 0;
+  normalized = normalized.replace(BRACKET_CMD_RE_G, (full, cmd: string) => {
+    const cmdLower = cmd.toLowerCase();
+    const srcTags = srcByCmd.get(cmdLower);
+    if (!srcTags || dstCountByCmd.get(cmdLower) !== srcTags.length) {
+      return full;
+    }
+    const idx = cursorByCmd.get(cmdLower) ?? 0;
+    cursorByCmd.set(cmdLower, idx + 1);
+    return srcTags[idx] ?? full;
+  });
+
+  return normalized;
 }
 
 /**

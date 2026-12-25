@@ -1,4 +1,4 @@
-# FapTool v3.0
+# FapTool v3.0.1
 
 專為 **RPG Maker MV / MZ**、**WOLF RPG** 與 **ADV 視覺小說／拔作（KiriKiri / XP3、TyranoScript、Ren'Py、Artemis）** 打造的繁體中文 AI 翻譯工作台、安全外掛與跨裝置遠端遊玩工具（Windows x64 免安裝隨身版）。
 
@@ -6,7 +6,7 @@
 
 ## 快速開始（Windows 免安裝版）
 
-1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.0-win-x64-portable.zip`**。
+1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.1-win-x64-portable.zip`**。
 2. 解壓至任意資料夾（例如 `D:\Tools\FapTool\`），雙擊 **`FapTool.exe`** 啟動。
 3. 所有設定、API Key 與翻譯快取皆保存在同目錄 `./data/`，不寫入系統登錄檔。
 
@@ -19,7 +19,7 @@
 | **多引擎翻譯** | RPG Maker MV / MZ、WOLF RPG（含 `Data.wolf` 自動解包與 LZ4／WolfPro）、KiriKiri（散檔與 `.xp3` 無損寫回）、TyranoScript、Ren'Py、Artemis |
 | **雙階段 AI 翻譯** | Gemini／OpenAI 相容 API 輪詢、自選「初翻＋潤色」或「僅主力翻譯」、DeepSeek 失敗自動補譯、多風格提示詞庫、無術語表 ADV 角色名自動鎖定、KiriKiri 控制代碼零 Token 過濾 |
 | **雙欄校對編輯** | 原文／主力／潤色／備援／最終語句五欄同屏對照、一鍵套用、篩選失敗或含控制碼句子、手動補譯與批次套用術語表 |
-| **安全外掛與字型** | RPG Maker 7 項 QoL 熱鍵（含僅移動／戰鬥加速與全情境文字瞬顯）、非破壞選單翻譯、思源黑體替換；**KiriKiri 安全 CG／回想全開（`F8` 切換／還原）**；商業作免轉區啟動（Locale Emulator / Remulator） |
+| **安全外掛與字型** | RPG Maker 7 項 QoL 熱鍵（含僅移動／戰鬥加速與全情境文字瞬顯）、非破壞選單翻譯、思源黑體替換；**KiriKiri 安全 CG／回想全開（`F8` 切換／還原，附畫面提示橫幅）**；商業作免轉區啟動（Locale Emulator / Remulator） |
 | **ADV 小說 PDF** | 將已翻譯的 ADV 劇本自動排版為附封面與目錄的 B5 繁體輕小說 PDF（直接存於遊戲資料夾） |
 | **手機與遠端遊玩** | 區網與一鍵 Cloudflare HTTPS 外網通道、QR 配對與遠端僅限遊玩安全鎖、MV/MZ 存檔雙向同步、ADV／WOLF／Unity WebGL 滿版比例串流與虛擬手把、**手機關閉自動關閉主機遊戲＋防卡死自癒重開** |
 | **自動更新** | 內建工作台右上角「更新」與 5 章節精簡「使用教學」，支援雙軌更新並保留 `./data/` |
@@ -29,12 +29,13 @@
 ## 外掛快捷鍵速查
 
 - **RPG Maker MV / MZ**：`Ins` 穿牆、`F6` 智慧倍速（僅人物移動與戰鬥加速，文字全情境瞬間顯示）、`F7` 回想室傳送／返回、`F8` 安全全開關／CG 切換與還原、`F9` 無敵、`F10` 戰鬥秒勝、`F11` 滿血加錢。
-- **KiriKiri**：`F8`（或手機 `Q` 選單「安全全開 CG／回想」）一鍵切換全開／精確還原原存檔，不更動音量與系統設定。
+- **KiriKiri**：`F8`（或手機 `Q` 選單「安全全開 CG／回想」）一鍵切換全開／精確還原原存檔，畫面左上角即時顯示提示橫幅且不更動音量與系統設定。
 
 ---
 
-## v3.0.0 更新重點
+## 更新重點
 
+- **v3.0.1**：全面修復 **KiriKiri 安全全開 CG（`F8`）失效問題**（改以 100% 純原生 TJS2 語意重寫，移除 TJS2 不支援的局部閉包與小寫 `typeof`，新增 `System.getKeyState(0x77)`＋`Window.onKeyDown` 雙通道 `F8` 偵測、畫面內非阻斷提示橫幅、子字典 `sf.cg["key"]` 與 KAG3 `*label` 軌跡 `trail_*` 掃描、以及 `Override.tjs`／`Override2.tjs`／`afterinit.tjs`／`afterinit2.tjs` 原腳本保留附加）；修復 **RPG Maker MZ 啟動崩潰（`PluginCommonBase.js`／`UskCsvLoader.js`／`UskMiraTerms.js`／`SceneCustomMenuEx.js` 在 `Scene_Boot.start` 的 `undefined.replace` 錯誤）**，新增啟動期非同步 CSV／資料檔載入完成閘門與日文括號控制碼（`\tx[...]`、`\term[...]`）自動保護及舊快取自癒。
 - **v3.0.0** 正式大改版：新增 **KiriKiri 安全 CG／回想全開（`F8` 可逆切換與原值還原）**；新增 **KiriKiri／WOLF 遠端串流離線自動關閉主機遊戲（15 秒重連寬限、兩階段安全關閉與殘留程序自癒，徹底避免重複開啟失敗）**；升級 **RPG Maker QoL 僅移動／戰鬥智慧倍速與全情境文字瞬顯**；修復 **MZ 自訂標題／成就存檔（`UskAchievementSave.js`）空值崩潰**、**Windows 高 DPI 串流 1/4 黑框與手機等比例滿版顯示**、**ADV／WOLF 首幀卡住**、**KiriKiri 控制代碼過濾**與**無術語表角色名自動鎖定**；全面重寫 5 章節精簡使用教學與 README，並升級 GitHub Release 自動清理舊版 Releases、Tags、Artifacts 與舊版 Actions 執行紀錄。
 
 ---

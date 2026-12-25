@@ -1231,8 +1231,44 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
         }
     }
 
+    function installStandaloneEscapeGuards() {
+        try {
+            var guardFn = function(host, prop) {
+                if (!host || typeof host[prop] !== "function" || host[prop].__faptoolEscGuarded) return;
+                var _orig = host[prop];
+                var wrapped = function(text) {
+                    var safeText = text == null ? "" : (typeof text === "string" ? text : String(text));
+                    var args = Array.prototype.slice.call(arguments);
+                    if (args.length === 0) args.push(safeText);
+                    else args[0] = safeText;
+                    try {
+                        var out = _orig.apply(this, args);
+                        return out == null ? "" : (typeof out === "string" ? out : String(out));
+                    } catch (err) {
+                        var msg = err && err.message ? String(err.message) : "";
+                        if ((err instanceof TypeError || (err && err.name === "TypeError")) && msg.indexOf("replace") !== -1) {
+                            return safeText;
+                        }
+                        throw err;
+                    }
+                };
+                wrapped.__faptoolEscGuarded = true;
+                host[prop] = wrapped;
+            };
+            if (typeof Window_Base !== "undefined" && Window_Base.prototype) {
+                guardFn(Window_Base.prototype, "convertEscapeCharacters");
+            }
+            var pmx = (typeof PluginManagerEx !== "undefined") ? PluginManagerEx : window.PluginManagerEx;
+            if (pmx) {
+                guardFn(pmx, "convertEscapeCharactersEx");
+                guardFn(pmx, "convertEscapeCharacters");
+            }
+        } catch (_) {}
+    }
+    installStandaloneEscapeGuards();
+
     window.__R18_QOL_API__ = {
-        ensureHooks: function() { return installEngineHooks(); },
+        ensureHooks: function() { installStandaloneEscapeGuards(); return installEngineHooks(); },
         toggleWalkThrough: function() { toggleWalkThrough(); return walkThrough; },
         cycleSpeed: function() { cycleSpeed(); return SPEEDS[speedIdx]; },
         warpRecollection: function() { warpRecollection(); },

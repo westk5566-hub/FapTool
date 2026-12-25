@@ -256,7 +256,10 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
       cache.flush();
       const pollutedBlocked = cache.sanitizePolluted(lang);
       const mapping = cache.getAllMap(lang);
-      if (Object.keys(mapping).length === 0) {
+      const isWolfDir = ctx.isWolfTargetDir(gameDir);
+      const isAdvDir = !isWolfDir && ctx.isAdvTargetDir(gameDir);
+      const isKiriKiriQolOnlyAllowed = isAdvDir && installQol && detectEngine(gameDir) === 'KiriKiri';
+      if (Object.keys(mapping).length === 0 && !isKiriKiriQolOnlyAllowed) {
         res.status(400).json({ error: '本遊戲快取中尚無有效翻譯資料' });
         return;
       }
@@ -544,7 +547,7 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
       const staleAdvPatch = isAdv && hasPatched && needsAdvRepatch(rawDir);
 
       let autoPatchedStats: Record<string, unknown> | null = null;
-      if (!ctx.state.running && cachedCount > 0 && (autoPatch || staleAdvPatch)) {
+      if (!ctx.state.running && ((cachedCount > 0 && (autoPatch || staleAdvPatch)) || staleAdvPatch)) {
         const leStatus = detectLocaleEmulator(ctx.toolsDir);
         if (isWolf) {
           const wolfStats = patchWolfGame(rawDir, mapping, {

@@ -158,7 +158,8 @@ const MENU_HOOK_TEMPLATE = `//==================================================
     if (typeof Window_Base !== "undefined" && Window_Base.prototype && Window_Base.prototype.drawTextEx) {
         var _Window_Base_drawTextEx = Window_Base.prototype.drawTextEx;
         Window_Base.prototype.drawTextEx = function(text, x, y, width) {
-            return _Window_Base_drawTextEx.call(this, translateDisplay(text), x, y, width);
+            var safe = text == null ? "" : (typeof text === "string" ? text : String(text));
+            return _Window_Base_drawTextEx.call(this, translateDisplay(safe), x, y, width);
         };
     }
 
@@ -166,7 +167,8 @@ const MENU_HOOK_TEMPLATE = `//==================================================
     if (typeof Window_Help !== "undefined" && Window_Help.prototype && Window_Help.prototype.setText) {
         var _Window_Help_setText = Window_Help.prototype.setText;
         Window_Help.prototype.setText = function(text) {
-            return _Window_Help_setText.call(this, translateDisplay(text));
+            var safe = text == null ? "" : (typeof text === "string" ? text : String(text));
+            return _Window_Help_setText.call(this, translateDisplay(safe));
         };
     }
 
@@ -174,8 +176,42 @@ const MENU_HOOK_TEMPLATE = `//==================================================
     if (typeof Game_Message !== "undefined" && Game_Message.prototype && Game_Message.prototype.add) {
         var _Game_Message_add = Game_Message.prototype.add;
         Game_Message.prototype.add = function(text) {
-            return _Game_Message_add.call(this, translateDisplay(text));
+            var safe = text == null ? "" : (typeof text === "string" ? text : String(text));
+            return _Game_Message_add.call(this, translateDisplay(safe));
         };
+    }
+
+    // 6. Null/undefined escape character guard for standalone Game.exe (NW.js) with PluginCommonBase / UskCsvLoader / TextScriptBase
+    function guardStringEscapeMethod(host, prop) {
+        if (!host || typeof host[prop] !== "function" || host[prop].__faptoolEscGuarded) return;
+        var _orig = host[prop];
+        var wrapped = function(text) {
+            var safeText = text == null ? "" : (typeof text === "string" ? text : String(text));
+            var args = Array.prototype.slice.call(arguments);
+            if (args.length === 0) args.push(safeText);
+            else args[0] = safeText;
+            try {
+                var out = _orig.apply(this, args);
+                return out == null ? "" : (typeof out === "string" ? out : String(out));
+            } catch (err) {
+                var msg = err && err.message ? String(err.message) : "";
+                if ((err instanceof TypeError || (err && err.name === "TypeError")) && msg.indexOf("replace") !== -1) {
+                    return safeText;
+                }
+                throw err;
+            }
+        };
+        wrapped.__faptoolEscGuarded = true;
+        host[prop] = wrapped;
+    }
+
+    if (typeof Window_Base !== "undefined" && Window_Base.prototype) {
+        guardStringEscapeMethod(Window_Base.prototype, "convertEscapeCharacters");
+    }
+    var _pmx = (typeof PluginManagerEx !== "undefined") ? PluginManagerEx : window.PluginManagerEx;
+    if (_pmx) {
+        guardStringEscapeMethod(_pmx, "convertEscapeCharactersEx");
+        guardStringEscapeMethod(_pmx, "convertEscapeCharacters");
     }
 
     window.__FAPTOOL_MENU_TRANSLATE__ = translateDisplay;

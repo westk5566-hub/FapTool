@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.0 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.1 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.0');
-  assert.equal(APP_VERSION, '3.0.0');
+  assert.equal(pkg.version, '3.0.1');
+  assert.equal(APP_VERSION, '3.0.1');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.0/m, 'README.md must include a v3.0.0 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.0-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.1/m, 'README.md must include a v3.0.1 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.1-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -8975,6 +8975,559 @@ test('v3.0.0 KiriKiri safe CG unlock (F8 toggle + restore) & remote stream auto-
     const krScripts = krShell.match(/<script>([\s\S]*?)<\/script>/i);
     assert.ok(krScripts && krScripts[1]);
     assert.doesNotThrow(() => new Function(krScripts[1]));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('v3.0.1 RPG Maker MZ Scene_Boot crash fix: PluginManagerEx 5-layer convertEscapeCharactersEx guard, async CSV boot gate, and Unicode bracket control code self-healing', async () => {
+  const vm = await import('node:vm');
+  const { protectControlCodes, restoreControlCodes, repairTranslatedControlCodes } = await import('./controlCodes');
+  const { renderSaveSyncBridgeJs } = await import('./saveSync');
+
+  // 1. Unicode / Japanese / nested-bracket plugin escape codes protected, while furigana \r[...] stays translatable
+  const sampleSrc = '\\tx[スキル説明]威力：\\term[攻撃力]（\\js[$dataItems[1].name]）\\r[聖剣,せいけん]を振るう';
+  const { masked, tags } = protectControlCodes(sampleSrc, 'rpgm');
+  assert.equal(tags.includes('\\tx[スキル説明]'), true);
+  assert.equal(tags.includes('\\term[攻撃力]'), true);
+  assert.equal(tags.includes('\\js[$dataItems[1].name]'), true);
+  assert.ok(masked.includes('\\r[聖剣,せいけん]'), 'Furigana \\r[...] must remain visible for translation');
+  assert.equal(restoreControlCodes(masked, tags), sampleSrc);
+
+  // Self-heal legacy cached translation where LLM translated \tx[スキル説明] -> ＼tx【技能說明】 and \term[攻撃力] -> \term[攻擊力]
+  const pollutedCached = '＼tx【技能說明】威力：\\term[攻擊力]（\\js[$dataItems[1].name]）揮舞聖劍';
+  const repaired = repairTranslatedControlCodes(sampleSrc, pollutedCached);
+  assert.equal(repaired, '\\tx[スキル説明]威力：\\term[攻撃力]（\\js[$dataItems[1].name]）揮舞聖劍');
+
+  // 2. Reproduce exact MZ 5-plugin convertEscapeCharactersEx alias chain + async CSV fetch race in Scene_Boot
+  const bridgeJs = renderSaveSyncBridgeJs('0f498301d3', 'MZ');
+  const loadListeners: Array<(ev: unknown) => void> = [];
+  const timers: ReturnType<typeof setInterval>[] = [];
+
+  let resolveCsvFetch: ((csvText: string) => void) | null = null;
+  let csvTableLoaded = false;
+
+  const fakeDoc = {
+    visibilityState: 'visible',
+    getElementsByTagName: () => [{ getAttribute: () => 'js/plugins.js', src: 'js/plugins.js' }],
+    addEventListener: (type: string, fn: (ev: unknown) => void) => {
+      if (type === 'load') loadListeners.push(fn);
+    },
+    removeEventListener: () => {},
+  };
+
+  class FakeXhr {
+    status = 200;
+    responseText = JSON.stringify({ instanceId: 'inst_v301', slots: {} });
+    open(_method?: string, _url?: string, _async?: boolean) {}
+    setRequestHeader() {}
+    send() {}
+    addEventListener() {}
+  }
+
+  const sandbox: Record<string, unknown> = {
+    window: null as unknown,
+    document: fakeDoc,
+    console,
+    XMLHttpRequest: FakeXhr,
+    navigator: { sendBeacon: () => true },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    fetch: (url: string) => {
+      if (String(url).endsWith('.csv')) {
+        return Promise.resolve({
+          ok: true,
+          text: () =>
+            new Promise<string>((resolve) => {
+              resolveCsvFetch = resolve;
+            }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ ok: true }) });
+    },
+    StorageManager: {
+      isLocalMode: () => false,
+      saveToForage: async () => {},
+      loadFromForage: async () => {
+        throw new Error('Not found');
+      },
+      forageTestKeyExists: () => false,
+      removeForage: async () => {},
+    },
+    DataManager: {
+      createGameObjects: () => {},
+    },
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn: () => void, ms: number) => {
+      const id = setInterval(fn, ms);
+      timers.push(id);
+      return id;
+    },
+    clearInterval,
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+
+  const fireScriptLoad = (src: string) => {
+    for (const fn of [...loadListeners]) {
+      fn({ target: { tagName: 'SCRIPT', getAttribute: () => src, src } });
+    }
+  };
+
+  try {
+    vm.runInContext(bridgeJs, sandbox);
+
+    // Simulate rmmz_windows.js & rmmz_scenes.js loading
+    vm.runInContext(
+      `
+      function Window_Base() {}
+      Window_Base.prototype.convertEscapeCharacters = function(text) {
+        return text.replace(/\\\\/g, "\\x1b");
+      };
+      Window_Base.prototype.drawTextEx = function(text) {
+        return this.convertEscapeCharacters(text);
+      };
+      function Window_Help() {}
+      Window_Help.prototype.setText = function(text) {
+        return text.replace(/\\r/g, "");
+      };
+      function Scene_Boot() {}
+      Scene_Boot.prototype.isReady = function() { return true; }; // warm browser cache: fonts & images ready in 0ms!
+      Scene_Boot.prototype.start = function() {};
+      `,
+      sandbox,
+    );
+    fireScriptLoad('js/rmmz_windows.js');
+    fireScriptLoad('js/rmmz_scenes.js');
+
+    // Simulate top-level ES6 `class PluginManagerEx` (lexical global, NOT assigned to window.PluginManagerEx!)
+    // + 5 chained plugins matching screenshot stack trace:
+    // PluginCommonBase.js -> UskCsvLoader.js (fires async CSV fetch!) -> TextScriptBase.js -> UskMiraTerms.js -> SceneCustomMenuEx.js -> UskMiraDungeon.js
+    vm.runInContext(
+      `
+      class PluginManagerEx {
+        static convertEscapeCharactersEx(text, data) {
+          return text.replace(/\\\\/g, "\\x1b");
+        }
+      }
+      `,
+      sandbox,
+    );
+    fireScriptLoad('js/plugins/PluginCommonBase.js');
+
+    vm.runInContext(
+      `
+      (function() {
+        // Async CSV fetch fired at plugin init time
+        window.fetch("data/MiraTerms.csv").then(function(r) { return r.text(); }).then(function(txt) {
+          window.__csvLoadedText = txt;
+        });
+        var _prev = PluginManagerEx.convertEscapeCharactersEx;
+        PluginManagerEx.convertEscapeCharactersEx = function(text, data) {
+          text = _prev.apply(this, arguments);
+          return text.replace(/\\x1bCSV\\[([^\\]]+)\\]/gi, "$1");
+        };
+      })();
+      `,
+      sandbox,
+    );
+    fireScriptLoad('js/plugins/UskCsvLoader.js');
+
+    for (const pluginName of ['TextScriptBase.js', 'UskMiraTerms.js', 'SceneCustomMenuEx.js']) {
+      vm.runInContext(
+        `
+        (function() {
+          var _prev = PluginManagerEx.convertEscapeCharactersEx;
+          PluginManagerEx.convertEscapeCharactersEx = function(text, data) {
+            text = _prev.apply(this, arguments);
+            return text.replace(/\\x1bTX\\[([^\\]]+)\\]/gi, "$1");
+          };
+        })();
+        `,
+        sandbox,
+      );
+      fireScriptLoad(`js/plugins/${pluginName}`);
+    }
+
+    vm.runInContext(
+      `
+      (function() {
+        var _prevStart = Scene_Boot.prototype.start;
+        Scene_Boot.prototype.start = function() {
+          _prevStart.apply(this, arguments);
+          // Reproduces UskMiraDungeon.js:1116:27 passing undefined when a CSV/term key is missing
+          window.__bootConvertedUndefined = PluginManagerEx.convertEscapeCharactersEx(undefined);
+          window.__bootConvertedNull = PluginManagerEx.convertEscapeCharactersEx(null);
+          window.__bootConvertedValid = PluginManagerEx.convertEscapeCharactersEx("\\\\TX[テスト]");
+        };
+      })();
+      `,
+      sandbox,
+    );
+    fireScriptLoad('js/plugins/UskMiraDungeon.js');
+
+    // Verify Gate 1: While async CSV fetch is still in-flight, Scene_Boot.prototype.isReady() MUST wait (return false)!
+    const bootReadyBeforeCsv = vm.runInContext(`new Scene_Boot().isReady()`, sandbox);
+    assert.equal(
+      bootReadyBeforeCsv,
+      false,
+      'Scene_Boot.isReady() must wait while UskCsvLoader async CSV fetch is still pending',
+    );
+
+    // Yield one microtask turn so fetch().then(r => r.text()) invokes r.text(), while keeping CSV body pending
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(vm.runInContext(`new Scene_Boot().isReady()`, sandbox), false);
+
+    // Resolve the CSV fetch and wait one macrotask for parse microtasks + gate release
+    assert.ok(resolveCsvFetch, 'CSV fetch must have been intercepted');
+    (resolveCsvFetch as (s: string) => void)('key,val\natk,攻擊力');
+    await new Promise((r) => setTimeout(r, 30));
+    csvTableLoaded = sandbox.__csvLoadedText === 'key,val\natk,攻擊力';
+    assert.equal(csvTableLoaded, true);
+
+    const bootReadyAfterCsv = vm.runInContext(`new Scene_Boot().isReady()`, sandbox);
+    assert.equal(bootReadyAfterCsv, true, 'Scene_Boot.isReady() must become true once async CSV fetch settles');
+
+    // Verify Gate 2: Even when UskMiraDungeon Scene_Boot.start passes `undefined` or `null` into the 5-plugin chain,
+    // it NEVER throws `Cannot read properties of undefined (reading 'replace')`!
+    assert.doesNotThrow(() => {
+      vm.runInContext(`new Scene_Boot().start()`, sandbox);
+    });
+    assert.equal(sandbox.__bootConvertedUndefined, '');
+    assert.equal(sandbox.__bootConvertedNull, '');
+    assert.equal(sandbox.__bootConvertedValid, 'テスト');
+
+    // Also verify Window_Base.drawTextEx(undefined) and Window_Help.setText(undefined) never throw
+    assert.equal(vm.runInContext(`new Window_Base().drawTextEx(undefined)`, sandbox), '');
+    assert.equal(vm.runInContext(`new Window_Help().setText(null)`, sandbox), '');
+  } finally {
+    for (const id of timers) clearInterval(id);
+  }
+});
+
+test('v3.0.1 KiriKiri F8 CG unlock fix: 100% pure TJS2 semantics (no closures, capitalized typeof, void dicts, VK_F8 polling) & XP3 afterinit.tjs preservation', async () => {
+  const vm = await import('node:vm');
+  const { scanKiriKiriCgFlagsFromScripts, buildKiriKiriTcFontOverrideTjs } = await import('./localeFixer');
+  const { writeXp3Archive, inspectXp3Archive, extractXp3EntryBytes } = await import('./xp3Archive');
+
+  // 1. Verify scanner extracts sub-dictionary sf.cg["ev01a"], KAG3 *label trail_*, and dynamic macro prefix + asset basenames
+  const scanned = scanKiriKiriCgFlagsFromScripts(
+    [
+      {
+        name: 'data/system/macro.ks',
+        content: '[macro name="show_cg"][eval exp="sf[\'cg_\' + mp.storage] = 1"][eval exp="sf.cg_dic[mp.storage] = 1"][endmacro]',
+      },
+      {
+        name: 'data/system/cgmode.ks',
+        content: [
+          '[if exp="sf.cg[\'ev01a\'] == 1"][cg_thumb storage="ev02b" flag="sf.custom_gallery_open"][endif]',
+          '[if exp="sf.trail_h01_scene_a"][jump storage="h01.ks" target="*scene_a"][endif]',
+        ].join('\n'),
+      },
+      {
+        name: 'data/scenario/h01.ks',
+        content: '*scene_a\nあぁっ……！[p]\n*scene_b\nだめぇ……！[p]\n',
+      },
+    ],
+    1800,
+    ['evimage/ev03c.png', 'bgimage/room01.png'],
+  );
+
+  const byKey = new Map(scanned.map((f) => [f.key, f]));
+  assert.ok(byKey.get('cg')?.subKeys?.includes('ev01a'), 'Must detect sub-dictionary sf.cg["ev01a"]');
+  assert.ok(byKey.has('custom_gallery_open'), 'Must detect gallery macro flag="sf.custom_gallery_open"');
+  assert.ok(byKey.has('cg_ev02b'), 'Must materialize dynamic macro prefix sf["cg_" + storage] for gallery storage="ev02b"');
+  assert.ok(byKey.has('cg_ev03c'), 'Must materialize dynamic macro prefix for XP3 evimage/ev03c.png');
+  assert.ok(byKey.get('cg_dic')?.subKeys?.includes('ev03c'), 'Must materialize dynamic sub-dictionary sf.cg_dic["ev03c"]');
+  assert.ok(byKey.has('trail_h01_scene_a'), 'Must extract KAG3 *label trail flag trail_h01_scene_a');
+  assert.ok(byKey.has('trail_h01_scene_b'), 'Must extract KAG3 *label trail flag trail_h01_scene_b');
+
+  // 2. Strict TJS2 language audit on generated Override.tjs
+  const overrideTjs = buildKiriKiriTcFontOverrideTjs({
+    autoPathMounts: ['patch.xp3>'],
+    enableCgUnlock: true,
+    cgFlags: scanned,
+  });
+
+  // Forbidden JS-isms that broke TJS2 in v3.0.0:
+  assert.equal(
+    /typeof\s+[^;=\r\n]+?[!=]==?\s*"string"/.test(overrideTjs),
+    false,
+    'TJS2 typeof never returns lowercase "string" (must be capitalized "String")',
+  );
+  assert.equal(
+    /instanceof\s+(?:Array|Dictionary)\b/.test(overrideTjs),
+    false,
+    'TJS2 instanceof requires a quoted class name string ("Array" / "Dictionary")',
+  );
+  assert.equal(
+    /\bvar\s+__ft_/.test(overrideTjs),
+    false,
+    'TJS2 lacks lexical closures over local var — all __ft_* symbols must live on global.__ft_*',
+  );
+  assert.ok(overrideTjs.includes('System.getKeyState(0x77)'), 'Must poll native Win32 VK_F8 via System.getKeyState(0x77)');
+
+  // 3. Execute generated Override.tjs inside an authentic TJS2-semantics simulator:
+  //    - Missing Dictionary (%[]) keys return TJS_VOID (where tjsTypeof(TJS_VOID) === "void", NEVER "undefined"!)
+  //    - tjsTypeof("abc") === "String", tjsTypeof(1) === "Integer", tjsTypeof(obj) === "Object"
+  //    - Override.tjs runs BEFORE global.kag exists, then 500 idle ticks pass BEFORE global.kag is constructed!
+  const TJS_VOID = Symbol('TJS_VOID');
+  const createTjsArray = (init: unknown[] = []): unknown[] => {
+    return new Proxy(init, {
+      get(target, prop, receiver) {
+        if (prop === 'count') return target.length;
+        if (prop === '__tjsClass') return 'Array';
+        if (prop === 'assign') {
+          return (src: Record<string | symbol, unknown>) => {
+            target.length = 0;
+            for (const k of Object.keys(src)) {
+              if (src[k] !== TJS_VOID) {
+                target.push(k, src[k]);
+              }
+            }
+          };
+        }
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          const idx = Number(prop);
+          return idx < target.length && target[idx] !== undefined ? target[idx] : TJS_VOID;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+  };
+  const createTjsDict = (seed: Record<string, unknown> = {}): Record<string, unknown> => {
+    const store: Record<string, unknown> = { ...seed };
+    return new Proxy(store, {
+      get(target, prop) {
+        if (prop === '__tjsClass') return 'Dictionary';
+        if (typeof prop === 'symbol') return Reflect.get(target, prop);
+        return Object.prototype.hasOwnProperty.call(target, prop) ? target[prop] : TJS_VOID;
+      },
+      set(target, prop, value) {
+        if (typeof prop === 'string') {
+          if (value === TJS_VOID) delete target[prop];
+          else target[prop] = value;
+        }
+        return true;
+      },
+      deleteProperty(target, prop) {
+        if (typeof prop === 'string') delete target[prop];
+        return true;
+      },
+    });
+  };
+
+  // Transpile TJS2 constructs to JS backed by strict TJS2 runtime helpers
+  const transpileTjsToSimJs = (tjs: string): string => {
+    return tjs
+      .replace(/%\[\s*\]/g, '__createTjsDict()')
+      .replace(/\}\s*incontextof\s+([A-Za-z0-9_.]+)/g, '}.bind($1)')
+      .replace(/\binvalidate\s+([A-Za-z0-9_.]+)\s*;/g, '($1 = __TJS_VOID);')
+      .replace(/\b([A-Za-z0-9_.\[\]]+)\s+instanceof\s+"(Array|Dictionary)"/g, '__tjsInstanceof($1, "$2")')
+      .replace(/\btypeof\s+([A-Za-z0-9_.]+(?:\[[A-Za-z0-9_.]+\])*)/g, '__tjsTypeof(() => $1, "$1")')
+      .replace(/\bvoid\b/g, '__TJS_VOID');
+  };
+
+  let simTickMs = 1000;
+  let simF8Pressed = false;
+  let continuousHandlers: Array<() => void> = [];
+  let savedSysVarsCount = 0;
+
+  const globalObj: Record<string, unknown> = {};
+  const tjsSandbox: Record<string, unknown> = {
+    __TJS_VOID: TJS_VOID,
+    __createTjsDict: createTjsDict,
+    __tjsInstanceof: (val: unknown, cls: string) =>
+      Boolean(
+        val &&
+          val !== TJS_VOID &&
+          typeof val === 'object' &&
+          ((val as { __tjsClass?: string }).__tjsClass === cls || (cls === 'Array' && Array.isArray(val))),
+      ),
+    __tjsTypeof: (getter: () => unknown, expr: string) => {
+      try {
+        const v = getter();
+        if (v === undefined) return /\./.test(expr) && !/\[/.test(expr) ? 'undefined' : 'void';
+        if (v === TJS_VOID) return 'void';
+        if (v === null) return 'Object';
+        if (typeof v === 'string') return 'String';
+        if (typeof v === 'number' || typeof v === 'boolean') return Number.isInteger(Number(v)) ? 'Integer' : 'Real';
+        return 'Object';
+      } catch {
+        return 'undefined';
+      }
+    },
+    global: globalObj,
+    VK_F8: 0x77,
+    Storages: {
+      isExistentStorage: () => true,
+      addAutoPath: () => {},
+    },
+    Window: {
+      mainWindow: null as unknown,
+    },
+    Layer: function (this: Record<string, unknown>) {
+      this.font = { face: '', height: 16, bold: false, getTextWidth: (s: string) => s.length * 14 };
+      this.setImageSize = () => {};
+      this.setSizeToImageSize = () => {};
+      this.setPos = () => {};
+      this.fillRect = () => {};
+      this.drawText = () => {};
+    },
+    System: {
+      exePath: 'C:/Games/KrTest/',
+      getTickCount: () => simTickMs,
+      getKeyState: (vk: number) => (vk === 0x77 ? simF8Pressed : false),
+      addContinuousHandler: (fn: () => void) => {
+        continuousHandlers.push(fn);
+      },
+      removeContinuousHandler: (fn: () => void) => {
+        continuousHandlers = continuousHandlers.filter((h) => h !== fn);
+      },
+    },
+  };
+  // Wrap Array literals inside transpiled code with TJS2 `.count` / `.assign` support on Array.prototype inside VM
+  vm.runInNewContext(
+    `
+    Object.defineProperty(Array.prototype, "count", {
+      get: function() { return this.length; },
+      configurable: true
+    });
+    Array.prototype.assign = function(dic) {
+      this.length = 0;
+      if (!dic) return;
+      var keys = Object.keys(dic);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (dic[k] !== __TJS_VOID) this.push(k, dic[k]);
+      }
+    };
+    `,
+    tjsSandbox,
+  );
+
+  const simJs = transpileTjsToSimJs(overrideTjs);
+  // Step A: Execute Override.tjs BEFORE global.kag exists (exact KiriKiri Initialize.tjs startup order!)
+  vm.runInNewContext(simJs, tjsSandbox);
+  assert.equal(continuousHandlers.length, 1, 'Continuous handler must register during early Override.tjs');
+
+  // Step B: Simulate 500 Win32 idle ticks (in v3.0.0, 120 ticks killed the handler before KAGWindow existed!)
+  for (let t = 0; t < 500; t++) {
+    simTickMs += 2; // 1.0 second elapsed across 500 idle ticks
+    for (const h of [...continuousHandlers]) h();
+  }
+  assert.equal(continuousHandlers.length, 1, 'Continuous handler MUST stay alive across 500+ idle ticks');
+
+  // Step C: Now KAGWindow finishes initializing with existing user settings & partial progress
+  const sflags = createTjsDict({
+    bgmvol: 75,
+    cg_existing_seen: 1,
+    cg_dynamic_unseen: 0,
+    cg: createTjsDict({ ev00_prologue: 1, ev99_encrypted: 0 }),
+  });
+  const msgLayer = { userFace: 'MS Gothic', defaultFace: 'MS Gothic', font: { face: 'MS Gothic' } };
+  const fakeKag = {
+    caption: '淫獄の館',
+    focused: true,
+    sflags,
+    chDefaultFace: 'MS Gothic',
+    defaultFace: 'MS Gothic',
+    fore: { messages: createTjsArray([msgLayer]) },
+    back: { messages: createTjsArray([]) },
+    primaryLayer: { width: 1280, height: 720 },
+    onKeyDown: (_k: number, _s: number) => {},
+    saveSystemVariables: () => {
+      savedSysVarsCount++;
+    },
+  };
+  globalObj.kag = fakeKag;
+  globalObj.sf = sflags;
+  (tjsSandbox.Window as { mainWindow: unknown }).mainWindow = fakeKag;
+
+  // Run one tick -> fonts apply & onKeyDown binds
+  simTickMs += 16;
+  for (const h of [...continuousHandlers]) h();
+  assert.equal(msgLayer.font.face, 'Microsoft JhengHei', 'Deferred TC font must apply once global.kag appears');
+
+  // Step D: User presses F8 (rising edge on System.getKeyState(0x77))
+  simTickMs += 400;
+  simF8Pressed = true;
+  for (const h of [...continuousHandlers]) h();
+  simF8Pressed = false;
+  for (const h of [...continuousHandlers]) h();
+
+  assert.equal(sflags.__ft_cg_unlocked, 1, 'F8 press must unlock CG flags in pure TJS2');
+  assert.equal(sflags.trail_h01_scene_a, 1, 'KAG3 *label trail flag must be unlocked');
+  assert.equal(sflags.cg_ev02b, 1, 'Gallery macro prefix flag must be unlocked');
+  assert.equal(sflags.cg_ev03c, 1, 'XP3 evimage dynamic prefix flag must be unlocked');
+  assert.equal(sflags.cg_dynamic_unseen, 1, 'Runtime dynamic 0-valued CG key must be unlocked');
+  assert.equal((sflags.cg as Record<string, unknown>).ev01a, 1, 'Statically scanned sub-dictionary key sf.cg["ev01a"] must be unlocked');
+  assert.equal((sflags.cg as Record<string, unknown>).ev99_encrypted, 1, 'Runtime dynamic sub-dictionary key sf.cg["ev99_encrypted"] must be unlocked');
+  assert.equal((sflags.cg as Record<string, unknown>).ev00_prologue, 1, 'Pre-existing seen sub-dictionary key must remain intact');
+  assert.equal(sflags.bgmvol, 75, 'Audio volume sf.bgmvol MUST NEVER be modified');
+  assert.ok(fakeKag.caption.includes('全CG已開啟'), 'Window caption must reflect unlocked state');
+  assert.ok(globalObj.__ft_toastLayer !== TJS_VOID, 'On-screen KiriKiri Layer toast banner must appear');
+  assert.equal(savedSysVarsCount, 1);
+
+  // Step E: User presses F8 a second time -> exact restore of original sf state!
+  simTickMs += 500;
+  simF8Pressed = true;
+  for (const h of [...continuousHandlers]) h();
+  simF8Pressed = false;
+  for (const h of [...continuousHandlers]) h();
+
+  assert.equal(sflags.__ft_cg_unlocked, TJS_VOID, 'Second F8 press must clear __ft_cg_unlocked');
+  assert.equal(sflags.trail_h01_scene_a, TJS_VOID, 'Newly injected keys must be deleted on restore');
+  assert.equal(sflags.cg_dynamic_unseen, 0, 'Pre-existing 0-valued key must restore back to 0');
+  assert.equal(sflags.cg_existing_seen, 1, 'Pre-existing 1-valued key must remain 1');
+  assert.equal((sflags.cg as Record<string, unknown>).ev00_prologue, 1, 'Pre-existing sub-dictionary entry must restore to 1');
+  assert.equal((sflags.cg as Record<string, unknown>).ev01a, TJS_VOID, 'Injected sub-dictionary entry must be removed on restore');
+  assert.equal((sflags.cg as Record<string, unknown>).ev99_encrypted, 0, 'Modified sub-dictionary entry must restore to 0');
+  assert.equal(sflags.bgmvol, 75);
+  assert.equal(fakeKag.caption, '淫獄の館', 'Window caption must restore to original game title');
+  assert.equal(savedSysVarsCount, 2);
+
+  // 4. Verify XP3 pre-existing afterinit.tjs preservation (never clobbers game's own afterinit.tjs inside data.xp3!)
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-v301-xp3-'));
+  try {
+    const krXp3Dir = path.join(tmpRoot, 'KrXp3Preserve');
+    fs.mkdirSync(krXp3Dir, { recursive: true });
+    fs.writeFileSync(path.join(krXp3Dir, 'Game.exe'), 'MZ', 'utf8');
+    const origAfterInit = 'global.customGameGalleryInit = 1;\r\n';
+    const dataXp3Path = path.join(krXp3Dir, 'data.xp3');
+    writeXp3Archive(dataXp3Path, [
+      { name: 'afterinit.tjs', data: Buffer.from(origAfterInit, 'utf8'), compress: true },
+      { name: 'scenario/first.ks', data: Buffer.from('*start\n[eval exp="sf.cg_xp3_01 = 1"]\nテスト台詞[p]\n', 'utf8'), compress: true },
+    ]);
+    const origXp3Bytes = fs.readFileSync(dataXp3Path);
+
+    // Also test patching with EMPTY translation map `{}` (QoL / CG-unlock-only mode!)
+    const stats = patchAdvGame(krXp3Dir, {}, { enableCgUnlock: true });
+    assert.equal(stats.cg_unlock_enabled, true);
+    assert.ok((stats.cg_flags_detected || 0) >= 1);
+
+    // Loose afterinit.tjs MUST contain BOTH the game's original XP3 afterinit.tjs code AND FapTool's pure-TJS2 hook!
+    const looseAfterInitText = decodeScriptBuffer(fs.readFileSync(path.join(krXp3Dir, 'afterinit.tjs'))).text;
+    assert.ok(
+      looseAfterInitText.includes('global.customGameGalleryInit = 1;'),
+      'Loose afterinit.tjs must preserve pre-existing data.xp3 afterinit.tjs code so it is never shadowed!',
+    );
+    assert.ok(looseAfterInitText.includes('__ft_toggleKiriKiriCgUnlock'));
+
+    // Inspect patched data.xp3 afterinit.tjs entry as well
+    const parsedPatched = inspectXp3Archive(dataXp3Path);
+    const afterEntry = parsedPatched.entries.find((e) => e.name.toLowerCase() === 'afterinit.tjs');
+    assert.ok(afterEntry);
+    const xp3AfterText = decodeScriptBuffer(extractXp3EntryBytes(dataXp3Path, afterEntry!)!).text;
+    assert.ok(xp3AfterText.includes('global.customGameGalleryInit = 1;'));
+    assert.ok(xp3AfterText.includes('__ft_toggleKiriKiriCgUnlock'));
+
+    // Restore must return data.xp3 byte-for-byte to original and remove created loose hook files
+    restoreAdvGame(krXp3Dir);
+    assert.equal(Buffer.compare(fs.readFileSync(dataXp3Path), origXp3Bytes), 0);
+    assert.equal(fs.existsSync(path.join(krXp3Dir, 'afterinit.tjs')), false);
+    assert.equal(fs.existsSync(path.join(krXp3Dir, 'Override.tjs')), false);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

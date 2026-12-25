@@ -1316,6 +1316,277 @@ export function renderSaveSyncBridgeJs(
     return false;
   }
 
+  // Track in-flight async boot data fetches (.csv/.tsv/.txt/.json/.xml, e.g. UskCsvLoader.js) before Scene_Boot.start
+  // so warm browser caches on fonts/images never let Scene_Boot.start fire before CSV/term tables finish parsing.
+  var bootSceneStarted = false;
+  var pendingBootDataRequests = 0;
+  var bootGateStartMs = Date.now();
+  var BOOT_DATA_URL_RE = /\\.(?:csv|tsv|txt|json|xml)(?:\\?|#|$)/i;
+
+  function isBootDataUrl(rawUrl) {
+    if (!rawUrl || bootSceneStarted) return false;
+    var s = String(rawUrl);
+    if (/\\/api\\//i.test(s) || /__r18_save_sync/i.test(s)) return false;
+    return BOOT_DATA_URL_RE.test(s);
+  }
+
+  function incBootDataPending() {
+    pendingBootDataRequests++;
+    var released = false;
+    var release = function () {
+      if (released) return;
+      released = true;
+      if (pendingBootDataRequests > 0) pendingBootDataRequests--;
+    };
+    var safetyTimer = setTimeout(release, 5000);
+    if (safetyTimer && typeof safetyTimer.unref === "function") safetyTimer.unref();
+    return function () {
+      clearTimeout(safetyTimer);
+      // Defer by 1 macrotask so chained .then(csvText => parseCsv(csvText)) microtasks complete first
+      var postParseTimer = setTimeout(release, 0);
+      if (postParseTimer && typeof postParseTimer.unref === "function") postParseTimer.unref();
+    };
+  }
+
+  if (typeof window.fetch === "function" && !window.fetch.__faptoolBootTracked) {
+    var _origWindowFetch = window.fetch;
+    var trackedFetch = function (input, init) {
+      var urlStr = "";
+      try {
+        urlStr = typeof input === "string" ? input : (input && input.url ? String(input.url) : "");
+      } catch (_) {}
+      var method = (init && init.method) ? String(init.method).toUpperCase() : "GET";
+      if (method !== "GET" || !isBootDataUrl(urlStr)) {
+        return _origWindowFetch.apply(this, arguments);
+      }
+      var done = incBootDataPending();
+      return _origWindowFetch.apply(this, arguments).then(
+        function (res) {
+          try {
+            if (res && typeof res === "object") {
+              var bodyConsumed = false;
+              var wrapBodyMethod = function (mName) {
+                if (typeof res[mName] !== "function") return;
+                var origBodyFn = res[mName];
+                res[mName] = function () {
+                  bodyConsumed = true;
+                  return origBodyFn.apply(this, arguments).then(
+                    function (val) { done(); return val; },
+                    function (err) { done(); throw err; }
+                  );
+                };
+              };
+              wrapBodyMethod("text");
+              wrapBodyMethod("json");
+              wrapBodyMethod("arrayBuffer");
+              var fallbackRelease = setTimeout(function () {
+                if (!bodyConsumed) done();
+              }, 120);
+              if (fallbackRelease && typeof fallbackRelease.unref === "function") fallbackRelease.unref();
+            } else {
+              done();
+            }
+          } catch (_) {
+            done();
+          }
+          return res;
+        },
+        function (err) {
+          done();
+          throw err;
+        }
+      );
+    };
+    trackedFetch.__faptoolBootTracked = true;
+    window.fetch = trackedFetch;
+  }
+
+  if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype && !XMLHttpRequest.prototype.__faptoolBootTracked) {
+    XMLHttpRequest.prototype.__faptoolBootTracked = true;
+    var _origXhrOpen = XMLHttpRequest.prototype.open;
+    var _origXhrSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url, asyncFlag) {
+      try {
+        this.__ftBootAsyncData =
+          (asyncFlag === undefined || Boolean(asyncFlag)) &&
+          String(method || "GET").toUpperCase() === "GET" &&
+          isBootDataUrl(url);
+      } catch (_) {
+        this.__ftBootAsyncData = false;
+      }
+      return _origXhrOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function () {
+      if (this.__ftBootAsyncData && !bootSceneStarted) {
+        var doneXhr = incBootDataPending();
+        if (typeof this.addEventListener === "function") {
+          this.addEventListener("loadend", doneXhr);
+          this.addEventListener("error", doneXhr);
+          this.addEventListener("abort", doneXhr);
+        } else {
+          doneXhr();
+        }
+      }
+      return _origXhrSend.apply(this, arguments);
+    };
+  }
+
+  var __ftClassCache = Object.create(null);
+  var __ftProbeSalt = Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
+  var __ftProbeSeq = 0;
+
+  function resolveGlobalClass(name) {
+    if (window[name]) return window[name];
+    if (__ftClassCache[name]) return __ftClassCache[name];
+    var found;
+    try {
+      if (name === "PluginManagerEx" && typeof PluginManagerEx !== "undefined") found = PluginManagerEx;
+      else if (name === "Window_Base" && typeof Window_Base !== "undefined") found = Window_Base;
+      else if (name === "Window_Help" && typeof Window_Help !== "undefined") found = Window_Help;
+      else if (name === "Scene_Boot" && typeof Scene_Boot !== "undefined") found = Scene_Boot;
+    } catch (_) {}
+    if (found === undefined && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) {
+      try {
+        var Fn = resolveGlobalClass.constructor;
+        found = Fn(
+          "/*" + __ftProbeSalt + "_" + (++__ftProbeSeq) + "*/return typeof " + name + "!=='undefined'?" + name + ":undefined"
+        )();
+      } catch (_) {}
+    }
+    if (found !== undefined && found !== null) {
+      __ftClassCache[name] = found;
+      return found;
+    }
+    return undefined;
+  }
+
+  function wrapStringEscapeFn(host, propName) {
+    if (!host) return;
+    var fn = host[propName];
+    if (typeof fn !== "function" || fn.__faptoolEscGuarded) return;
+    var guarded = function (text) {
+      var safeText = text == null ? "" : (typeof text === "string" ? text : String(text));
+      var args = Array.prototype.slice.call(arguments);
+      if (args.length === 0) args.push(safeText);
+      else args[0] = safeText;
+      try {
+        var out = fn.apply(this, args);
+        return out == null ? "" : (typeof out === "string" ? out : String(out));
+      } catch (err) {
+        var msg = err && err.message ? String(err.message) : "";
+        if ((err instanceof TypeError || (err && err.name === "TypeError")) && msg.indexOf("replace") !== -1) {
+          return safeText;
+        }
+        throw err;
+      }
+    };
+    guarded.__faptoolEscGuarded = true;
+    host[propName] = guarded;
+  }
+
+  // Guards every plugin alias layer on PluginManagerEx.convertEscapeCharactersEx (e.g. PluginCommonBase ->
+  // UskCsvLoader -> TextScriptBase -> UskMiraTerms -> SceneCustomMenuEx) and Window_Base.prototype.convertEscapeCharacters
+  // so undefined/null text lookups never crash with Cannot read properties of undefined (reading 'replace').
+  function installEscapeCharacterGuards() {
+    try {
+      var PMX = resolveGlobalClass("PluginManagerEx");
+      if (PMX) {
+        wrapStringEscapeFn(PMX, "convertEscapeCharactersEx");
+        wrapStringEscapeFn(PMX, "convertEscapeCharacters");
+        if (typeof PMX.convertVariables === "function" && !PMX.convertVariables.__faptoolEscGuarded) {
+          var _origConvertVars = PMX.convertVariables;
+          var guardedVars = function (text) {
+            if (text == null) return text;
+            try {
+              return _origConvertVars.apply(this, arguments);
+            } catch (err) {
+              var msg = err && err.message ? String(err.message) : "";
+              if ((err instanceof TypeError || (err && err.name === "TypeError")) && msg.indexOf("replace") !== -1) {
+                return text;
+              }
+              throw err;
+            }
+          };
+          guardedVars.__faptoolEscGuarded = true;
+          PMX.convertVariables = guardedVars;
+        }
+        if (typeof PMX.findMetaValue === "function" && !PMX.findMetaValue.__faptoolEscGuarded) {
+          var _origFindMeta = PMX.findMetaValue;
+          var guardedMeta = function (object) {
+            if (object == null) return undefined;
+            return _origFindMeta.apply(this, arguments);
+          };
+          guardedMeta.__faptoolEscGuarded = true;
+          PMX.findMetaValue = guardedMeta;
+        }
+      }
+
+      var WB = resolveGlobalClass("Window_Base");
+      if (WB && WB.prototype) {
+        wrapStringEscapeFn(WB.prototype, "convertEscapeCharacters");
+        if (typeof WB.prototype.drawTextEx === "function" && !WB.prototype.drawTextEx.__faptoolEscGuarded) {
+          var _origDrawTextEx = WB.prototype.drawTextEx;
+          var guardedDrawTextEx = function (text) {
+            var args = Array.prototype.slice.call(arguments);
+            args[0] = text == null ? "" : (typeof text === "string" ? text : String(text));
+            return _origDrawTextEx.apply(this, args);
+          };
+          guardedDrawTextEx.__faptoolEscGuarded = true;
+          WB.prototype.drawTextEx = guardedDrawTextEx;
+        }
+      }
+
+      var WH = resolveGlobalClass("Window_Help");
+      if (WH && WH.prototype && typeof WH.prototype.setText === "function" && !WH.prototype.setText.__faptoolEscGuarded) {
+        var _origSetText = WH.prototype.setText;
+        var guardedSetText = function (text) {
+          var args = Array.prototype.slice.call(arguments);
+          args[0] = text == null ? "" : (typeof text === "string" ? text : String(text));
+          return _origSetText.apply(this, args);
+        };
+        guardedSetText.__faptoolEscGuarded = true;
+        WH.prototype.setText = guardedSetText;
+      }
+      return Boolean(PMX || WB);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function installSceneBootDataGate() {
+    try {
+      var SB = resolveGlobalClass("Scene_Boot");
+      if (!SB || !SB.prototype) return false;
+      if (typeof SB.prototype.isReady === "function" && !SB.prototype.isReady.__faptoolBootGated) {
+        var _origBootIsReady = SB.prototype.isReady;
+        var gatedIsReady = function () {
+          var ready = _origBootIsReady.apply(this, arguments);
+          if (!ready) return false;
+          if (!bootSceneStarted && pendingBootDataRequests > 0 && (Date.now() - bootGateStartMs) < 8000) {
+            return false;
+          }
+          return true;
+        };
+        gatedIsReady.__faptoolBootGated = true;
+        SB.prototype.isReady = gatedIsReady;
+      }
+      if (typeof SB.prototype.start === "function" && !SB.prototype.start.__faptoolBootStartGuarded) {
+        var _origBootStart = SB.prototype.start;
+        var guardedBootStart = function () {
+          bootSceneStarted = true;
+          installEscapeCharacterGuards();
+          wrapGameSystemPrototype();
+          return _origBootStart.apply(this, arguments);
+        };
+        guardedBootStart.__faptoolBootStartGuarded = true;
+        SB.prototype.start = guardedBootStart;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     document.addEventListener("error", function (ev) {
       try {
@@ -1337,13 +1608,18 @@ export function renderSaveSyncBridgeJs(
           if (typeof window.$plugins === "undefined" || !Array.isArray(window.$plugins)) {
             ensurePluginsDefinedSync("post-load-missing");
           }
-        } else if (/(?:^|\\/)js\\/rpg_windows\\.js(?:\\?|#|$)/i.test(s)) {
+        } else if (/(?:^|\\/)js\\/(?:rpg_windows|rmmz_windows)\\.js(?:\\?|#|$)/i.test(s)) {
           if (!hasPluginsScriptTag() && typeof window.$plugins === "undefined") {
             ensurePluginsDefinedSync("missing-script-tag");
           }
+          installEscapeCharacterGuards();
+        } else if (/(?:^|\\/)js\\/(?:rpg_scenes|rmmz_scenes)\\.js(?:\\?|#|$)/i.test(s)) {
+          installSceneBootDataGate();
         } else if (/\\/js\\/plugins\\/.+\\.js(?:\\?|#|$)/i.test(s) || /^js\\/plugins\\/.+\\.js(?:\\?|#|$)/i.test(s)) {
           wrapGameSystemPrototype();
           installDataManagerGuards();
+          installEscapeCharacterGuards();
+          installSceneBootDataGate();
         }
       } catch (_) {}
     }, true);
@@ -1414,6 +1690,7 @@ export function renderSaveSyncBridgeJs(
       var _origCreateGameObjects = DM.createGameObjects;
       DM.createGameObjects = function () {
         wrapGameSystemPrototype();
+        installEscapeCharacterGuards();
         return _origCreateGameObjects.apply(this, arguments);
       };
       return true;
@@ -1430,6 +1707,8 @@ export function renderSaveSyncBridgeJs(
   var paramGuardReady = installPluginParamGuard();
   installDataManagerGuards();
   wrapGameSystemPrototype();
+  installEscapeCharacterGuards();
+  installSceneBootDataGate();
 
   function tryAttachAllBootHooks() {
     if (!paramGuardReady) paramGuardReady = installPluginParamGuard();
@@ -1438,6 +1717,8 @@ export function renderSaveSyncBridgeJs(
     if (!errHooksReady) errHooksReady = installEarlyErrorHooks();
     installDataManagerGuards();
     wrapGameSystemPrototype();
+    installEscapeCharacterGuards();
+    installSceneBootDataGate();
     return storageReady && errHooksReady && paramGuardReady;
   }
 

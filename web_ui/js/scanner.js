@@ -714,7 +714,8 @@ async function patchGame() {
       parts.push(`已無損原地更新 KiriKiri 封包：${res.stats.xp3_patched_in_place.join(", ")}（確保自訂啟動腳本的商業作 100% 載入繁體劇本）。`);
     }
     if (res.stats.patch_xp3) parts.push(`已生成 KiriKiri 多路徑繁體補丁封包：${res.stats.patch_xp3}（UTF-16LE BOM 編碼）。`);
-    if (res.stats.override_tjs_applied) parts.push(`已自動注入 Override.tjs／afterinit2.tjs 優先掛載與繁體字型覆寫（Microsoft JhengHei），防止商業作漏讀補丁或顯示口口亂碼。`);
+    if (res.stats.override_tjs_applied) parts.push(`已自動注入 Override.tjs／afterinit.tjs／afterinit2.tjs 優先掛載與繁體字型覆寫（Microsoft JhengHei），防止商業作漏讀補丁或顯示口口亂碼。`);
+    if (res.stats.cg_unlock_enabled) parts.push(`已啟用 KiriKiri 安全全開 CG／回想（遊戲內按 F8 切換全開／再按 F8 精確還原，共綁定 ${res.stats.cg_flags_detected || 0} 項靜態旗標＋執行期動態解鎖）。`);
     if (res.stats.tjs_locale_guards_patched > 0) parts.push(`已自動解除 ${res.stats.tjs_locale_guards_patched} 處 TJS 日文系統區碼檢查。`);
     if (res.stats.locale_launcher) {
       parts.push(`已建立免轉區啟動檔：${res.stats.locale_launcher}${res.stats.le_config ? `（含 ${res.stats.le_config}）` : ""}，可直接點上方「免轉區啟動」或雙擊該 .bat 開玩。`);

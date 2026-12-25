@@ -17,8 +17,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   buildKiriKiriTcFontOverrideTjs,
+  KIRIKIRI_AFTERINIT_TJS_NAME,
   KIRIKIRI_AFTERINIT2_TJS_NAME,
   KIRIKIRI_OVERRIDE_TJS_NAME,
+  KIRIKIRI_OVERRIDE2_TJS_NAME,
   patchTjsLocaleChecks,
   scanKiriKiriCgFlagsFromScripts,
   writeWindowsLocaleSupportFiles,
@@ -39,8 +41,16 @@ import {
 export type AdvEngine = 'KiriKiri' | 'TyranoScript' | 'RenPy' | 'Artemis';
 
 export const ADV_BACKUP_DIR_NAME = 'faptool_adv_backup';
-export const CURRENT_ADV_PATCH_VERSION = 2;
+export const CURRENT_ADV_PATCH_VERSION = 3;
 const ADV_MANIFEST_NAME = 'manifest.json';
+
+const KIRIKIRI_HOOK_TJS_NAMES = [
+  KIRIKIRI_OVERRIDE_TJS_NAME,
+  KIRIKIRI_OVERRIDE2_TJS_NAME,
+  KIRIKIRI_AFTERINIT_TJS_NAME,
+  KIRIKIRI_AFTERINIT2_TJS_NAME,
+] as const;
+const KIRIKIRI_HOOK_TJS_LOWER_SET = new Set(KIRIKIRI_HOOK_TJS_NAMES.map((n) => n.toLowerCase()));
 
 const HAS_TRANSLATABLE_CHAR =
   /[A-Za-z\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
@@ -2021,6 +2031,14 @@ function computeKiriKiriPatchAliases(
   return { aliases, subdirs: Array.from(subdirs) };
 }
 
+const FAPTOOL_TJS_HOOK_MARKER = '// FapTool Traditional Chinese Font, AutoPath Priority';
+
+function stripPreviousFapToolTjsHook(scriptText: string): string {
+  const idx = scriptText.indexOf(FAPTOOL_TJS_HOOK_MARKER);
+  if (idx < 0) return scriptText;
+  return scriptText.slice(0, idx).trimEnd();
+}
+
 function writeOrAppendLooseOverrideTjs(
   rootDir: string,
   relFilePath: string,
@@ -2035,9 +2053,10 @@ function writeOrAppendLooseOverrideTjs(
 
   if (existed && !wasCreatedByUs) {
     const origBuf = readOriginalLooseBuffer(rootDir, fullPath);
-    const origTxt = decodeScriptBuffer(origBuf).text;
+    const origTxt = stripPreviousFapToolTjsHook(decodeScriptBuffer(origBuf).text);
     if (createBackup) backupLooseFileOnce(rootDir, fullPath, manifest);
-    fs.writeFileSync(fullPath, encodeUtf16LeBom(`${origTxt.trimEnd()}\r\n\r\n${overrideContent}`));
+    const combined = origTxt ? `${origTxt}\r\n\r\n${overrideContent}` : overrideContent;
+    fs.writeFileSync(fullPath, encodeUtf16LeBom(combined));
     return;
   }
 
@@ -2232,11 +2251,16 @@ export function patchAdvGame(
     patchXp3Rel = choosePatchXp3RelName(root, existingManifest);
   }
 
-  let overrideBufForXp3: Buffer | null = null;
+  let hookBuffersForXp3: Map<string, Buffer> | null = null;
   if (applyLocaleFix && info.engine === 'KiriKiri') {
     const fapCreatedFullSet = new Set(manifest.createdFiles.map((rel) => path.resolve(root, rel)));
     const cgScanSources: Array<{ name: string; content: string }> = [];
+    const cgAssetNames: string[] = [];
     const seenCgSourceNames = new Set<string>();
+    // Track any original Override/Override2/afterinit/afterinit2.tjs inside unencrypted XP3s (by lowercase basename & entry path)
+    const existingXp3HookTextsByBase = new Map<string, string>();
+    const existingXp3HookEntriesByArchive = new Map<string, Array<{ entryName: string; origText: string }>>();
+
     const pushCgSource = (name: string, content: string) => {
       const norm = name.replace(/\\/g, '/').toLowerCase();
       if (seenCgSourceNames.has(norm)) return;
@@ -2274,6 +2298,15 @@ export function patchAdvGame(
           // ignore unreadable .ks
         }
       }
+      const looseImages = listFilesRecursive(
+        root,
+        4,
+        (_full, n) => /\.(?:png|jpg|jpeg|bmp|tlg|webp)$/i.test(n),
+      );
+      for (const imgPath of looseImages) {
+        if (cgAssetNames.length >= 2000) break;
+        cgAssetNames.push(path.relative(root, imgPath).replace(/\\/g, '/'));
+      }
     }
 
     // 1. Neutralize explicit Japanese-only Windows locale checks in loose .tjs files
@@ -2282,8 +2315,7 @@ export function patchAdvGame(
       4,
       (full, n) =>
         /\.tjs$/i.test(n) &&
-        n.toLowerCase() !== 'override.tjs' &&
-        n.toLowerCase() !== 'afterinit2.tjs' &&
+        !KIRIKIRI_HOOK_TJS_LOWER_SET.has(n.toLowerCase()) &&
         !fapCreatedFullSet.has(path.resolve(full)),
     );
     for (const tjsFile of looseTjsFiles) {
@@ -2311,12 +2343,15 @@ export function patchAdvGame(
     }
 
     // 2. Neutralize explicit Japanese-only Windows locale checks inside unencrypted .xp3 .tjs files
-    //    (and scan unencrypted .xp3 .ks/.tjs entries for CG/gallery flags, including system/cgmode.ks)
+    //    (and scan unencrypted .xp3 .ks/.tjs/image entries for CG/gallery flags, plus preserve existing Override/afterinit.tjs!)
     for (const xp3Path of info.unencryptedXp3Files) {
       const snap = xp3Snaps.get(path.resolve(xp3Path));
       const parsed = inspectXp3Archive(xp3Path, snap);
       if (!parsed.valid) continue;
       for (const entry of parsed.entries) {
+        if (enableCgUnlock && /\.(?:png|jpg|jpeg|bmp|tlg|webp)$/i.test(entry.name) && cgAssetNames.length < 2000) {
+          cgAssetNames.push(entry.name);
+        }
         const isTjs = /\.tjs$/i.test(entry.name);
         const isKs = /\.ks$/i.test(entry.name);
         if (!isTjs && !(enableCgUnlock && isKs)) continue;
@@ -2329,7 +2364,26 @@ export function patchAdvGame(
           pushCgSource(entry.name, text);
         }
         if (!isTjs) continue;
+
         const tjsRes = patchTjsLocaleChecks(text);
+        const baseLower = path.posix.basename(entry.name.replace(/\\/g, '/')).toLowerCase();
+        if (KIRIKIRI_HOOK_TJS_LOWER_SET.has(baseLower)) {
+          const cleanOrig = stripPreviousFapToolTjsHook(tjsRes.replacements > 0 ? tjsRes.patched : text);
+          if (cleanOrig && !existingXp3HookTextsByBase.has(baseLower)) {
+            existingXp3HookTextsByBase.set(baseLower, cleanOrig);
+          }
+          let listForXp3 = existingXp3HookEntriesByArchive.get(xp3Path);
+          if (!listForXp3) {
+            listForXp3 = [];
+            existingXp3HookEntriesByArchive.set(xp3Path, listForXp3);
+          }
+          listForXp3.push({ entryName: entry.name, origText: cleanOrig });
+          if (tjsRes.replacements > 0) {
+            tjsLocaleGuardsPatched += tjsRes.replacements;
+          }
+          continue;
+        }
+
         if (tjsRes.replacements > 0) {
           const encoded = encodeUtf16LeBom(tjsRes.patched);
           let mapForArchive = perXp3Overrides.get(xp3Path);
@@ -2361,46 +2415,84 @@ export function patchAdvGame(
       }
     }
 
-    const scannedCgFlags = enableCgUnlock ? scanKiriKiriCgFlagsFromScripts(cgScanSources) : [];
+    const scannedCgFlags = enableCgUnlock
+      ? scanKiriKiriCgFlagsFromScripts(cgScanSources, 1800, cgAssetNames)
+      : [];
     cgFlagsDetected = scannedCgFlags.length;
     const overrideText = buildKiriKiriTcFontOverrideTjs({
       autoPathMounts,
       enableCgUnlock,
       cgFlags: scannedCgFlags,
     });
-    overrideBufForXp3 = encodeUtf16LeBom(overrideText);
 
-    if (!hasEncryptedXp3 && patchXp3Rel) {
-      if (!xp3PatchEntries.has(KIRIKIRI_OVERRIDE_TJS_NAME)) {
-        xp3PatchEntries.set(KIRIKIRI_OVERRIDE_TJS_NAME, overrideBufForXp3);
+    const composeHookBuf = (hookFileName: string, explicitOrig?: string): Buffer => {
+      const orig =
+        explicitOrig !== undefined
+          ? explicitOrig
+          : existingXp3HookTextsByBase.get(hookFileName.toLowerCase()) || '';
+      const combined = orig ? `${orig}\r\n\r\n${overrideText}` : overrideText;
+      return encodeUtf16LeBom(combined);
+    };
+
+    hookBuffersForXp3 = new Map<string, Buffer>();
+    for (const hookName of KIRIKIRI_HOOK_TJS_NAMES) {
+      hookBuffersForXp3.set(hookName, composeHookBuf(hookName));
+    }
+
+    // Also update any pre-existing Override/afterinit.tjs entry at its exact archive path (e.g. system/afterinit.tjs)
+    for (const [xp3Path, hookEntries] of existingXp3HookEntriesByArchive.entries()) {
+      let mapForArchive = perXp3Overrides.get(xp3Path);
+      if (!mapForArchive) {
+        mapForArchive = new Map<string, Buffer>();
+        perXp3Overrides.set(xp3Path, mapForArchive);
       }
-      if (!xp3PatchEntries.has(KIRIKIRI_AFTERINIT2_TJS_NAME)) {
-        xp3PatchEntries.set(KIRIKIRI_AFTERINIT2_TJS_NAME, overrideBufForXp3);
+      for (const h of hookEntries) {
+        const buf = composeHookBuf(path.posix.basename(h.entryName.replace(/\\/g, '/')), h.origText);
+        mapForArchive.set(h.entryName, buf);
+        if (!hasEncryptedXp3) {
+          registerPatchXp3Aliases(h.entryName, buf);
+        }
       }
     }
 
-    // Always write loose <root>/Override.tjs & <root>/afterinit2.tjs so KiriKiri executes AutoPath +
-    // Traditional Chinese font hook regardless of whether startup.tjs reads from exePath or archive root.
-    writeOrAppendLooseOverrideTjs(root, KIRIKIRI_OVERRIDE_TJS_NAME, overrideText, createBackup, manifest);
-    writeOrAppendLooseOverrideTjs(root, KIRIKIRI_AFTERINIT2_TJS_NAME, overrideText, createBackup, manifest);
+    if (!hasEncryptedXp3 && patchXp3Rel) {
+      for (const [hookName, buf] of hookBuffersForXp3.entries()) {
+        if (!xp3PatchEntries.has(hookName)) {
+          xp3PatchEntries.set(hookName, buf);
+        }
+      }
+    }
+
+    // Write loose <root>/Override.tjs, Override2.tjs, afterinit.tjs, afterinit2.tjs (preserving any original loose file
+    // OR pre-existing XP3 hook script so loose files on exePath never shadow an unencrypted XP3's original afterinit.tjs!)
+    for (const hookName of KIRIKIRI_HOOK_TJS_NAMES) {
+      const xp3Orig = existingXp3HookTextsByBase.get(hookName.toLowerCase());
+      const looseFull = path.join(root, hookName);
+      const hasOrigLoose = fs.existsSync(looseFull) && !manifest.createdFiles.includes(hookName);
+      const contentForLoose =
+        !hasOrigLoose && xp3Orig ? `${xp3Orig}\r\n\r\n${overrideText}` : overrideText;
+      writeOrAppendLooseOverrideTjs(root, hookName, contentForLoose, createBackup, manifest);
+    }
     if (hasEncryptedXp3) {
-      writeOrAppendLooseOverrideTjs(
-        root,
-        `system/${KIRIKIRI_OVERRIDE_TJS_NAME}`,
-        overrideText,
-        createBackup,
-        manifest,
-      );
+      for (const hookName of KIRIKIRI_HOOK_TJS_NAMES) {
+        writeOrAppendLooseOverrideTjs(
+          root,
+          `system/${hookName}`,
+          overrideText,
+          createBackup,
+          manifest,
+        );
+      }
     }
     overrideTjsApplied = true;
   }
 
   // 4. Lossless in-place append-patching of unencrypted KiriKiri .xp3 archives (`data.xp3`, `scn.xp3`, etc.)
-  //    Guarantees 100% in-game translation loading even in commercial forks (Lilith / Black Lilith `LBK-*`)
+  //    Guarantees 100% in-game translation & F8 CG unlock loading even in commercial forks (Lilith / Black Lilith `LBK-*`)
   //    whose custom `startup.tjs` / `Initialize.tjs` ignores `patch.xp3` or mounts `scn.xp3` after `patch.xp3`.
   const xp3PatchedInPlace: string[] = [];
   if (info.engine === 'KiriKiri' && createBackup && !hasEncryptedXp3) {
-    if (overrideBufForXp3) {
+    if (hookBuffersForXp3) {
       const dataXp3 = info.unencryptedXp3Files.find(
         (p) => path.basename(p).toLowerCase() === 'data.xp3',
       );
@@ -2411,13 +2503,16 @@ export function patchAdvGame(
 
     for (const [xp3FullPath, overrides] of perXp3Overrides.entries()) {
       const isDataXp3 = path.basename(xp3FullPath).toLowerCase() === 'data.xp3';
-      const extraAdditions =
-        isDataXp3 && overrideBufForXp3
-          ? new Map<string, Buffer>([
-              [KIRIKIRI_OVERRIDE_TJS_NAME, overrideBufForXp3],
-              [KIRIKIRI_AFTERINIT2_TJS_NAME, overrideBufForXp3],
-            ])
-          : undefined;
+      let extraAdditions: Map<string, Buffer> | undefined;
+      if (isDataXp3 && hookBuffersForXp3) {
+        extraAdditions = new Map<string, Buffer>();
+        const existingLower = new Set(Array.from(overrides.keys()).map((k) => k.replace(/\\/g, '/').toLowerCase()));
+        for (const [hookName, buf] of hookBuffersForXp3.entries()) {
+          if (!existingLower.has(hookName.toLowerCase()) && !existingLower.has(`system/${hookName.toLowerCase()}`)) {
+            extraAdditions.set(hookName, buf);
+          }
+        }
+      }
       if (overrides.size === 0 && (!extraAdditions || extraAdditions.size === 0)) {
         continue;
       }
