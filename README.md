@@ -6,11 +6,12 @@
 
 ## 從 GitHub 直接下載使用（Windows 免安裝版）
 
-1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.10.14-win-x64-portable.zip`**。
+1. 開啟本倉庫右側的 **Releases** 頁面，下載最新版本 **`FapTool-v2.10.15-win-x64-portable.zip`**。
 2. 解壓縮至任意資料夾（例如 `D:\Tools\FapTool\`），直接雙擊 **`FapTool.exe`** 啟動。
 3. 系統匣常駐圖示與獨立工作台視窗會自動開啟，所有個人設定與金鑰皆存放於同目錄 `./data/` 內，不寫入系統登錄檔。
 
 ## 核心亮點
+- **ADV／WOLF 遠端串流首幀凍結修復、KiriKiri 控制代碼零 Token 過濾 & 無術語表 ADV 角色名自動鎖定（v2.10.15）**：徹底修復 Windows PowerShell 5.1 下因 `[Task]::Run([Action]{...})` 缺少獨立 PowerShell Runspace 導致擷取工作程序啟動後立刻以 `code 0` 結束、使 ADV 與 WOLF RPG 遠端畫面一直卡在「正在偵測遊戲視窗並傳回第一幀畫面...」選單的問題（改將背景 `stdin` 讀取執行緒、`RunLoop` 主擷取迴圈、`CreateToolhelp32Snapshot` 子程序樹與 `LEProc`/`LRProc` 追蹤、Borland 隱藏 `TApplication` 排除與啟動設定小視窗自動升級主視窗全面移入純編譯 C# `FapRemoteHost`，並加入 `no_window` 握手避免已開啟遊戲重複彈出「既に起動しています」與支援 WOLF Pro `GamePro.exe`）；全面升級 KiriKiri `.ks` 腳本語法剖析器，精準濾除 `[if exp="..."]\`、`[image ...]`、`[position ...]`、`[layopt ...]`、`[eval exp="..."]`、跨行未閉合 KAG 標籤、尾端 `\` 續行符與 TJS 運算式，大幅減少無效 Token 消耗並保護原始腳本代碼；同時強化無術語表 ADV 遊戲的角色名自動提取（涵蓋 `@nm`、`[name]`、`[chara_new]`、`[角色巨集]`、`【角色】`、`角色「台詞」`、對話敬稱與高頻片假名人名），搭配預設開啟的「翻譯前自動建立術語表」即可全劇固定角色譯名。
 - **非 MV/MZ 遠端串流 `ENAMETOOLONG`／黑屏修復 & ADV 小說 PDF 純淨繁體書冊排版（v2.10.14）**：徹底解決 Windows 主機啟動非 MV/MZ 遠端串流（KiriKiri／WOLF RPG／Ren'Py／Artemis）時因 PowerShell `-EncodedCommand` 超過 32KB 命令列上限導致 `spawn ENAMETOOLONG` 失敗的問題（改採暫存 UTF-8-BOM `.ps1` `-File` 執行與自動清理），並升級 `QueryFullProcessImageName` 跨 32/64 位元與 NTFS Junction 視窗比對、Direct3D／OpenGL `PrintWindow` 全黑畫面自動切換 `CopyFromScreen` 擷取、`AttachThreadInput` 可靠前景喚醒、重連幀序號重置，以及 TyranoScript／Unity WebGL `<canvas>` 鍵盤派發；同時全面重構 ADV 小說 PDF 排版與語句過濾——自動剔除未翻譯日文殘留句／標籤標題／角色名與多字平假名原句、支援書名與多段 `[r]` 分行譯文自動合併順暢段落，並升級為移除內部檔名雜訊、獨立角色名標頭（連續同角色自動去重且防頁底孤行）、齊整引號懸掛縮排與點狀目錄引導線的精裝 B5 輕小說版面。
 - **ADV 小說 PDF 亂碼徹底修復 & 全引擎一致遠端遊玩串流（v2.10.13）**：徹底修復 ADV 小說 PDF 出現亂碼、豆腐塊與劇本巨集外洩問題——改用靜態 TrueType（`glyf` 輪廓，優先離線系統 `msjh.ttc`／`kaiu.ttf`／`PingFang.ttc` 或自動快取靜態 `LXGWWenKaiTC-Regular.ttf`）搭配完整嵌入（`subset: false`）徹底繞過 `pdf-lib`/`fontkit` 對 CID-CFF `.otf` 與 CJK 子集化的缺字毀損，並完整過濾 KiriKiri `[macro]..[endmacro]` 定義、`anim*.ks` 動畫腳本與尾端 `\` 續行標籤；同時全面開放 **KiriKiri、WOLF RPG、Ren'Py、Artemis、TyranoScript、Unity WebGL** 與 RPG Maker MV/MZ 一致的跨裝置遠端遊玩，透過內建 Windows 零依賴原生視窗串流與鍵鼠／觸控／虛擬手把轉發，所有遊戲在書庫、`/lan/` 與 `/play/:gid/` 皆具備一致的「遠端遊玩」、「手機 QR」、左上角 `Q` 懸浮選單、虛擬手把、倍速／快轉、通用存檔檢視與一鍵雲端備份、全螢幕與小說 PDF 快捷閱讀。
 - **ADV 遊戲（KiriKiri／TyranoScript／Ren'Py／Artemis）劇本自動整理輸出繁體小說 PDF（v2.10.12）**：支援將已翻譯的 ADV 劇本（含 KiriKiri `.ks` 散檔與 `.xp3`／`patch.xp3` 多封包優先覆寫去重）自動過濾系統設定巨集、依章節時序重組並識別角色名稱（支援 `@nm`、`[name]`、`#角色`、`【角色】`、Ren'Py `Character` 與 Artemis `name`）、合併跨行台詞、標示分岐選項並徹底清除 `[l][r][p][ruby]` 等引擎控制碼，排版為附封面、精確頁碼目錄、頁首章節與禁則換行的 **B5 文庫本繁體小說 PDF（`<遊戲名稱>_繁體小說.pdf`）** 直接存放於遊戲資料夾下；工作台預設開啟「自動小說 PDF」（ADV 翻譯或批量潤色完成即自動生成），亦於工作台、ADV 引擎橫幅與遊戲書庫提供一鍵「輸出小說 PDF」按鈕，已翻譯完成的遊戲免重翻即可秒速產出。

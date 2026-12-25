@@ -1636,11 +1636,11 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.10.14 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v2.10.15 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.10.14');
-  assert.equal(APP_VERSION, '2.10.14');
+  assert.equal(pkg.version, '2.10.15');
+  assert.equal(APP_VERSION, '2.10.15');
   assert.equal(RUNTIME_VERSION, '2');
 
   const webUi = readModularWebUi();
@@ -8206,6 +8206,171 @@ test('v2.10.13 ADV Novel PDF TrueType glyf/no-subset + KAG macro/anim filter fix
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 15, retryDelay: 120 });
   }
 });
+
+test('KiriKiri pure code/macro tag filtering, glossary-less ADV character name extraction, and PS 5.1 remote stream first-frame fix', async () => {
+  const { extractAdvEntries, extractAdvTerms, patchAdvGame } = await import('./advParser');
+  const { findPrimaryGameExe } = await import('./localeFixer');
+  const { AUTO_GLOSSARY_PROMPT } = await import('./prompts');
+  const { RemoteDesktopStreamManager, encodeNativeWorkerCommandLine } = await import('./remoteDesktopStream');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-kr-filter-rds-'));
+  try {
+    // 1. KiriKiri code/macro filtering: zero tokens wasted on [if], [image], [position], [layopt], [eval], multi-line tags, or trailing \
+    const krDir = path.join(tmpRoot, 'KrMacroHeavyGame');
+    fs.mkdirSync(path.join(krDir, 'scenario'), { recursive: true });
+    fs.writeFileSync(path.join(krDir, 'Config.tjs'), ';System.title = "対魔忍テスト";\r\n', 'utf8');
+    fs.writeFileSync(
+      path.join(krDir, 'scenario', '00_macros_and_story.ks'),
+      [
+        '*init_macros',
+        '[iscript]tf.inline_one_liner = 1;[endscript]',
+        '[macro name="belt_draw"]',
+        ' [if exp="f.al_center==\'\'"]\\',
+        '[image layer=9 storage=&f.obi_bmp2 left=0 top=&f.belt2_y visible=true]',
+        '[image layer=10 page=fore storage=&f.ini_belt]\\',
+        '[position layer=message1 frame="me_sel.bmp" left=80 top=200 marginl=16 margint=12]',
+        '[layopt layer=9 page=fore left=&tf.obi2_x top=&f.belt2_y opacity=255]',
+        '[if exp="typeof(global.zoomrot_object) == \'undefined\'"]\\',
+        '[eval exp="tf.m = f.arr[0] + 1"]',
+        '[endif]\\',
+        '[endmacro]',
+        '[position layer=message0',
+        '  frame="msg_win.png"',
+        '  left=40 top=420',
+        '  marginl=24 margint=16]',
+        '[eval exp="',
+        '  tf.multiline_code = \'not dialogue\';',
+        '  f.counter = 42;',
+        '"]',
+        '[glink color="black" text="&f.dynamic_choice_var" target="*dyn"]',
+        '*scene_01',
+        '@nm t="ユキカゼ"',
+        '[vo s="yk_001"][face st="真剣"]「凛子先輩、あそこにイングリッドがいるわ！」[plc][p]\\',
+        '[name text="秋山凛子"]',
+        '「ええ、ユキカゼちゃん、慎重にいきましょう。」[p]',
+        '[紅]',
+        '【アサギ／さくら】「準備は完了よ、イングリッドを止めましょう！」[p]',
+        'タツヤ「桐生先輩から連絡が入ったぞ。」[p]',
+        'タツヤ「桐生先輩の作戦通りに動こう、イングリッドは強い。」[p]',
+        '「ユキカゼさん、右翼を頼みます！」[p]',
+        '[glink color="pink" text="突入する" target="*go"]',
+      ].join('\r\n'),
+      'utf8',
+    );
+
+    const entries = extractAdvEntries(krDir);
+    const texts = entries.map((e) => e.text);
+
+    // Every single KAG control tag / macro / TJS expression line MUST be filtered out
+    for (const forbidden of [
+      'f.al_center',
+      'obi_bmp2',
+      'ini_belt',
+      'me_sel.bmp',
+      'layopt',
+      'zoomrot_object',
+      'tf.m',
+      'msg_win.png',
+      'multiline_code',
+      'dynamic_choice_var',
+      '[紅]',
+      'vo s=',
+    ]) {
+      assert.equal(
+        texts.some((t) => t.includes(forbidden)),
+        false,
+        `KAG code fragment "${forbidden}" must NOT be extracted for translation`,
+      );
+    }
+
+    // Real dialogue and static choice buttons MUST be cleanly extracted with outer tags peeled
+    assert.deepEqual(texts, [
+      '「凛子先輩、あそこにイングリッドがいるわ！」',
+      '「ええ、ユキカゼちゃん、慎重にいきましょう。」',
+      '【アサギ／さくら】「準備は完了よ、イングリッドを止めましょう！」',
+      'タツヤ「桐生先輩から連絡が入ったぞ。」',
+      'タツヤ「桐生先輩の作戦通りに動こう、イングリッドは強い。」',
+      '「ユキカゼさん、右翼を頼みます！」',
+      '突入する',
+    ]);
+
+    // Patching preserves all original KAG tags, trailing backslashes, and multi-line tags byte-accurately
+    const patchRes = patchAdvGame(
+      krDir,
+      {
+        '「凛子先輩、あそこにイングリッドがいるわ！」': '「凜子學姊，英格麗德在那裡！」',
+        突入する: '突入作戰',
+      },
+      { applyLocaleFix: false },
+    );
+    assert.equal(patchRes.strings_replaced, 2);
+    const patchedKs = Buffer.from(
+      fs.readFileSync(path.join(krDir, 'scenario', '00_macros_and_story.ks')).subarray(2),
+    ).toString('utf16le');
+    assert.ok(patchedKs.includes('[vo s="yk_001"][face st="真剣"]「凜子學姊，英格麗德在那裡！」[plc][p]\\'));
+    assert.ok(patchedKs.includes('[if exp="f.al_center==\'\'"]\\'));
+    assert.ok(patchedKs.includes('[glink color="pink" text="突入作戰" target="*go"]'));
+
+    // 2. Glossary-less ADV character name extraction covers @nm, [name], [CJK macro], 【A／B】, Name「...」, honorifics, and recurring Katakana
+    const terms = extractAdvTerms(krDir, 100);
+    for (const expectedName of ['ユキカゼ', '秋山凛子', '紅', 'アサギ', 'さくら', 'タツヤ', '凛子', '桐生', 'イングリッド']) {
+      assert.ok(terms.includes(expectedName), `extractAdvTerms must extract ADV character name "${expectedName}" (got: ${terms.join(', ')})`);
+    }
+    assert.ok(AUTO_GLOSSARY_PROMPT.includes('ADV'), 'AUTO_GLOSSARY_PROMPT must explicitly guide ADV character name locking');
+
+    // 3. Windows remote stream first-frame freeze regression checks:
+    // - No PowerShell `[Task]::Run([Action]` (crashes immediately in PS 5.1 with "no Runspace available", exiting with code 0)
+    // - No `System.Web.Extensions` dependency
+    // - Unexpected worker exit with code 0 while running sets phase === 'error' instead of silently hanging in 'idle'
+    // - WOLF RPG v3.1-v3.5 `GamePro.exe` is prioritized by findPrimaryGameExe
+    const rdsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src', 'lib', 'remoteDesktopStream.ts'), 'utf8');
+    assert.equal(rdsSrc.includes('Task]::Run'), false, 'Must NEVER use PowerShell [Task]::Run([Action]{...}) which crashes without a PS Runspace');
+    assert.equal(rdsSrc.includes('-AssemblyName System.Web.Extensions'), false, 'Must not load legacy System.Web.Extensions assembly');
+    assert.ok(rdsSrc.includes('FapRemoteHost]::RunLoop'), 'Must run capture & stdin reader inside compiled C# FapRemoteHost.RunLoop');
+    assert.ok(rdsSrc.includes('CreateToolhelp32Snapshot'), 'Must track child game windows spawned by LEProc/LRProc/launchers');
+
+    assert.equal(encodeNativeWorkerCommandLine({ type: 'click', x: 0.25, y: 0.75, button: 'left' }), 'click\t0.2500\t0.7500\tleft\t0');
+    assert.equal(encodeNativeWorkerCommandLine({ type: 'key_tap', vk: 13 }), 'key_tap\t13');
+    assert.equal(encodeNativeWorkerCommandLine({ type: 'set_quality', fps: 20, quality: 75, maxWidth: 1280 }), 'set_quality\t20\t75\t1280');
+
+    const wolfProDir = path.join(tmpRoot, 'WolfProWork');
+    fs.mkdirSync(wolfProDir, { recursive: true });
+    fs.writeFileSync(path.join(wolfProDir, 'Config.exe'), 'MZ', 'utf8');
+    fs.writeFileSync(path.join(wolfProDir, 'GamePro.exe'), 'MZ', 'utf8');
+    assert.equal(path.basename(findPrimaryGameExe(wolfProDir) || ''), 'GamePro.exe');
+
+    // Simulate a worker that exits unexpectedly with code 0 before emitting any frame -> must report 'error', never silent 'idle'
+    let triggerUnexpectedZeroExit: (() => void) | null = null;
+    const mgr = new RemoteDesktopStreamManager({
+      toolsDir: path.join(tmpRoot, 'tools'),
+      platformOverride: 'win32',
+      workerFactory: (wOpts) => {
+        triggerUnexpectedZeroExit = () => wOpts.onExit(0, '');
+        wOpts.onStatus('waiting_window', 'waiting');
+        return {
+          sendCommand: () => {},
+          kill: () => {},
+        };
+      },
+    });
+    await mgr.startSession({
+      gameId: 'wolfpro1',
+      gameDir: wolfProDir,
+      engine: 'WolfRPG',
+      gameTitle: 'WolfPro Demo',
+    });
+    assert.ok(triggerUnexpectedZeroExit);
+    (triggerUnexpectedZeroExit as () => void)();
+    const afterCrash = mgr.getStatus('wolfpro1');
+    assert.equal(afterCrash.running, false);
+    assert.equal(afterCrash.phase, 'error');
+    assert.ok(afterCrash.error.length > 0);
+    mgr.shutdown();
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
 
 
 

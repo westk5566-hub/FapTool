@@ -1271,9 +1271,11 @@ function renderUnifiedRemotePlayShellHtml(
       if (btnRetry) {
         btnRetry.addEventListener("click", function () { startRemoteHostStream(); });
       }
+      var manualHostClosed = false;
       var btnCloseHost = document.getElementById("btn-act-close-host");
       if (btnCloseHost) {
         btnCloseHost.addEventListener("click", function () {
+          manualHostClosed = true;
           postRemote("/stop", { close_game: true }).then(function () {
             panel.classList.remove("open");
             setOverlayState(true, "已關閉主機遊戲視窗並停止遠端串流。");
@@ -1371,6 +1373,7 @@ function renderUnifiedRemotePlayShellHtml(
 
       var pollStarted = false;
       function startRemoteHostStream() {
+        manualHostClosed = false;
         lastSeq = 0;
         setOverlayState(true, "正在主機電腦免轉區啟動遊戲並建立遠端畫面串流...");
         postRemote("/start", { fps: 15, quality: 68, maxWidth: 960 })
@@ -1395,7 +1398,7 @@ function renderUnifiedRemotePlayShellHtml(
           });
       }
 
-      // Periodically refresh stream & save metadata every 5s
+      // Refresh stream & save metadata every 2.5s so waiting progress & any host errors surface promptly
       var metaTimer = setInterval(function () {
         if (streamStopped || document.visibilityState !== "visible") return;
         fetch(API_BASE + "/status", { credentials: "same-origin", cache: "no-store" })
@@ -1407,15 +1410,15 @@ function renderUnifiedRemotePlayShellHtml(
               pollStarted = true;
               pollNextFrameLoop();
             }
-            if (st.running && st.phase !== "streaming" && st.detail && overlay && overlay.classList.contains("visible")) {
+            if (st.running && st.phase !== "streaming" && !st.has_frame && st.detail && overlay && overlay.classList.contains("visible")) {
               setOverlayState(true, st.detail);
             }
-            if (!st.running && st.phase === "error" && st.error) {
-              setOverlayState(true, "主機串流中斷：" + st.error);
+            if (!st.running && !manualHostClosed && st.platform_supported) {
+              setOverlayState(true, st.error ? ("主機串流中斷：" + st.error) : "主機畫面擷取已停止，請點擊下方「啟動／重新連線」。");
             }
           })
           .catch(function () {});
-      }, 5000);
+      }, 2500);
 
       window.addEventListener("beforeunload", function () {
         streamStopped = true;

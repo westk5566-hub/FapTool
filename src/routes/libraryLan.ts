@@ -599,6 +599,7 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
           gameId: gid,
           gameDir: game.game_dir,
           engine: game.engine,
+          gameTitle: game.title,
           quality: {
             fps: req.body?.fps !== undefined ? Number(req.body.fps) : undefined,
             quality: req.body?.quality !== undefined ? Number(req.body.quality) : undefined,

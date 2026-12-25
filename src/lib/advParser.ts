@@ -692,8 +692,156 @@ function isReasonableAdvText(text: string): boolean {
 // KiriKiri / TyranoScript (.ks) Parser & Patcher
 // ---------------------------------------------------------------------------
 
-const KS_OUTER_CONTROL_TAG_RE =
-  /^\[(?:l|r|p|cm|er|ct|np|wt|lr|pcm|plc|resetfont|resetstyle|nowait|endnowait|indent|endindent|endlink|wait\b[^\]]*|font\b[^\]]*|style\b[^\]]*|link\b[^\]]*|ruby\s+text=[^\]]*|endruby|playse\b[^\]]*|stopse\b[^\]]*|voice\b[^\]]*)\]/i;
+/**
+ * Inline KAG tags that render directly inside prose/dialogue and must remain attached to `core`
+ * when adjacent to human dialogue text (e.g. `[ruby text="せいし"]精子[endruby]`).
+ * Note: lines consisting *only* of these tags with zero human text outside tags are still skipped.
+ */
+const KS_INLINE_CONTENT_TAGS = new Set(['ruby', 'endruby', 'emb', 'ch', 'graph']);
+
+interface KsLineToken {
+  type: 'ascii_tag' | 'unclosed_ascii_tag' | 'text';
+  raw: string;
+  tagName?: string;
+  endQuote?: '"' | "'" | null;
+}
+
+/**
+ * Quote-aware left-to-right KAG3/TyranoScript `.ks` line tokenizer.
+ * Cleanly separates `[tag attr="...[inner]..." exp="f.a == ''"]` and unclosed multi-line KAG tags
+ * from real human dialogue text without breaking on `]` inside string literals or `\` continuations.
+ */
+export function tokenizeKsLineSegments(s: string): KsLineToken[] {
+  const tokens: KsLineToken[] = [];
+  let textBuf = '';
+  let i = 0;
+
+  const flushText = () => {
+    if (textBuf) {
+      tokens.push({ type: 'text', raw: textBuf });
+      textBuf = '';
+    }
+  };
+
+  while (i < s.length) {
+    if (s[i] === '[' && s[i + 1] === '[') {
+      textBuf += '[[';
+      i += 2;
+      continue;
+    }
+    if (s[i] === '[') {
+      const rest = s.slice(i + 1);
+      const m = /^(\/?[A-Za-z_][A-Za-z0-9_.:-]*)(?=$|[\s\]\/])/.exec(rest);
+      if (m) {
+        flushText();
+        let quote: '"' | "'" | null = null;
+        let j = i + 1 + m[1].length;
+        let closedAt = -1;
+        while (j < s.length) {
+          const ch = s[j];
+          if (quote) {
+            if (ch === '\\' && j + 1 < s.length) {
+              j += 2;
+              continue;
+            }
+            if (ch === quote) {
+              quote = null;
+            }
+            j++;
+            continue;
+          }
+          if (ch === '"' || ch === "'") {
+            quote = ch;
+            j++;
+            continue;
+          }
+          if (ch === ']') {
+            closedAt = j;
+            break;
+          }
+          j++;
+        }
+        const cleanTagName = m[1].replace(/^\//, '').toLowerCase();
+        if (closedAt !== -1) {
+          tokens.push({
+            type: 'ascii_tag',
+            raw: s.slice(i, closedAt + 1),
+            tagName: cleanTagName,
+          });
+          i = closedAt + 1;
+          continue;
+        }
+        tokens.push({
+          type: 'unclosed_ascii_tag',
+          raw: s.slice(i),
+          tagName: cleanTagName,
+          endQuote: quote,
+        });
+        i = s.length;
+        break;
+      }
+    }
+    textBuf += s[i];
+    i++;
+  }
+  flushText();
+  return tokens;
+}
+
+/**
+ * Detects pure KAG attribute / TJS expression / macro parameter fragments that contain no
+ * Japanese/CJK/Hangul prose (e.g. `storage=&f.obi_bmp2 left=0`, `tf.m = 1`, `typeof(global.x) == 'undefined'`).
+ */
+function looksLikeKsOrTjsCodeFragment(plainText: string): boolean {
+  const trimmed = plainText.trim();
+  if (!trimmed) return true;
+  if (/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/.test(trimmed)) {
+    return false;
+  }
+  if (/\b[A-Za-z_][A-Za-z0-9_.:-]*\s*=[^=]/.test(trimmed)) return true;
+  if (/(?:==|!=|<=|>=|&&|\|\||=>|\+\+|--)/.test(trimmed)) return true;
+  if (/(?:^|[\s(])(?:&|%|\$)(?:f|sf|tf|mp|kag|global|[A-Za-z_][A-Za-z0-9_]*)\b/.test(trimmed)) return true;
+  if (/\b(?:f|sf|tf|mp|kag|global|System|Scripts|Storages|Plugins|Window|Layer|typeof)\s*[.(]/.test(trimmed)) {
+    return true;
+  }
+  if (/[\]{};\\]$/.test(trimmed)) return true;
+  if (/^(?:true|false|null|undefined|void|return|break|continue|if|else|elsif|endif)$/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+function scanMultilineKsTagClose(
+  line: string,
+  initialQuote: '"' | "'" | null,
+): { closed: boolean; closeIdx: number; endQuote: '"' | "'" | null } {
+  let quote = initialQuote;
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < line.length) {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i++;
+      continue;
+    }
+    if (ch === ']') {
+      return { closed: true, closeIdx: i, endQuote: null };
+    }
+    i++;
+  }
+  return { closed: false, closeIdx: -1, endQuote: quote };
+}
 
 const KS_GLINK_RE = /^(\s*(?:@glink\b|\[glink\b))([^\r\n]*)/i;
 const KS_GLINK_TEXT_ATTR_RE = /(\btext\s*=\s*)(["'])((?:\\.|(?!\2).)*)\2/i;
@@ -727,42 +875,114 @@ export function splitKsTextLine(rawLine: string): { prefix: string; core: string
   // TyranoScript #SpeakerName
   if (body.startsWith('#')) {
     const sp = body.slice(1).trim();
-    if (!sp || !HAS_TRANSLATABLE_CHAR.test(sp)) return null;
+    if (!sp || !HAS_TRANSLATABLE_CHAR.test(sp) || /^[?？\-―—_.\s]+$/.test(sp)) return null;
     return { prefix: `${trimmedStart}#`, core: sp, suffix: trimmedEnd };
   }
 
-  // Skip comment (; or //), label (*), or pure command (@)
+  // Skip comment (; or //), label (*), or pure @ command
   if (body.startsWith(';') || body.startsWith('//') || body.startsWith('*') || body.startsWith('@')) {
+    return null;
+  }
+
+  // Skip standalone single-bracket KAG custom macro calls (including Japanese character macros like `[雪風]`)
+  if (/^\[[^\[\]\r\n]+\][ \t]*\\?$/.test(body)) {
     return null;
   }
 
   let prefix = trimmedStart;
   let suffix = trimmedEnd;
 
-  // Peel leading outer structural/wait tags like [cm], [link ...], [font ...]
-  while (body.startsWith('[')) {
-    const m = KS_OUTER_CONTROL_TAG_RE.exec(body);
-    if (!m) break;
-    // Never peel [ruby ...] if it wraps inline furigana around kanji
-    if (/^\[ruby\b/i.test(m[0])) break;
-    prefix += m[0];
-    body = body.slice(m[0].length);
-  }
-
-  // Peel trailing outer structural/wait tags like [l][r], [p], [endlink], [resetfont]
-  while (body.endsWith(']')) {
-    const openIdx = body.lastIndexOf('[');
-    if (openIdx < 0) break;
-    const tail = body.slice(openIdx);
-    if (!KS_OUTER_CONTROL_TAG_RE.test(tail) || /^\[endruby\]/i.test(tail)) {
-      break;
+  // Peel trailing KAG line-continuation backslash `\` (e.g. `[if exp="f.al_center==''"]\` or `台詞[p]\`)
+  if (body.endsWith('\\') && !body.endsWith('\\\\')) {
+    suffix = `\\${suffix}`;
+    body = body.slice(0, -1);
+    const trailingWs = body.match(/[ \t]+$/);
+    if (trailingWs) {
+      suffix = `${trailingWs[0]}${suffix}`;
+      body = body.slice(0, -trailingWs[0].length);
     }
-    suffix = tail + suffix;
-    body = body.slice(0, openIdx);
+  }
+  if (!body) return null;
+
+  const tokens = tokenizeKsLineSegments(body);
+  let startIdx = 0;
+  let endIdx = tokens.length;
+
+  // Peel all leading non-inline KAG tags (e.g. `[cm]`, `[if ...]`, `[image ...]`, `[position ...]`, `[layopt ...]`, `[eval ...]`)
+  while (startIdx < endIdx) {
+    const tok = tokens[startIdx];
+    if (
+      (tok.type === 'ascii_tag' || tok.type === 'unclosed_ascii_tag') &&
+      !KS_INLINE_CONTENT_TAGS.has(tok.tagName || '')
+    ) {
+      prefix += tok.raw;
+      startIdx++;
+      while (
+        startIdx < endIdx &&
+        tokens[startIdx].type === 'text' &&
+        /^[ \t]+$/.test(tokens[startIdx].raw) &&
+        startIdx + 1 <= endIdx &&
+        (startIdx + 1 === endIdx || tokens[startIdx + 1].type !== 'text')
+      ) {
+        prefix += tokens[startIdx].raw;
+        startIdx++;
+      }
+      continue;
+    }
+    break;
   }
 
-  if (!body || !isReasonableAdvText(body)) return null;
-  return { prefix, core: body, suffix };
+  // Peel all trailing non-inline KAG tags (e.g. `[l][r]`, `[p]`, `[plc]`, `[endlink]`, `[resetfont]`, `[endif]`)
+  while (endIdx > startIdx) {
+    const tok = tokens[endIdx - 1];
+    if (
+      (tok.type === 'ascii_tag' || tok.type === 'unclosed_ascii_tag') &&
+      !KS_INLINE_CONTENT_TAGS.has(tok.tagName || '')
+    ) {
+      suffix = tok.raw + suffix;
+      endIdx--;
+      while (
+        endIdx > startIdx &&
+        tokens[endIdx - 1].type === 'text' &&
+        /^[ \t]+$/.test(tokens[endIdx - 1].raw) &&
+        endIdx - 1 > startIdx &&
+        tokens[endIdx - 2].type !== 'text'
+      ) {
+        suffix = tokens[endIdx - 1].raw + suffix;
+        endIdx--;
+      }
+      continue;
+    }
+    break;
+  }
+
+  if (startIdx >= endIdx) return null;
+
+  const midTokens = tokens.slice(startIdx, endIdx);
+  // Require real human text outside KAG tags (prevents pure `[emb exp="f.x"]` or `[if ...][eval ...]` lines from burning tokens)
+  const plainHumanText = midTokens
+    .filter((t) => t.type === 'text')
+    .map((t) => t.raw)
+    .join('')
+    .trim();
+  if (!plainHumanText || looksLikeKsOrTjsCodeFragment(plainHumanText)) {
+    return null;
+  }
+
+  let core = midTokens.map((t) => t.raw).join('');
+  const leadSpace = core.match(/^[ \t]+/)?.[0] ?? '';
+  if (leadSpace) {
+    prefix += leadSpace;
+    core = core.slice(leadSpace.length);
+  }
+  const tailSpace = core.match(/[ \t]+$/)?.[0] ?? '';
+  if (tailSpace) {
+    suffix = tailSpace + suffix;
+    core = core.slice(0, core.length - tailSpace.length);
+  }
+
+  if (!core || !isReasonableAdvText(core)) return null;
+  return { prefix, core, suffix };
 }
 
 function processKsContent(
@@ -774,18 +994,23 @@ function processKsContent(
   const lines = content.split(/\r?\n/);
   const outLines: string[] = [];
   let inCodeBlock = false;
+  let inMultilineTag = false;
+  let multilineQuote: '"' | "'" | null = null;
+  let multilineLineCount = 0;
   let replacements = 0;
 
   for (const line of lines) {
     const trimmed = line.trim();
     const low = trimmed.toLowerCase();
 
-    if (/^(?:\[iscript\]|@iscript\b|\[html\]|@html\b)/.test(low)) {
-      inCodeBlock = true;
+    if (/^(?:\[iscript\b|@iscript\b|\[html\b|@html\b)/.test(low)) {
+      if (!/(?:\[endscript\b|@endscript\b|\[endhtml\b|@endhtml\b)/.test(low)) {
+        inCodeBlock = true;
+      }
       outLines.push(line);
       continue;
     }
-    if (/^(?:\[endscript\]|@endscript\b|\[endhtml\]|@endhtml\b)/.test(low)) {
+    if (/^(?:\[endscript\b|@endscript\b|\[endhtml\b|@endhtml\b)/.test(low)) {
       inCodeBlock = false;
       outLines.push(line);
       continue;
@@ -795,11 +1020,64 @@ function processKsContent(
       continue;
     }
 
+    // Track continuation lines of multi-line KAG tags (e.g. `[position layer=message1\n left=80 top=200]`)
+    if (inMultilineTag) {
+      if (trimmed.startsWith('*') && multilineQuote === null) {
+        inMultilineTag = false;
+        multilineLineCount = 0;
+      } else {
+        const closed = scanMultilineKsTagClose(line, multilineQuote);
+        if (!closed.closed) {
+          multilineQuote = closed.endQuote;
+          multilineLineCount++;
+          if (multilineLineCount > 50) {
+            inMultilineTag = false;
+            multilineQuote = null;
+            multilineLineCount = 0;
+          }
+          outLines.push(line);
+          continue;
+        }
+        inMultilineTag = false;
+        multilineQuote = null;
+        multilineLineCount = 0;
+        const head = line.slice(0, closed.closeIdx + 1);
+        const rest = line.slice(closed.closeIdx + 1);
+        const restParts = splitKsTextLine(rest);
+        if (!restParts) {
+          outLines.push(line);
+          continue;
+        }
+        if (onEntry) {
+          onEntry(restParts.core, classifyAdvText(restParts.core, 'dialogue'), false);
+        }
+        if (translations) {
+          const tr = translations.get(restParts.core);
+          if (tr && tr.trim() && tr !== restParts.core) {
+            const safeTr = sanitizeKsTranslatedBrackets(tr.replace(/\r?\n/g, '[r]'), restParts.core);
+            outLines.push(`${head}${restParts.prefix}${safeTr}${restParts.suffix}`);
+            replacements++;
+            continue;
+          }
+        }
+        outLines.push(line);
+        continue;
+      }
+    }
+
     // Choice button: [glink ... text="..."] or @glink ... text="..."
     const gm = KS_GLINK_RE.exec(line);
     if (gm) {
       const tm = KS_GLINK_TEXT_ATTR_RE.exec(gm[2]);
-      if (tm && tm[3] && isReasonableAdvText(tm[3])) {
+      const rawChoice = tm?.[3]?.trim() ?? '';
+      if (
+        tm &&
+        rawChoice &&
+        !rawChoice.startsWith('&') &&
+        !rawChoice.startsWith('%') &&
+        !looksLikeKsOrTjsCodeFragment(rawChoice) &&
+        isReasonableAdvText(tm[3])
+      ) {
         const choiceText = tm[3];
         if (onEntry) {
           onEntry(choiceText, classifyAdvText(choiceText, 'ui'), false);
@@ -820,6 +1098,23 @@ function processKsContent(
       }
       outLines.push(line);
       continue;
+    }
+
+    // Detect start of an unclosed multi-line KAG tag (e.g. `[position layer=message1\n frame="me_sel.bmp"...]`)
+    if (trimmed.startsWith('[') && !trimmed.startsWith('[[')) {
+      const checkBody = trimmed.endsWith('\\') && !trimmed.endsWith('\\\\') ? trimmed.slice(0, -1) : trimmed;
+      const lineToks = tokenizeKsLineSegments(checkBody);
+      const lastTok = lineToks[lineToks.length - 1];
+      const hasHumanBefore = lineToks.some(
+        (t) => t.type === 'text' && HAS_JAPANESE_CHAR.test(t.raw),
+      );
+      if (lastTok && lastTok.type === 'unclosed_ascii_tag' && !hasHumanBefore) {
+        inMultilineTag = true;
+        multilineQuote = lastTok.endQuote ?? null;
+        multilineLineCount = 1;
+        outLines.push(line);
+        continue;
+      }
     }
 
     const parts = splitKsTextLine(line);
@@ -1245,25 +1540,381 @@ export function extractAdvEntries(gameDir: string): TextEntry[] {
   return entries;
 }
 
+const KS_SPEAKER_CMD_RE =
+  /^(?:@|\[)(nm|name|chname|charaname|chara_name|chara_ptext|chara_new|cn|speaker|talk|dispname|voicename)\b([^\r\n\]]*)/i;
+
+const KS_NON_SPEAKER_CJK_MACROS = new Set([
+  '背景',
+  '暗転',
+  '白転',
+  '消去',
+  '効果音',
+  '振動',
+  '画面揺れ',
+  '揺れ',
+  '回想',
+  '選択肢',
+  '改頁',
+  '改行',
+  '待機',
+  '演出',
+  '立ち絵',
+  'イベント',
+]);
+
+const JP_NON_NAME_PREFIX_WORDS = new Set([
+  'すると',
+  'そして',
+  'しかし',
+  'だが',
+  'けれど',
+  'けれども',
+  '突然',
+  '一方',
+  'やがて',
+  'だから',
+  'それに',
+  'ただ',
+  'また',
+  'なお',
+  'ちなみに',
+  'もっとも',
+  'つまり',
+  '結局',
+  '翌日',
+  '翌朝',
+  'その時',
+  'そのとき',
+  '俺',
+  '私',
+  '僕',
+  'あたし',
+  'わたし',
+  'わし',
+  'うち',
+  '自分',
+  '彼女',
+  '彼',
+  '男',
+  '女',
+  '少女',
+  '少年',
+  '声',
+  '誰か',
+  '全員',
+  '二人',
+]);
+
+const JP_GENERIC_HONORIFIC_BASES = new Set([
+  '皆',
+  'みな',
+  'お客',
+  '奥',
+  '旦那',
+  'お父',
+  'お母',
+  'お兄',
+  'お姉',
+  'おじ',
+  'おば',
+  'お嬢',
+  'ご主人',
+  '主人',
+  '神',
+  '王',
+  '姫',
+  '王子',
+  '先生',
+  '先輩',
+  'あんた',
+  'あなた',
+  'お前',
+  '貴様',
+  '彼氏',
+  '彼女',
+  '誰か',
+  '皆様',
+  '姉',
+  '兄',
+  '父',
+  '母',
+  '妹',
+  '弟',
+]);
+
+const JP_COMMON_KATAKANA_STOPWORDS = new Set([
+  'システム',
+  'セーブ',
+  'ロード',
+  'コンフィグ',
+  'オプション',
+  'メニュー',
+  'タイトル',
+  'バックログ',
+  'スキップ',
+  'オート',
+  'メッセージ',
+  'ウィンドウ',
+  'ボリューム',
+  'ボイス',
+  'テキスト',
+  'スタート',
+  'コンティニュー',
+  'ギャラリー',
+  'シーン',
+  'エンディング',
+  'ノーマル',
+  'ハード',
+  'イージー',
+  'ベッド',
+  'ソファ',
+  'テーブル',
+  'シャワー',
+  'トイレ',
+  'バスルーム',
+  'リビング',
+  'キッチン',
+  'ドア',
+  'カーテン',
+  'スマホ',
+  'パソコン',
+  'テレビ',
+  'カメラ',
+  'ビデオ',
+  'クラス',
+  'テスト',
+  'スカート',
+  'パンツ',
+  'パンティ',
+  'ブラジャー',
+  'シャツ',
+  'ボタン',
+  'ホテル',
+  'マンション',
+  'アパート',
+  'コンビニ',
+  'カフェ',
+  'レストラン',
+  'ビール',
+  'ワイン',
+  'コーヒー',
+  'ジュース',
+  'ガラス',
+  'ナイフ',
+  'ソード',
+  'シールド',
+  'マジック',
+  'スキル',
+  'ステータス',
+  'レベル',
+  'ポイント',
+  'ダメージ',
+  'モンスター',
+  'ゴブリン',
+  'オーク',
+  'スライム',
+  'セックス',
+  'フェラ',
+  'フェラチオ',
+  'パイズリ',
+  'オナニー',
+  'コンドーム',
+  'バイブ',
+  'ローター',
+  'アナル',
+  'クリトリス',
+  'オルガズム',
+  'キス',
+  'デート',
+  'プレゼント',
+  'イメージ',
+  'タイミング',
+  'チャンス',
+  'ショック',
+  'パターン',
+  'タイプ',
+  'グループ',
+  'メンバー',
+  'リーダー',
+  'センター',
+  'トップ',
+  'ラスト',
+  'サービス',
+  'エネルギー',
+  'データ',
+  'プログラム',
+  'ネットワーク',
+  'アニメーション',
+]);
+
+function normalizeAdvCandidateName(raw: string): string[] {
+  const stripped = raw
+    .replace(/\[(?:ruby\b[^\]]*|endruby|r|l|p|cm)\]/gi, '')
+    .replace(/^[\s【〖［「『（(]+|[\s】〗］」』）)]+$/g, '')
+    .trim();
+  if (!stripped) return [];
+  // Split combined simultaneous speaker tags like `ユキカゼ／凛子` or `アサギ＆さくら`
+  const parts = stripped.split(/[／/&＆]+/).map((p) => p.trim()).filter(Boolean);
+  const out: string[] = [];
+  for (const part of parts) {
+    if (part.length < 1 || part.length > 16) continue;
+    if (/^[?？\-―—_.0-9\s]+$/.test(part)) continue;
+    if (part.startsWith('&') || part.startsWith('%') || part.startsWith('$')) continue;
+    if (ASSET_PATH_RE.test(part)) continue;
+    if (/^[a-z0-9_.-]+$/.test(part)) continue; // skip internal lowercase ASCII IDs like `chara_01`
+    if (!HAS_TRANSLATABLE_CHAR.test(part)) continue;
+    out.push(part);
+  }
+  return out;
+}
+
+function extractKsSpeakerTagCandidates(rawLine: string): string[] {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return [];
+
+  // 1. Explicit KAG / TyranoScript speaker macros: @nm t="ユキカゼ", [name text="秋山凛子"], [chara_new jname="アリサ"]
+  const cmdMatch = KS_SPEAKER_CMD_RE.exec(trimmed);
+  if (cmdMatch) {
+    const cmdName = cmdMatch[1].toLowerCase();
+    const attrs = cmdMatch[2] || '';
+    const attrNames =
+      cmdName === 'chara_new'
+        ? ['jname', 'disp']
+        : ['jname', 't', 'text', 'disp', 'name', 'ch', 'val'];
+    for (const attr of attrNames) {
+      const re = new RegExp(
+        `(?:^|\\s)${attr}\\s*=\\s*(?:"([^"\\r\\n]+)"|'([^'\\r\\n]+)'|([^\\s\\]"'\\\\]+))`,
+        'i',
+      );
+      const m = re.exec(attrs);
+      const val = (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim();
+      if (val) {
+        const names = normalizeAdvCandidateName(val);
+        if (names.length > 0) return names;
+      }
+    }
+  }
+
+  // 2. Standalone CJK character macro on its own line: `[雪風]` or `[ゆきかぜ 顔="怒"]`
+  const cjkMacro = /^\[([\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]{1,10})(?:\s+[^\[\]\r\n]*)?\]\\?$/.exec(
+    trimmed,
+  );
+  if (cjkMacro && !KS_NON_SPEAKER_CJK_MACROS.has(cjkMacro[1])) {
+    return normalizeAdvCandidateName(cjkMacro[1]);
+  }
+
+  return [];
+}
+
 /**
  * Extract speaker names and recurring proper nouns from ADV scripts for AI Glossary generation.
+ * Supports KiriKiri (`.ks` / `.xp3`), TyranoScript, Ren'Py, and Artemis even when the game has no manual glossary.
  */
 export function extractAdvTerms(gameDir: string, limit = 300): string[] {
   const info = inspectAdvGame(gameDir);
   if (!info) return [];
 
   const speakerCounts = new Map<string, number>();
+  const prefixSpeakerCounts = new Map<string, number>();
+  const honorificNameCounts = new Map<string, number>();
+  const katakanaNounCounts = new Map<string, number>();
   const shortTermCounts = new Map<string, number>();
+
+  const bump = (map: Map<string, number>, key: string, delta = 1) => {
+    map.set(key, (map.get(key) ?? 0) + delta);
+  };
+
+  const scanDialogueForProperNouns = (rawText: string) => {
+    const clean = rawText
+      .replace(/\[(?:ruby\b[^\]]*|endruby|[A-Za-z_][A-Za-z0-9_.:-]*\b[^\]]*)\]/gi, '')
+      .replace(/\{[^}]*\}/g, '')
+      .trim();
+    if (!clean) return;
+
+    // 1. Bracketed speaker header on standalone line or inline before quote: `【ユキカゼ】` or `【ユキカゼ】「……」`
+    const bracketSpeaker = /^【([^【】\r\n]{1,18})】(?:\s*$|(?:\s*(?:[「『（]|$)))/.exec(clean);
+    if (bracketSpeaker) {
+      for (const nm of normalizeAdvCandidateName(bracketSpeaker[1])) {
+        bump(speakerCounts, nm, 2);
+      }
+    } else {
+      // 2. Unbracketed speaker prefix right before opening quote: `ユキカゼ「……」` / `秋山凛子『……』`
+      const prefixMatch = /^([\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]{1,10})[ \t]*[「『（]/.exec(clean);
+      if (prefixMatch) {
+        const cand = prefixMatch[1].trim();
+        const endsWithGrammarParticle =
+          cand.length >= 2 && /[はがをにへとでものやかねよわぞぜなだてしば]$/.test(cand) && !/^[ァ-ヶー]+$/.test(cand);
+        if (!JP_NON_NAME_PREFIX_WORDS.has(cand) && !endsWithGrammarParticle) {
+          for (const nm of normalizeAdvCandidateName(cand)) {
+            bump(prefixSpeakerCounts, nm, 1);
+          }
+        }
+      }
+    }
+
+    // 3. Honorific-suffixed character names inside dialogue (`ユキカゼさん`, `凛子先輩`, `アサギ姉さん`)
+    const honorificRe =
+      /([一-龥々ヶ]{1,6}|[ァ-ヶー]{2,10})(?:さん|ちゃん|くん|君|様|さま|先輩|先生|姉さん|兄さん|お姉ちゃん|お兄ちゃん|姉貴|兄貴|殿|姫|嬢|隊長|部長|会長|学園長|司令|教官)/g;
+    let hm: RegExpExecArray | null;
+    while ((hm = honorificRe.exec(clean)) !== null) {
+      const base = hm[1].trim();
+      if (base.length >= 2 && !JP_GENERIC_HONORIFIC_BASES.has(base) && !JP_COMMON_KATAKANA_STOPWORDS.has(base)) {
+        bump(honorificNameCounts, base, 1);
+      }
+    }
+
+    // 4. Recurring Katakana proper names (`ユキカゼ`, `イングリッド`, etc.)
+    const kataRe = /[ァ-ヶー]{3,12}/g;
+    let km: RegExpExecArray | null;
+    while ((km = kataRe.exec(clean)) !== null) {
+      const kw = km[0];
+      if (JP_COMMON_KATAKANA_STOPWORDS.has(kw)) continue;
+      if (kw.endsWith('ッ') || /^ー|ーー/.test(kw)) continue;
+      // Skip repetitive SFX like ドキドキ, ビクビク, パンパン, グチュグチュ
+      if (/^(.{2,3})\1+$/.test(kw)) continue;
+      bump(katakanaNounCounts, kw, 1);
+    }
+  };
 
   for (const script of collectAdvScripts(info)) {
     const { text } = decodeScriptBuffer(script.buf);
+
+    if (info.engine === 'KiriKiri' || info.engine === 'TyranoScript') {
+      let inCode = false;
+      for (const line of text.split(/\r?\n/)) {
+        const low = line.trim().toLowerCase();
+        if (/^(?:\[iscript\b|@iscript\b|\[html\b|@html\b)/.test(low)) {
+          if (!/(?:\[endscript\b|@endscript\b|\[endhtml\b|@endhtml\b)/.test(low)) inCode = true;
+          continue;
+        }
+        if (/^(?:\[endscript\b|@endscript\b|\[endhtml\b|@endhtml\b)/.test(low)) {
+          inCode = false;
+          continue;
+        }
+        if (inCode) continue;
+        for (const sp of extractKsSpeakerTagCandidates(line)) {
+          bump(speakerCounts, sp, 2);
+        }
+      }
+    }
+
     const collector = (val: string, cat: EntryCategory, isSpeaker: boolean) => {
       const clean = val.trim();
-      if (!clean || clean.length > 24) return;
+      if (!clean) return;
       if (isSpeaker) {
-        speakerCounts.set(clean, (speakerCounts.get(clean) ?? 0) + 1);
-      } else if (cat === 'ui' && !/[。！？「」『』]/.test(clean) && clean.length >= 2 && clean.length <= 16) {
-        shortTermCounts.set(clean, (shortTermCounts.get(clean) ?? 0) + 1);
+        for (const nm of normalizeAdvCandidateName(clean)) {
+          bump(speakerCounts, nm, 2);
+        }
+        return;
+      }
+      scanDialogueForProperNouns(clean);
+      if (
+        cat === 'ui' &&
+        !/[。！？「」『』]/.test(clean) &&
+        clean.length >= 2 &&
+        clean.length <= 16
+      ) {
+        bump(shortTermCounts, clean, 1);
       }
     };
 
@@ -1276,9 +1927,33 @@ export function extractAdvTerms(gameDir: string, limit = 300): string[] {
     }
   }
 
+  // Promote unbracketed `Name「...」` prefixes that appear >= 2 times (or pure Katakana names) into verified speakers
+  for (const [nm, cnt] of prefixSpeakerCounts.entries()) {
+    if (cnt >= 2 || (/^[ァ-ヶー・]{2,12}$/.test(nm) && !JP_COMMON_KATAKANA_STOPWORDS.has(nm))) {
+      bump(speakerCounts, nm, cnt);
+    }
+  }
+
+  const verifiedSpeakerList = Array.from(speakerCounts.keys());
+
   const ordered = [
-    ...Array.from(speakerCounts.entries()).sort((a, b) => b[1] - a[1]).map(([k]) => k),
-    ...Array.from(shortTermCounts.entries()).sort((a, b) => b[1] - a[1]).map(([k]) => k),
+    ...Array.from(speakerCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([k]) => k),
+    ...Array.from(honorificNameCounts.entries())
+      .filter(
+        ([k, cnt]) =>
+          cnt >= 2 || verifiedSpeakerList.some((sp) => sp !== k && sp.length >= 3 && sp.includes(k)),
+      )
+      .sort((a, b) => b[1] - a[1])
+      .map(([k]) => k),
+    ...Array.from(katakanaNounCounts.entries())
+      .filter(([, cnt]) => cnt >= 3)
+      .sort((a, b) => b[1] - a[1])
+      .map(([k]) => k),
+    ...Array.from(shortTermCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([k]) => k),
   ];
 
   const unique: string[] = [];

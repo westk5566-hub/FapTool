@@ -675,7 +675,7 @@ export function findPrimaryGameExe(gameDir: string): string | null {
     const baseLow = ent.name.slice(0, -4).toLowerCase();
     let score = 0;
     if (baseLow === folderLow) score += 50;
-    if (baseLow === 'game') score += 35;
+    if (baseLow === 'game' || baseLow === 'gamepro') score += 38;
     if (/krkr|tvp|kirikiri|adv|start|play/i.test(baseLow)) score += 20;
     if (/debug|editor|tool|unpack/i.test(baseLow)) score -= 40;
     candidates.push({ name: ent.name, full, score, size });
