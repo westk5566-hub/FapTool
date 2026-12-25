@@ -204,6 +204,7 @@ if (certPath && keyPath && fs.existsSync(certPath) && fs.existsSync(keyPath)) {
 function handleShutdown(): void {
   try {
     ctx.flushCaches();
+    ctx.remoteStream.shutdown();
     ctx.tunnel.stop();
   } catch {
     // ignore
@@ -216,6 +217,7 @@ process.on('SIGTERM', handleShutdown);
 process.on('exit', () => {
   try {
     ctx.flushCaches();
+    ctx.remoteStream.shutdown();
     ctx.tunnel.stop();
   } catch {
     // ignore

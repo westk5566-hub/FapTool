@@ -1087,19 +1087,24 @@ async function refreshLibrary() {
       const isTyrano = g.engine === "TyranoScript";
       const isWolf = g.engine === "WolfRPG";
       const isDesktopAdv = g.engine === "KiriKiri" || g.engine === "RenPy" || g.engine === "Artemis";
+      const isDesktopNative = isDesktopAdv || isWolf;
       const isLocaleLaunchable = g.engine === "KiriKiri" || g.engine === "Artemis" || isWolf;
       const playTip = isUnityWebGl
         ? "透過瀏覽器雲端串流遊玩此 Unity WebGL 遊戲（支援區網與外網 HTTPS）"
         : isTyrano
           ? "透過瀏覽器雲端遊玩此 TyranoScript HTML5 ADV 遊戲（支援區網與外網 HTTPS）"
-          : "在此裝置瀏覽器直接開始遊玩（自動雙向同步電腦存檔，電腦端不開遊戲視窗）";
-      const playBtnHtml = !g.exists
+          : isDesktopNative
+            ? "透過遠端桌面串流在手機或其他電腦遊玩（免轉區啟動主機視窗，含虛擬手把與存檔同步）"
+            : "在此裝置瀏覽器直接開始遊玩（自動雙向同步電腦存檔，電腦端不開遊戲視窗）";
+      const remotePlayBtnHtml = !g.exists
         ? `<span class="lib-desktop-badge">目錄遺失</span>`
-        : isLocaleLaunchable
-          ? `<button type="button" class="btn btn-primary btn-sm" onclick='launchWithLocale(${jsAttr(g.game_dir)})' data-tip="於本機電腦以日本區碼 (ja-JP / CP932) 免轉區啟動此遊戲">免轉區啟動</button>`
-          : isDesktopAdv
-            ? `<span class="lib-desktop-badge">桌面 ADV</span>`
-            : `<button type="button" class="btn btn-primary btn-sm" onclick='playInBrowser(${jsAttr(g.id)})' data-tip="${playTip}">遊玩</button>`;
+        : `<button type="button" class="btn btn-primary btn-sm" onclick='playInBrowser(${jsAttr(g.id)})' data-tip="${playTip}">${isDesktopNative ? "遠端遊玩" : "遊玩"}</button>`;
+      const qrBtnHtml = g.exists
+        ? `<button type="button" class="btn btn-sm" onclick='openMobileConnectModal(${jsAttr(g.id)}, true)' data-tip="產生此遊戲專屬的手機／其他電腦配對 QR Code，掃碼直達遊玩">手機 QR</button>`
+        : "";
+      const localeBtnHtml = g.exists && isLocaleLaunchable
+        ? `<button type="button" class="btn btn-sm" onclick='launchWithLocale(${jsAttr(g.game_dir)})' data-tip="於本機電腦以日本區碼 (ja-JP / CP932) 免轉區啟動此遊戲">免轉區啟動</button>`
+        : "";
       const loadBtnHtml = isUnityWebGl || !g.exists
         ? ""
         : `<button type="button" class="btn btn-sm" onclick='loadLibraryGame(${jsAttr(g.game_dir)})' data-tip="切換工作台至此遊戲並載入其獨立快取與術語表">載入</button>`;
@@ -1118,13 +1123,9 @@ async function refreshLibrary() {
         : "";
       const statCellHtml = isUnityWebGl
         ? `<div>Unity WebGL</div><div class="meta-line" style="margin-top:2px">雲端遊玩</div>`
-        : isTyrano
-          ? `<div>${cachedCnt} 句</div><div class="meta-line" style="margin-top:2px">HTML5 雲端</div>${patchBadgeHtml}`
-          : isWolf
-            ? `<div>${cachedCnt} 句</div><div class="meta-line" style="margin-top:2px">WOLF 本機遊玩</div>${patchBadgeHtml}`
-            : isDesktopAdv
-              ? `<div>${cachedCnt} 句</div><div class="meta-line" style="margin-top:2px">桌面本機遊玩</div>${patchBadgeHtml}`
-              : `<div>${cachedCnt} 句</div><div class="meta-line" style="margin-top:2px">存檔 ${saveCount} 筆</div>${patchBadgeHtml}`;
+        : isDesktopNative
+          ? `<div>${cachedCnt} 句</div><div class="meta-line" style="margin-top:2px">存檔 ${saveCount} 筆 · 遠端串流</div>${patchBadgeHtml}`
+          : `<div>${cachedCnt} 句</div><div class="meta-line" style="margin-top:2px">存檔 ${saveCount} 筆</div>${patchBadgeHtml}`;
       const novelBtnHtml = (isDesktopAdv || isTyrano) && g.exists && cachedCnt > 0
         ? `<button type="button" class="btn btn-sm" onclick='exportNovelPdf(${jsAttr(g.game_dir)})' data-tip="將已翻譯的 ADV 劇本整理成繁體小說 PDF 並直接存於此遊戲資料夾下">小說 PDF</button>`
         : "";
@@ -1135,7 +1136,9 @@ async function refreshLibrary() {
         <td class="path-col">${escapeHtml(g.game_dir)}</td>
         <td class="lib-td-actions">
           <div class="row" style="gap:6px">
-            ${playBtnHtml}
+            ${remotePlayBtnHtml}
+            ${qrBtnHtml}
+            ${localeBtnHtml}
             ${patchBtnHtml}
             ${novelBtnHtml}
             ${loadBtnHtml}

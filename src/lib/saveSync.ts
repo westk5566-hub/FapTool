@@ -1413,3 +1413,192 @@ export function renderSaveSyncBridgeJs(
 
 `;
 }
+
+export interface UniversalSaveSummary {
+  engine: string;
+  mode: 'bidirectional_web' | 'host_native_sync';
+  saveDir: string;
+  count: number;
+  latestMtimeMs: number;
+  slots: SaveSlotMeta[];
+}
+
+function scanNativeSaveFiles(
+  candidateDirs: string[],
+  extFilter?: RegExp,
+): { saveDir: string; slots: SaveSlotMeta[]; latestMtimeMs: number } {
+  const seen = new Map<string, SaveSlotMeta>();
+  let primaryDir = candidateDirs[0] || '';
+  let latestMtimeMs = 0;
+
+  for (const rawDir of candidateDirs) {
+    const dir = path.resolve(rawDir);
+    if (!fs.existsSync(dir)) continue;
+    let isDir = false;
+    try {
+      isDir = fs.statSync(dir).isDirectory();
+    } catch {
+      continue;
+    }
+    if (!isDir) continue;
+
+    let dirHasFiles = false;
+    try {
+      for (const name of fs.readdirSync(dir).sort()) {
+        if (name.startsWith('.')) continue;
+        if (extFilter && !extFilter.test(name)) continue;
+        const full = path.resolve(dir, name);
+        if (!full.startsWith(dir + path.sep)) continue;
+        try {
+          const st = fs.statSync(full);
+          if (!st.isFile() || st.size === 0) continue;
+          dirHasFiles = true;
+          const key = name.toLowerCase();
+          const prev = seen.get(key);
+          if (!prev || st.mtimeMs > prev.mtimeMs) {
+            seen.set(key, {
+              slot: name.replace(/\.[^.]+$/, '') || name,
+              fileName: name,
+              size: st.size,
+              mtimeMs: st.mtimeMs,
+            });
+          }
+          if (st.mtimeMs > latestMtimeMs) latestMtimeMs = st.mtimeMs;
+        } catch {
+          // Skip unreadable file
+        }
+      }
+    } catch {
+      // Ignore read errors
+    }
+    if (dirHasFiles && !primaryDir) {
+      primaryDir = dir;
+    } else if (dirHasFiles && primaryDir === candidateDirs[0] && dir !== primaryDir && !fs.existsSync(primaryDir)) {
+      primaryDir = dir;
+    }
+  }
+
+  return {
+    saveDir: primaryDir,
+    slots: Array.from(seen.values()).sort((a, b) => b.mtimeMs - a.mtimeMs),
+    latestMtimeMs,
+  };
+}
+
+/**
+ * Inspects save slots for ANY supported engine (RPG Maker MV/MZ, WOLF RPG, KiriKiri, Ren'Py,
+ * Artemis, TyranoScript, Unity-WebGL) so the Portal, Library, and Play Shell `Q` drawer work
+ * uniformly across every game.
+ */
+export function listUniversalSaves(gameDir: string, engine: string): UniversalSaveSummary {
+  const normDir = path.resolve(gameDir);
+  const eng = String(engine || '').trim();
+
+  if (eng === 'MV' || eng === 'MZ') {
+    const meta = listSaveSlots(normDir);
+    return {
+      engine: meta.engine,
+      mode: 'bidirectional_web',
+      saveDir: meta.saveDir,
+      count: meta.slots.length,
+      latestMtimeMs: meta.latestMtimeMs,
+      slots: meta.slots,
+    };
+  }
+
+  let candidateDirs: string[] = [path.join(normDir, 'save'), path.join(normDir, 'savedata')];
+  let extFilter: RegExp | undefined;
+
+  if (eng === 'WolfRPG') {
+    candidateDirs = [
+      path.join(normDir, 'Save'),
+      path.join(normDir, 'save'),
+      path.join(normDir, 'Data', 'Save'),
+    ];
+    extFilter = /\.(?:sav|dat|bin)$/i;
+  } else if (eng === 'KiriKiri') {
+    candidateDirs = [
+      path.join(normDir, 'savedata'),
+      path.join(normDir, 'Savedata'),
+      path.join(normDir, 'save'),
+      path.join(normDir, 'data', 'savedata'),
+    ];
+    extFilter = /\.(?:bmp|kdt|ksd|sav|dat|dat2|png)$/i;
+  } else if (eng === 'RenPy') {
+    candidateDirs = [
+      path.join(normDir, 'game', 'saves'),
+      path.join(normDir, 'saves'),
+    ];
+    extFilter = /(?:\.save$|^persistent$)/i;
+  } else if (eng === 'Artemis') {
+    candidateDirs = [
+      path.join(normDir, 'save'),
+      path.join(normDir, 'savedata'),
+    ];
+    extFilter = /\.(?:dat|sav|bin|png)$/i;
+  }
+
+  const scanned = scanNativeSaveFiles(candidateDirs, extFilter);
+  if (eng === 'WolfRPG' && scanned.slots.length === 0) {
+    const dataDirect = scanNativeSaveFiles(
+      [path.join(normDir, 'Data'), normDir],
+      /^SaveData\d*\.(?:sav|dat)$/i,
+    );
+    if (dataDirect.slots.length > 0) {
+      return {
+        engine: eng,
+        mode: 'host_native_sync',
+        saveDir: dataDirect.saveDir,
+        count: dataDirect.slots.length,
+        latestMtimeMs: dataDirect.latestMtimeMs,
+        slots: dataDirect.slots,
+      };
+    }
+  }
+  return {
+    engine: eng || 'Unknown',
+    mode: 'host_native_sync',
+    saveDir: scanned.saveDir,
+    count: scanned.slots.length,
+    latestMtimeMs: scanned.latestMtimeMs,
+    slots: scanned.slots,
+  };
+}
+
+/**
+ * Creates a timestamped backup snapshot of a game's current host save folder inside
+ * `<gameDir>/faptool_save_backups/<stamp>/`. Works for all engines.
+ */
+export function backupUniversalSaves(
+  gameDir: string,
+  engine: string,
+): { backupDir: string; copiedFiles: number; totalCount: number } {
+  const normDir = path.resolve(gameDir);
+  const summary = listUniversalSaves(normDir, engine);
+  if (!summary.saveDir || !fs.existsSync(summary.saveDir) || summary.slots.length === 0) {
+    return { backupDir: '', copiedFiles: 0, totalCount: summary.count };
+  }
+
+  const stamp = new Date().toISOString().replace(/[:T-]/g, '').slice(0, 14);
+  const backupRoot = path.join(normDir, 'faptool_save_backups');
+  const backupDir = path.join(backupRoot, stamp);
+  fs.mkdirSync(backupDir, { recursive: true });
+
+  let copiedFiles = 0;
+  for (const s of summary.slots) {
+    const src = path.resolve(summary.saveDir, s.fileName);
+    const dst = path.resolve(backupDir, s.fileName);
+    if (!src.startsWith(path.resolve(summary.saveDir) + path.sep)) continue;
+    try {
+      if (fs.existsSync(src) && fs.statSync(src).isFile()) {
+        fs.copyFileSync(src, dst);
+        copiedFiles++;
+      }
+    } catch {
+      // Skip locked file
+    }
+  }
+
+  return { backupDir, copiedFiles, totalCount: summary.count };
+}
+

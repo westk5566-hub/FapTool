@@ -251,6 +251,10 @@ const REMOTE_GET_ALLOW_PATTERNS: RegExp[] = [
   /^\/api\/saves\/[a-z0-9_-]+$/,
   /^\/api\/saves\/[a-z0-9_-]+\/bundle$/,
   /^\/api\/saves\/[a-z0-9_-]+\/[a-z0-9._-]+$/,
+  /^\/api\/remote_play\/[a-z0-9_-]+\/status$/,
+  /^\/api\/remote_play\/[a-z0-9_-]+\/frame$/,
+  /^\/api\/remote_play\/[a-z0-9_-]+\/stream$/,
+  /^\/api\/remote_play\/[a-z0-9_-]+\/novel_pdf$/,
 ];
 
 const REMOTE_POST_ALLOW_PATTERNS: RegExp[] = [
@@ -258,6 +262,12 @@ const REMOTE_POST_ALLOW_PATTERNS: RegExp[] = [
   /^\/api\/auth\/logout$/,
   /^\/api\/devices\/pair_redeem$/,
   /^\/api\/devices\/pair_redeem_qr$/,
+  /^\/api\/saves\/[a-z0-9_-]+\/backup$/,
+  /^\/api\/remote_play\/[a-z0-9_-]+\/start$/,
+  /^\/api\/remote_play\/[a-z0-9_-]+\/stop$/,
+  /^\/api\/remote_play\/[a-z0-9_-]+\/input$/,
+  /^\/api\/remote_play\/[a-z0-9_-]+\/quality$/,
+  /^\/api\/remote_play\/[a-z0-9_-]+\/focus$/,
 ];
 
 const REMOTE_SAVE_MUTATE_RE = /^\/api\/saves\/[a-z0-9_-]+\/[a-z0-9._-]+$/;

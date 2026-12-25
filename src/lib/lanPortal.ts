@@ -5,7 +5,8 @@
  */
 
 import type { GameLibrary } from './library';
-import { listSaveSlots } from './saveSync';
+import { isDesktopRemoteStreamEngine } from './remoteDesktopStream';
+import { listUniversalSaves } from './saveSync';
 
 function escapeHtml(s: string): string {
   return s
@@ -38,14 +39,12 @@ export function renderPortalHtml(
     const coverVer = Number(g.cover_ver || 0);
 
     const isWebGlUnity = engine === 'Unity-WebGL';
-    const isTyrano = engine === 'TyranoScript';
-    const isWolf = engine === 'WolfRPG';
-    const isDesktopAdv = engine === 'KiriKiri' || engine === 'RenPy' || engine === 'Artemis' || isWolf;
+    const isDesktopStream = isDesktopRemoteStreamEngine(engine);
 
     let saveCount = 0;
-    if (exists && g.game_dir && !isWebGlUnity && !isTyrano && !isDesktopAdv) {
+    if (exists && g.game_dir) {
       try {
-        saveCount = listSaveSlots(g.game_dir).slots.length;
+        saveCount = listUniversalSaves(g.game_dir, g.engine).count;
       } catch {
         saveCount = 0;
       }
@@ -57,13 +56,9 @@ export function renderPortalHtml(
 
     const metaParts = isWebGlUnity
       ? ['Unity WebGL', '雲端瀏覽器遊玩']
-      : isTyrano
-        ? ['TyranoScript', `已譯 ${cached} 句`, 'HTML5 雲端遊玩']
-        : isWolf
-          ? ['WOLF RPG', `已譯 ${cached} 句`, '桌面本機遊戲']
-          : isDesktopAdv
-            ? [engine, `已譯 ${cached} 句`, '桌面 ADV 遊戲']
-            : [engine, `已譯 ${cached} 句`, `電腦存檔 ${saveCount} 筆`];
+      : isDesktopStream
+        ? [engine, `已譯 ${cached} 句`, `電腦存檔 ${saveCount} 筆`, '遠端串流']
+        : [engine, `已譯 ${cached} 句`, `電腦存檔 ${saveCount} 筆`];
     if (rjCode) metaParts.unshift(rjCode);
     const metaLine = exists
       ? metaParts.join(' · ')
@@ -71,9 +66,7 @@ export function renderPortalHtml(
 
     const actionBtn = !exists
       ? '<span class="play-btn disabled">目錄無效</span>'
-      : isDesktopAdv
-        ? '<span class="play-btn disabled">桌面本機遊玩</span>'
-        : `<a class="play-btn" href="/play/${gid}/">開始遊玩</a>`;
+      : `<a class="play-btn" href="/play/${gid}/">開始遊玩</a>`;
 
     const searchData = escapeHtml(`${g.title || ''} ${g.rj_code || ''} ${g.engine || ''}`.toLowerCase());
 
@@ -100,8 +93,8 @@ export function renderPortalHtml(
     ? '<span class="top-badge" title="遠端連線已啟用安全隔離，僅允許透過遊戲書庫遊玩遊戲">僅限遊玩</span>'
     : '<a class="top-btn" href="/">工作台</a>';
   const modeSubLine = opts.remoteOnly
-    ? '<strong>遠端安全遊玩模式</strong> · 僅開放遊戲書庫與存檔同步 · 管理與設定功能僅限本機電腦操作'
-    : '<strong>無畫面背景伺服</strong> · 支援手機與其他電腦瀏覽器 · 主機端不彈出遊戲視窗 · 跨裝置存檔自動同步';
+    ? '<strong>遠端安全遊玩模式</strong> · 支援全引擎遠端遊玩與存檔同步 · 管理與設定功能僅限本機電腦操作'
+    : '<strong>全引擎遠端遊戲伺服</strong> · 支援 RPG Maker / WOLF / KiriKiri / Tyrano / Ren&#39;Py / Artemis / Unity · 手機與電腦跨裝置同步';
 
   return `<!DOCTYPE html>
 <html lang="zh-Hant">
@@ -471,17 +464,81 @@ export function renderPortalHtml(
 export interface PlayShellOptions {
   engine?: string;
   initialSaveCount?: number;
+  hasNovelPdf?: boolean;
 }
 
-export function renderPlayShellHtml(
+function renderUnifiedRemotePlayShellHtml(
   gid: string,
   title: string,
-  opts: PlayShellOptions = {},
+  opts: {
+    engine: string;
+    initialSaveCount: number;
+    hasNovelPdf: boolean;
+    mode: 'web_html5' | 'desktop_stream';
+  },
 ): string {
   const safeGid = escapeHtml(gid);
   const safeTitle = escapeHtml(title || 'FapTool Game');
-  if (opts.engine === 'Unity-WebGL' || opts.engine === 'TyranoScript') {
-    return `<!DOCTYPE html>
+  const engineLabel = escapeHtml(opts.engine || 'Game');
+  const initialSaves = Number(opts.initialSaveCount || 0);
+  const isDesktopStream = opts.mode === 'desktop_stream';
+  const isAdvLike =
+    opts.engine === 'KiriKiri' ||
+    opts.engine === 'TyranoScript' ||
+    opts.engine === 'RenPy' ||
+    opts.engine === 'Artemis';
+
+  const stageHtml = isDesktopStream
+    ? `
+  <div id="stream-stage" tabindex="0" aria-label="遠端遊戲畫面">
+    <canvas id="stream-canvas"></canvas>
+    <div id="stream-overlay" class="visible">
+      <div class="overlay-card">
+        <div class="overlay-kicker">${engineLabel} · 遠端畫面串流</div>
+        <h2 id="stream-overlay-title">${safeTitle}</h2>
+        <p id="stream-overlay-msg">正在連線主機並準備啟動遊戲視窗...</p>
+        <div class="overlay-actions">
+          <button type="button" class="overlay-btn primary" id="btn-stream-retry">啟動／重新連線</button>
+          <a class="overlay-btn" href="/lan/">返回遊戲書庫</a>
+        </div>
+      </div>
+    </div>
+  </div>`
+    : `<iframe id="game-frame" src="/game/${safeGid}/" allow="autoplay; fullscreen; gamepad" allowfullscreen tabindex="0"></iframe>`;
+
+  const engineControlsHtml = isDesktopStream
+    ? `
+      <div class="sync-card" id="stream-meta-box">
+        串流狀態：<strong id="stream-state-label">準備中</strong>
+        <div id="stream-detail-label" style="margin-top:2px;color:#94a3b8">單指點擊＝左鍵 · 雙指點一下＝右鍵選單</div>
+      </div>
+      <div class="quality-row qol-span2">
+        <button type="button" class="qol-btn quality-btn" data-fps="10" data-q="55" data-w="720">省流 720p</button>
+        <button type="button" class="qol-btn quality-btn active" data-fps="15" data-q="68" data-w="960">標準 960p</button>
+        <button type="button" class="qol-btn quality-btn" data-fps="24" data-q="80" data-w="1280">高畫質</button>
+      </div>
+      <button class="qol-btn" type="button" id="btn-act-rightclick" title="傳送滑鼠右鍵開啟選單或存檔畫面">右鍵選單</button>
+      <button class="qol-btn" type="button" id="btn-act-skip" title="切換按住 Ctrl 快進對話">快進：關 (Ctrl)</button>
+      <button class="qol-btn" type="button" id="btn-act-space" title="傳送空白鍵或確定鍵前進對話">繼續／空白鍵</button>
+      <button class="qol-btn" type="button" id="btn-act-esc" title="開啟遊戲選單或取消 (ESC)">選單 (ESC)</button>
+      <button class="qol-btn" type="button" id="btn-act-focus" title="將主機遊戲視窗喚醒至最前景">喚醒視窗</button>
+      <button class="qol-btn" type="button" id="btn-act-restart" title="重新啟動主機遊戲並重連串流">啟動／重連</button>
+      <button class="qol-btn qol-span2 danger-btn" type="button" id="btn-act-close-host" title="關閉主機端的遊戲視窗並停止串流">關閉主機遊戲視窗</button>`
+    : `
+      <button class="qol-btn" type="button" id="btn-act-skip" title="切換按住 Ctrl 快進對話">快進：關 (Ctrl)</button>
+      <button class="qol-btn" type="button" id="btn-act-esc" title="開啟遊戲選單或取消 (ESC)">選單 (ESC)</button>
+      <button class="qol-btn" type="button" id="btn-act-space" title="傳送空白鍵或確定鍵">確定／空白鍵</button>
+      <button class="qol-btn" type="button" id="btn-act-reload" title="重新載入遊戲畫面">重新載入遊戲</button>`;
+
+  const novelPdfBtnHtml = opts.hasNovelPdf
+    ? `<a class="qol-btn qol-span2" style="text-decoration:none;border-color:rgba(52,211,153,0.4);color:#6ee7b7" href="/api/remote_play/${safeGid}/novel_pdf" target="_blank" rel="noopener">閱讀繁體小說 PDF</a>`
+    : '';
+
+  const kbdHintText = isAdvLike
+    ? '<strong>操作提示：</strong>點擊畫面推進劇情 · <strong>右鍵／雙指點一下</strong> 呼出選單與存檔 · <strong>Ctrl</strong> 快進 · <strong>滾輪</strong> 查看回顧 · <strong>Enter / Space</strong> 確定 · <strong>ESC</strong> 選單'
+    : '<strong>電腦鍵盤操作：</strong>方向鍵移動 · <strong>Z / Enter</strong> 確定 · <strong>X / ESC</strong> 選單 · <strong>Shift</strong> 加速 · <strong>Ctrl</strong> 快進 · 手機可使用虛擬手把或直接觸控';
+
+  return `<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8" />
@@ -498,101 +555,891 @@ export function renderPlayShellHtml(
     html, body {
       margin: 0; padding: 0; width: 100%; height: 100%;
       overflow: hidden; overscroll-behavior: none; background: #000;
+      user-select: none; -webkit-user-select: none;
       font-family: "Plus Jakarta Sans", "Noto Sans TC", system-ui, sans-serif;
     }
     #game-frame {
       position: fixed; inset: 0; width: 100%; height: 100%;
       border: none; background: #000; z-index: 1;
     }
-    #unity-cloud-dock {
+    #stream-stage {
+      position: fixed; inset: 0; width: 100%; height: 100%;
+      display: flex; align-items: center; justify-content: center;
+      background: #05070b; z-index: 1; touch-action: none; outline: none;
+    }
+    #stream-canvas {
+      max-width: 100%; max-height: 100%; width: 100%; height: 100%;
+      object-fit: contain; display: block; cursor: pointer; touch-action: none;
+    }
+    #stream-overlay {
+      position: fixed; inset: 0; z-index: 20;
+      display: none; align-items: center; justify-content: center;
+      padding: 20px; background: rgba(7, 10, 16, 0.88); backdrop-filter: blur(8px);
+    }
+    #stream-overlay.visible { display: flex; }
+    .overlay-card {
+      width: min(440px, 100%); background: #131720; border: 1px solid #2b3345;
+      border-radius: 16px; padding: 24px 20px; text-align: center;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.72);
+    }
+    .overlay-kicker {
+      font-size: 12px; font-weight: 700; color: #fda4af; margin-bottom: 8px;
+    }
+    .overlay-card h2 {
+      margin: 0 0 10px; font-size: 18px; color: #f8fafc; line-height: 1.35;
+    }
+    .overlay-card p {
+      margin: 0 0 18px; font-size: 13.5px; color: #94a3b8; line-height: 1.65;
+    }
+    .overlay-actions {
+      display: flex; gap: 10px; justify-content: center; flex-wrap: wrap;
+    }
+    .overlay-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-height: 44px; padding: 0 16px; border-radius: 10px;
+      border: 1px solid #334155; background: #1c2230; color: #f3f4f6;
+      font-size: 13.5px; font-weight: 600; text-decoration: none; cursor: pointer;
+    }
+    .overlay-btn.primary {
+      background: #e11d48; border-color: #e11d48; color: #fff;
+    }
+
+    /* Consistent Top-left floating dock matching MV/MZ Play Shell */
+    #outer-qol {
       position: fixed;
       top: calc(10px + env(safe-area-inset-top, 0px));
       left: calc(10px + env(safe-area-inset-left, 0px));
       z-index: 999999;
-      display: flex;
-      gap: 8px;
-      align-items: center;
+      touch-action: manipulation;
     }
-    .cloud-btn {
+    .dock-row { display: flex; align-items: center; gap: 8px; }
+    .dock-btn {
       display: inline-flex; align-items: center; justify-content: center;
-      min-height: 44px; padding: 0 14px; border-radius: 22px;
-      border: 1px solid rgba(255,255,255,0.22);
-      background: rgba(11,13,18,0.82); color: #f3f4f6;
-      font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none;
-      backdrop-filter: blur(8px);
+      min-width: 44px; height: 44px; padding: 0 12px; border-radius: 22px;
+      border: 1.5px solid rgba(255, 255, 255, 0.22);
+      background: rgba(11, 13, 18, 0.84); backdrop-filter: blur(8px);
+      color: #f3f4f6; font-size: 13px; font-weight: 700; cursor: pointer;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
     }
-    .cloud-btn:hover { background: rgba(30,41,59,0.92); }
-    #cloud-toast {
+    #qol-toggle { width: 44px; padding: 0; border-color: #e11d48; color: #fda4af; font-size: 17px; }
+    .dock-btn.active { border-color: #e11d48; background: rgba(225, 29, 72, 0.28); color: #fff; }
+
+    #qol-panel {
+      display: none;
+      grid-template-columns: repeat(2, minmax(118px, 1fr));
+      gap: 6px; margin-top: 8px;
+      width: min(304px, calc(100vw - 24px));
+      max-height: calc(100vh - 84px); overflow-y: auto;
+      background: rgba(15, 19, 28, 0.96); backdrop-filter: blur(12px);
+      border: 1px solid #2b3345; border-radius: 12px; padding: 12px;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.78);
+    }
+    #qol-panel.open { display: grid; }
+    .qol-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 100%; min-height: 42px; background: #1c2230; color: #f3f4f6;
+      border: 1px solid #2e364a; border-radius: 8px; padding: 6px 10px;
+      font-size: 12.5px; font-weight: 600; cursor: pointer; text-align: center;
+    }
+    .qol-btn:active { background: #2d374e; }
+    .qol-btn.active { border-color: #e11d48; background: rgba(225, 29, 72, 0.28); color: #fff; }
+    .qol-btn.danger-btn { border-color: rgba(248, 113, 113, 0.45); color: #fca5a5; }
+    .qol-span2 { grid-column: span 2; }
+    .quality-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .quality-row .qol-btn { min-height: 36px; font-size: 11.5px; padding: 4px 6px; }
+    .sync-card {
+      grid-column: span 2; padding: 8px 10px; border-radius: 8px;
+      background: #0d1017; border: 1px solid #232938;
+      font-size: 11.5px; color: #cbd5e1; line-height: 1.45;
+    }
+    .sync-card strong { color: #34d399; }
+    .sync-card.warn strong { color: #fbbf24; }
+    .opacity-row {
+      grid-column: span 2; display: flex; align-items: center;
+      justify-content: space-between; gap: 10px; padding: 4px 2px;
+      font-size: 12px; color: #94a3b8;
+    }
+    .opacity-row input { width: 130px; accent-color: #e11d48; }
+    .qol-back {
+      grid-column: span 2; display: inline-flex; align-items: center; justify-content: center;
+      min-height: 40px; text-decoration: none; background: #0b0d12; color: #94a3b8;
+      border: 1px solid #232938; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+    }
+    .kbd-hint {
+      grid-column: span 2; padding: 7px 9px; border-radius: 8px;
+      background: rgba(11, 13, 18, 0.72); border: 1px solid #232938;
+      font-size: 11px; color: #94a3b8; line-height: 1.5;
+    }
+    .kbd-hint strong { color: #e2e8f0; }
+
+    #outer-toast {
       position: fixed;
-      left: 50%;
-      bottom: calc(20px + env(safe-area-inset-bottom, 0px));
-      transform: translateX(-50%) translateY(10px);
-      z-index: 999999;
-      padding: 10px 16px;
-      border-radius: 10px;
-      background: rgba(15, 23, 42, 0.94);
-      border: 1px solid rgba(255, 255, 255, 0.2);
-      color: #f8fafc;
-      font-size: 13px;
-      max-width: calc(100vw - 32px);
-      text-align: center;
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity 160ms ease, transform 160ms ease;
+      top: calc(12px + env(safe-area-inset-top, 0px));
+      right: calc(12px + env(safe-area-inset-right, 0px));
+      z-index: 999999; pointer-events: none; opacity: 0; max-width: 280px;
+      background: rgba(19, 23, 32, 0.94); color: #fda4af;
+      border: 1px solid #e11d48; border-radius: 8px; padding: 8px 12px;
+      font-size: 12.5px; font-weight: 600; transition: opacity 0.2s;
     }
-    #cloud-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    /* Consistent Virtual Gamepad Overlay matching MV/MZ Play Shell */
+    #vpad-layer {
+      position: fixed; inset: 0; z-index: 500000;
+      pointer-events: none; opacity: 0.72; transition: opacity 0.15s;
+    }
+    #vpad-layer.hidden { display: none; }
+    .dpad {
+      position: fixed;
+      left: calc(16px + env(safe-area-inset-left, 0px));
+      bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+      width: 148px; height: 148px; pointer-events: auto; touch-action: none;
+    }
+    .dpad-btn {
+      position: absolute; width: 48px; height: 48px; border-radius: 12px;
+      border: 1.5px solid rgba(255, 255, 255, 0.26); background: rgba(15, 19, 28, 0.78);
+      color: #f3f4f6; font-size: 18px; font-weight: 700;
+      display: flex; align-items: center; justify-content: center; touch-action: none;
+    }
+    .dpad-btn.pressed { background: rgba(225, 29, 72, 0.72); border-color: #fb7185; transform: scale(0.94); }
+    .dpad-up { top: 0; left: 50px; }
+    .dpad-down { bottom: 0; left: 50px; }
+    .dpad-left { top: 50px; left: 0; }
+    .dpad-right { top: 50px; right: 0; }
+    .action-pad {
+      position: fixed;
+      right: calc(16px + env(safe-area-inset-right, 0px));
+      bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+      display: grid; grid-template-columns: 56px 56px; gap: 12px;
+      pointer-events: auto; touch-action: none;
+    }
+    .act-btn {
+      width: 56px; height: 56px; border-radius: 50%;
+      border: 1.5px solid rgba(255, 255, 255, 0.28); background: rgba(15, 19, 28, 0.8);
+      color: #f3f4f6; font-size: 12px; font-weight: 700;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      line-height: 1.15; touch-action: none;
+    }
+    .act-btn small { font-size: 9.5px; opacity: 0.75; font-weight: 500; }
+    .act-btn.ok-btn { background: rgba(225, 29, 72, 0.72); border-color: #fb7185; }
+    .act-btn.pressed, .act-btn.latched { background: rgba(225, 29, 72, 0.92); border-color: #fff; transform: scale(0.94); }
+    @media (hover: hover) and (pointer: fine) and (min-width: 901px) {
+      #vpad-toggle { display: none; }
+    }
   </style>
 </head>
 <body>
-  <iframe id="game-frame" src="/game/${safeGid}/" allow="autoplay; fullscreen; gamepad" allowfullscreen></iframe>
-  <div id="unity-cloud-dock">
-    <a class="cloud-btn" href="/lan/">← 書庫</a>
-    <button type="button" class="cloud-btn" id="btn-unity-fs">全螢幕</button>
+  ${stageHtml}
+
+  <div id="outer-qol">
+    <div class="dock-row">
+      <button id="qol-toggle" class="dock-btn" type="button" aria-label="展開選單與設定" title="展開遠端遊玩控制、存檔與快捷鍵選單">Q</button>
+      <button id="speed-toggle" class="dock-btn" type="button" aria-label="切換快進模式" title="一鍵切換快進對話 (Ctrl)">快進</button>
+      <button id="vpad-toggle" class="dock-btn" type="button" aria-label="切換虛擬手把" title="顯示或隱藏觸控虛擬手把">手把</button>
+    </div>
+    <div id="qol-panel">
+      <div class="sync-card" id="sync-status-box">
+        存檔同步 (${engineLabel})：<strong id="sync-state-label">已就緒 (${initialSaves} 筆)</strong>
+        <div id="sync-detail-label" style="margin-top:2px;color:#94a3b8">${isDesktopStream ? '遊玩存檔即時寫入主機遊戲資料夾' : '瀏覽器即時遊玩並可一鍵備份主機存檔'}</div>
+      </div>
+      <button class="qol-btn qol-span2" type="button" id="btn-sync-now">立即備份／同步主機存檔</button>
+      ${engineControlsHtml}
+      ${novelPdfBtnHtml}
+      <button class="qol-btn" type="button" id="btn-fullscreen">切換全螢幕</button>
+      <button class="qol-btn" type="button" id="btn-vpad-panel-toggle">顯示虛擬手把</button>
+      <div class="opacity-row" id="vpad-opacity-row">
+        <span>手把透明度</span>
+        <input type="range" id="vpad-opacity" min="25" max="100" value="72" aria-label="虛擬手把透明度" />
+      </div>
+      <div class="kbd-hint">${kbdHintText}</div>
+      <a class="qol-back" href="/lan/">返回遊戲書庫</a>
+    </div>
   </div>
-  <div id="cloud-toast" role="status" aria-live="polite"></div>
+
+  <!-- Consistent Mobile Virtual Gamepad -->
+  <div id="vpad-layer" aria-label="虛擬遊戲手把">
+    <div class="dpad">
+      <button type="button" class="dpad-btn dpad-up" data-input="up" data-key="ArrowUp" data-keycode="38" aria-label="上">▲</button>
+      <button type="button" class="dpad-btn dpad-down" data-input="down" data-key="ArrowDown" data-keycode="40" aria-label="下">▼</button>
+      <button type="button" class="dpad-btn dpad-left" data-input="left" data-key="ArrowLeft" data-keycode="37" aria-label="左">◀</button>
+      <button type="button" class="dpad-btn dpad-right" data-input="right" data-key="ArrowRight" data-keycode="39" aria-label="右">▶</button>
+    </div>
+    <div class="action-pad">
+      <button type="button" class="act-btn" data-input="control" data-key="Control" data-keycode="17" data-latch="1" aria-label="快進對話">快進<small>Ctrl</small></button>
+      <button type="button" class="act-btn" data-input="shift" data-key="Shift" data-keycode="16" aria-label="加速">加速<small>Shift</small></button>
+      <button type="button" class="act-btn" data-input="escape" data-key="Escape" data-keycode="27" aria-label="選單或右鍵">選單<small>${isAdvLike ? '右鍵' : 'ESC'}</small></button>
+      <button type="button" class="act-btn ok-btn" data-input="ok" data-key="Enter" data-keycode="13" aria-label="確定">確定<small>Enter</small></button>
+    </div>
+  </div>
+
+  <div id="outer-toast" role="status" aria-live="polite"></div>
+
   <script>
     (function () {
-      var btn = document.getElementById('btn-unity-fs');
-      var frame = document.getElementById('game-frame');
-      var toast = document.getElementById('cloud-toast');
+      var GAME_ID = ${JSON.stringify(gid)};
+      var IS_DESKTOP_STREAM = ${isDesktopStream ? 'true' : 'false'};
+      var IS_ADV_LIKE = ${isAdvLike ? 'true' : 'false'};
+      var API_BASE = "/api/remote_play/" + encodeURIComponent(GAME_ID);
+
+      var frame = document.getElementById("game-frame");
+      var stage = document.getElementById("stream-stage");
+      var canvas = document.getElementById("stream-canvas");
+      var overlay = document.getElementById("stream-overlay");
+      var overlayMsg = document.getElementById("stream-overlay-msg");
+      var toggleBtn = document.getElementById("qol-toggle");
+      var speedToggleBtn = document.getElementById("speed-toggle");
+      var vpadToggleBtn = document.getElementById("vpad-toggle");
+      var vpadLayer = document.getElementById("vpad-layer");
+      var vpadPanelToggleBtn = document.getElementById("btn-vpad-panel-toggle");
+      var vpadOpacityRow = document.getElementById("vpad-opacity-row");
+      var opacitySlider = document.getElementById("vpad-opacity");
+      var panel = document.getElementById("qol-panel");
+      var fullscreenBtn = document.getElementById("btn-fullscreen");
+      var toastEl = document.getElementById("outer-toast");
+      var syncStateEl = document.getElementById("sync-state-label");
+      var syncDetailEl = document.getElementById("sync-detail-label");
+      var streamStateEl = document.getElementById("stream-state-label");
+      var streamDetailEl = document.getElementById("stream-detail-label");
+      var skipPanelBtn = document.getElementById("btn-act-skip");
       var toastTimer = null;
-      function showToast(msg) {
-        if (!toast) return;
-        toast.textContent = msg;
-        toast.classList.add('show');
+
+      function showOuterToast(msg) {
+        if (!toastEl) return;
+        toastEl.textContent = msg;
+        toastEl.style.opacity = "1";
         clearTimeout(toastTimer);
-        toastTimer = setTimeout(function () { toast.classList.remove('show'); }, 3200);
+        toastTimer = setTimeout(function () { toastEl.style.opacity = "0"; }, 2600);
       }
-      function syncFsLabel() {
-        if (!btn) return;
-        btn.textContent = document.fullscreenElement ? '退出全螢幕' : '全螢幕';
+
+      function focusPlaySurface() {
+        try {
+          if (frame) {
+            frame.focus();
+            if (frame.contentWindow) frame.contentWindow.focus();
+          } else if (stage) {
+            stage.focus();
+          }
+        } catch (_) {}
       }
-      document.addEventListener('fullscreenchange', syncFsLabel);
-      if (btn) {
-        btn.addEventListener('click', function () {
-          if (document.fullscreenElement) {
+
+      function postRemote(subPath, payload) {
+        return fetch(API_BASE + subPath, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", "X-Requested-With": "FapTool" },
+          body: JSON.stringify(payload || {})
+        }).then(function (r) { return r.json().catch(function () { return {}; }); });
+      }
+
+      function sendRemoteInput(ev) {
+        if (!IS_DESKTOP_STREAM) return Promise.resolve();
+        return postRemote("/input", ev).catch(function () {});
+      }
+
+      function dispatchWebKey(keyName, keyCode, pressed) {
+        if (!frame) return;
+        try {
+          var cw = frame.contentWindow;
+          if (!cw) return;
+          var evt = new cw.KeyboardEvent(pressed ? "keydown" : "keyup", {
+            key: keyName, code: keyName, keyCode: keyCode, which: keyCode,
+            bubbles: true, cancelable: true
+          });
+          Object.defineProperty(evt, "keyCode", { get: function () { return keyCode; } });
+          Object.defineProperty(evt, "which", { get: function () { return keyCode; } });
+          cw.document.dispatchEvent(evt);
+        } catch (_) {}
+      }
+
+      function sendUnifiedKey(keyName, keyCode, pressed) {
+        if (IS_DESKTOP_STREAM) {
+          sendRemoteInput({ type: pressed ? "key_down" : "key_up", key: keyName });
+        } else {
+          dispatchWebKey(keyName, keyCode, pressed);
+        }
+      }
+
+      // Consistent Virtual Gamepad visibility & opacity persistence
+      var isTouchViewport = window.matchMedia("(pointer: coarse)").matches || window.innerWidth <= 900;
+      var savedVpadPref = null;
+      try { savedVpadPref = localStorage.getItem("faptool_vpad_visible"); } catch (_) {}
+      var vpadVisible = savedVpadPref !== null ? savedVpadPref === "1" : isTouchViewport;
+
+      function applyVpadVisibility() {
+        vpadLayer.classList.toggle("hidden", !vpadVisible);
+        vpadToggleBtn.classList.toggle("active", vpadVisible);
+        if (vpadPanelToggleBtn) vpadPanelToggleBtn.textContent = vpadVisible ? "隱藏虛擬手把" : "顯示虛擬手把";
+        if (vpadOpacityRow) vpadOpacityRow.style.display = vpadVisible ? "flex" : "none";
+        try { localStorage.setItem("faptool_vpad_visible", vpadVisible ? "1" : "0"); } catch (_) {}
+      }
+      applyVpadVisibility();
+
+      toggleBtn.addEventListener("click", function () {
+        var willOpen = !panel.classList.contains("open");
+        panel.classList.toggle("open", willOpen);
+        if (!willOpen) focusPlaySurface();
+      });
+      vpadToggleBtn.addEventListener("click", function () {
+        vpadVisible = !vpadVisible;
+        applyVpadVisibility();
+        focusPlaySurface();
+      });
+      if (vpadPanelToggleBtn) {
+        vpadPanelToggleBtn.addEventListener("click", function () {
+          vpadVisible = !vpadVisible;
+          applyVpadVisibility();
+          focusPlaySurface();
+        });
+      }
+      try {
+        var savedOpacity = localStorage.getItem("faptool_vpad_opacity");
+        if (savedOpacity !== null) {
+          var numOp = Math.max(25, Math.min(100, Number(savedOpacity) || 72));
+          opacitySlider.value = String(numOp);
+          vpadLayer.style.opacity = String(numOp / 100);
+        }
+      } catch (_) {}
+      opacitySlider.addEventListener("input", function () {
+        var numOp = Math.max(25, Math.min(100, Number(opacitySlider.value) || 72));
+        vpadLayer.style.opacity = String(numOp / 100);
+        try { localStorage.setItem("faptool_vpad_opacity", String(numOp)); } catch (_) {}
+      });
+
+      document.addEventListener("pointerdown", function (e) {
+        if (!panel.classList.contains("open")) return;
+        var qolRoot = document.getElementById("outer-qol");
+        if (qolRoot && !qolRoot.contains(e.target)) {
+          panel.classList.remove("open");
+          focusPlaySurface();
+        }
+      });
+
+      // Fast-forward Ctrl latch shared by dock button, Q drawer button, and virtual gamepad
+      var latchedCtrl = false;
+      function setCtrlLatch(next) {
+        latchedCtrl = Boolean(next);
+        if (speedToggleBtn) speedToggleBtn.classList.toggle("active", latchedCtrl);
+        if (skipPanelBtn) {
+          skipPanelBtn.classList.toggle("active", latchedCtrl);
+          skipPanelBtn.textContent = latchedCtrl ? "快進：開 (Ctrl)" : "快進：關 (Ctrl)";
+        }
+        var vpadCtrl = document.querySelector('#vpad-layer [data-input="control"]');
+        if (vpadCtrl) vpadCtrl.classList.toggle("latched", latchedCtrl);
+        sendUnifiedKey("Control", 17, latchedCtrl);
+        showOuterToast(latchedCtrl ? "快進模式：開啟" : "快進模式：關閉");
+      }
+      if (speedToggleBtn) speedToggleBtn.addEventListener("click", function () { setCtrlLatch(!latchedCtrl); focusPlaySurface(); });
+      if (skipPanelBtn) skipPanelBtn.addEventListener("click", function () { setCtrlLatch(!latchedCtrl); focusPlaySurface(); });
+
+      // Fullscreen toggle
+      document.addEventListener("fullscreenchange", function () {
+        if (fullscreenBtn) fullscreenBtn.textContent = document.fullscreenElement ? "退出全螢幕" : "切換全螢幕";
+        setTimeout(focusPlaySurface, 60);
+      });
+      if (fullscreenBtn) {
+        fullscreenBtn.addEventListener("click", function () {
+          var docEl = document.documentElement;
+          if (!document.fullscreenElement) {
+            if (docEl.requestFullscreen) docEl.requestFullscreen().catch(function () {});
+            else showOuterToast("iOS Safari 請使用「加入主畫面」進入全螢幕");
+          } else if (document.exitFullscreen) {
             document.exitFullscreen().catch(function () {});
-          } else if (document.documentElement.requestFullscreen) {
-            document.documentElement.requestFullscreen().catch(function () {
-              showToast('目前瀏覽器限制全螢幕，可點選分享「加入主畫面」以全螢幕遊玩');
+          }
+          focusPlaySurface();
+        });
+      }
+
+      // Universal Save Sync / Backup button
+      var syncNowBtn = document.getElementById("btn-sync-now");
+      if (syncNowBtn) {
+        syncNowBtn.addEventListener("click", function () {
+          syncNowBtn.disabled = true;
+          syncNowBtn.textContent = "備份同步中...";
+          fetch("/api/saves/" + encodeURIComponent(GAME_ID) + "/backup", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json", "X-Requested-With": "FapTool" },
+            body: "{}"
+          })
+            .then(function (r) { return r.json(); })
+            .then(function (res) {
+              var cnt = Number(res.count || 0);
+              if (syncStateEl) syncStateEl.textContent = "已同步 (" + cnt + " 筆)";
+              if (syncDetailEl) {
+                syncDetailEl.textContent = res.copiedFiles > 0
+                  ? ("已建立主機存檔備份快照 (" + res.copiedFiles + " 檔)")
+                  : "主機存檔狀態已更新";
+              }
+              showOuterToast(res.copiedFiles > 0 ? ("已備份主機存檔共 " + res.copiedFiles + " 檔") : ("主機目前共 " + cnt + " 筆存檔"));
+            })
+            .catch(function (err) {
+              showOuterToast("存檔同步失敗：" + err);
+            })
+            .finally(function () {
+              syncNowBtn.disabled = false;
+              syncNowBtn.textContent = "立即備份／同步主機存檔";
+              focusPlaySurface();
             });
-          } else {
-            showToast('iOS Safari 請點選分享 →「加入主畫面」即可全螢幕遊玩');
+        });
+      }
+
+      // Quick Q-panel action buttons
+      var btnSpace = document.getElementById("btn-act-space");
+      if (btnSpace) {
+        btnSpace.addEventListener("click", function () {
+          panel.classList.remove("open");
+          if (IS_DESKTOP_STREAM) sendRemoteInput({ type: "key_tap", key: "Enter" });
+          else { dispatchWebKey("Enter", 13, true); setTimeout(function () { dispatchWebKey("Enter", 13, false); }, 60); }
+          focusPlaySurface();
+        });
+      }
+      var btnEsc = document.getElementById("btn-act-esc");
+      if (btnEsc) {
+        btnEsc.addEventListener("click", function () {
+          panel.classList.remove("open");
+          if (IS_DESKTOP_STREAM) sendRemoteInput({ type: "key_tap", key: "Escape" });
+          else { dispatchWebKey("Escape", 27, true); setTimeout(function () { dispatchWebKey("Escape", 27, false); }, 60); }
+          focusPlaySurface();
+        });
+      }
+      var btnReload = document.getElementById("btn-act-reload");
+      if (btnReload && frame) {
+        btnReload.addEventListener("click", function () {
+          panel.classList.remove("open");
+          frame.src = frame.src;
+          showOuterToast("已重新載入遊戲");
+        });
+      }
+
+      // Virtual Gamepad binding (consistent across all engines)
+      var activeHoldReleasers = [];
+      function releaseAllVpadHolds() {
+        for (var i = 0; i < activeHoldReleasers.length; i++) {
+          try { activeHoldReleasers[i](); } catch (_) {}
+        }
+        if (latchedCtrl) setCtrlLatch(false);
+      }
+      window.addEventListener("blur", releaseAllVpadHolds);
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState !== "visible") releaseAllVpadHolds();
+      });
+
+      document.querySelectorAll("#vpad-layer [data-input]").forEach(function (btn) {
+        var inputName = btn.getAttribute("data-input");
+        var keyName = btn.getAttribute("data-key");
+        var keyCode = Number(btn.getAttribute("data-keycode") || 0);
+        var isLatch = btn.getAttribute("data-latch") === "1";
+
+        if (isLatch) {
+          btn.addEventListener("pointerdown", function (e) {
+            e.preventDefault();
+            setCtrlLatch(!latchedCtrl);
+          });
+          return;
+        }
+        if (IS_DESKTOP_STREAM && IS_ADV_LIKE && inputName === "escape") {
+          btn.addEventListener("pointerdown", function (e) {
+            e.preventDefault();
+            btn.classList.add("pressed");
+            sendRemoteInput({ type: "click", x: 0.5, y: 0.5, button: "right" });
+            setTimeout(function () { btn.classList.remove("pressed"); }, 140);
+          });
+          return;
+        }
+
+        var isHeld = false;
+        var releaseHold = function () {
+          if (!isHeld) return;
+          isHeld = false;
+          btn.classList.remove("pressed");
+          sendUnifiedKey(keyName, keyCode, false);
+        };
+        activeHoldReleasers.push(releaseHold);
+
+        btn.addEventListener("pointerdown", function (e) {
+          e.preventDefault();
+          if (btn.setPointerCapture) { try { btn.setPointerCapture(e.pointerId); } catch (_) {} }
+          isHeld = true;
+          btn.classList.add("pressed");
+          sendUnifiedKey(keyName, keyCode, true);
+        });
+        btn.addEventListener("pointerup", function (e) { e.preventDefault(); releaseHold(); });
+        btn.addEventListener("pointercancel", function () { releaseHold(); });
+        btn.addEventListener("lostpointercapture", releaseHold);
+      });
+
+      // PC Keyboard forwarding
+      window.addEventListener("keydown", function (e) {
+        if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+        if (e.key === "Escape" && panel.classList.contains("open")) {
+          e.preventDefault();
+          panel.classList.remove("open");
+          focusPlaySurface();
+          return;
+        }
+        if (panel.classList.contains("open")) return;
+        if (IS_DESKTOP_STREAM) {
+          if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," ","Enter","Escape","Tab","PageUp","PageDown"].indexOf(e.key) !== -1) {
+            e.preventDefault();
+          }
+          if (!e.repeat) sendRemoteInput({ type: "key_down", key: e.key, code: e.code });
+        } else {
+          dispatchWebKey(e.key, e.keyCode || 0, true);
+          if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," ","Enter","Escape"].indexOf(e.key) !== -1) {
+            e.preventDefault();
+          }
+        }
+      });
+      window.addEventListener("keyup", function (e) {
+        if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+        if (panel.classList.contains("open")) return;
+        if (IS_DESKTOP_STREAM) {
+          sendRemoteInput({ type: "key_up", key: e.key, code: e.code });
+        } else {
+          dispatchWebKey(e.key, e.keyCode || 0, false);
+        }
+      });
+
+      if (!IS_DESKTOP_STREAM) {
+        if (frame) {
+          frame.addEventListener("load", function () { setTimeout(focusPlaySurface, 80); });
+        }
+        return;
+      }
+
+      // ---- Desktop Native Remote Streaming Client (Long-Poll JPEG Canvas + Touch/Mouse/Wheel) ----
+      var ctx2d = canvas ? canvas.getContext("2d") : null;
+      var lastSeq = 0;
+      var streamStopped = false;
+      var frameW = 1280;
+      var frameH = 720;
+      var fpsCount = 0;
+      var fpsStamp = Date.now();
+      var measuredFps = 0;
+
+      function setOverlayState(visible, message) {
+        if (overlay) overlay.classList.toggle("visible", Boolean(visible));
+        if (overlayMsg && message) overlayMsg.textContent = message;
+      }
+
+      function updateStreamHud(st) {
+        if (!st) return;
+        if (typeof st.save_count === "number" && syncStateEl) {
+          syncStateEl.textContent = "已就緒 (" + st.save_count + " 筆)";
+        }
+        if (streamStateEl) {
+          if (!st.platform_supported) streamStateEl.textContent = "需 Windows 主機";
+          else if (st.phase === "streaming") streamStateEl.textContent = "即時串流中" + (measuredFps ? " · " + measuredFps + " FPS" : "");
+          else if (st.phase === "waiting_window") streamStateEl.textContent = "等待遊戲視窗...";
+          else if (st.phase === "launching") streamStateEl.textContent = "啟動主機遊戲中...";
+          else if (st.phase === "error") streamStateEl.textContent = "串流異常";
+          else streamStateEl.textContent = "尚未啟動";
+        }
+        if (streamDetailEl && st.width > 0 && st.height > 0) {
+          streamDetailEl.textContent = "畫面 " + st.width + "×" + st.height + " · " + (st.exe_name || "主機遊戲") + " · 雙指點一下＝右鍵";
+        }
+      }
+
+      function computeCanvasDisplayRect() {
+        if (!canvas) return { x: 0, y: 0, w: 1, h: 1 };
+        var r = canvas.getBoundingClientRect();
+        var aspect = frameW / Math.max(1, frameH);
+        var boxAspect = r.width / Math.max(1, r.height);
+        var dw = r.width;
+        var dh = r.height;
+        var dx = r.left;
+        var dy = r.top;
+        if (boxAspect > aspect) {
+          dw = r.height * aspect;
+          dx = r.left + (r.width - dw) / 2;
+        } else {
+          dh = r.width / aspect;
+          dy = r.top + (r.height - dh) / 2;
+        }
+        return { x: dx, y: dy, w: Math.max(1, dw), h: Math.max(1, dh) };
+      }
+
+      function toNormalizedCoords(clientX, clientY) {
+        var rect = computeCanvasDisplayRect();
+        var nx = (clientX - rect.x) / rect.w;
+        var ny = (clientY - rect.y) / rect.h;
+        return {
+          x: Math.max(0, Math.min(1, nx)),
+          y: Math.max(0, Math.min(1, ny))
+        };
+      }
+
+      if (canvas) {
+        var activePointers = new Map();
+        var twoFingerRightClickDone = false;
+        var lastMoveSent = 0;
+
+        canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+
+        canvas.addEventListener("pointerdown", function (e) {
+          e.preventDefault();
+          focusPlaySurface();
+          activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (e.pointerType === "touch" && activePointers.size === 2) {
+            twoFingerRightClickDone = true;
+            var pt2 = toNormalizedCoords(e.clientX, e.clientY);
+            sendRemoteInput({ type: "click", x: pt2.x, y: pt2.y, button: "right" });
+            showOuterToast("已傳送右鍵選單");
+            return;
+          }
+          if (e.pointerType === "mouse") {
+            var btnName = e.button === 2 ? "right" : (e.button === 1 ? "middle" : "left");
+            var pt = toNormalizedCoords(e.clientX, e.clientY);
+            sendRemoteInput({ type: "mouse_down", x: pt.x, y: pt.y, button: btnName });
           }
         });
+
+        canvas.addEventListener("pointermove", function (e) {
+          if (e.pointerType !== "mouse" && !activePointers.has(e.pointerId)) return;
+          var now = Date.now();
+          if (now - lastMoveSent < 45) return;
+          lastMoveSent = now;
+          var pt = toNormalizedCoords(e.clientX, e.clientY);
+          sendRemoteInput({ type: "mouse_move", x: pt.x, y: pt.y });
+        });
+
+        canvas.addEventListener("pointerup", function (e) {
+          e.preventDefault();
+          var wasTracked = activePointers.has(e.pointerId);
+          activePointers.delete(e.pointerId);
+          if (e.pointerType === "touch") {
+            if (activePointers.size === 0) {
+              if (twoFingerRightClickDone) {
+                twoFingerRightClickDone = false;
+              } else if (wasTracked) {
+                var ptT = toNormalizedCoords(e.clientX, e.clientY);
+                sendRemoteInput({ type: "click", x: ptT.x, y: ptT.y, button: "left" });
+              }
+            }
+            return;
+          }
+          var btnName = e.button === 2 ? "right" : (e.button === 1 ? "middle" : "left");
+          var ptM = toNormalizedCoords(e.clientX, e.clientY);
+          sendRemoteInput({ type: "mouse_up", x: ptM.x, y: ptM.y, button: btnName });
+        });
+
+        canvas.addEventListener("pointercancel", function (e) {
+          activePointers.delete(e.pointerId);
+          if (activePointers.size === 0) twoFingerRightClickDone = false;
+        });
+
+        canvas.addEventListener("wheel", function (e) {
+          e.preventDefault();
+          var pt = toNormalizedCoords(e.clientX, e.clientY);
+          sendRemoteInput({ type: "wheel", x: pt.x, y: pt.y, deltaY: Math.round(e.deltaY) });
+        }, { passive: false });
       }
-      if (frame) {
-        frame.addEventListener('load', function () {
-          try { frame.contentWindow && frame.contentWindow.focus(); } catch (_) {}
+
+      // Desktop stream controls in Q panel
+      var btnRightClick = document.getElementById("btn-act-rightclick");
+      if (btnRightClick) {
+        btnRightClick.addEventListener("click", function () {
+          panel.classList.remove("open");
+          sendRemoteInput({ type: "click", x: 0.5, y: 0.5, button: "right" });
+          showOuterToast("已傳送右鍵選單");
+          focusPlaySurface();
         });
       }
+      var btnFocus = document.getElementById("btn-act-focus");
+      if (btnFocus) {
+        btnFocus.addEventListener("click", function () {
+          postRemote("/focus", {}).then(function () { showOuterToast("已喚醒主機遊戲視窗"); });
+          focusPlaySurface();
+        });
+      }
+      var btnRestart = document.getElementById("btn-act-restart");
+      if (btnRestart) {
+        btnRestart.addEventListener("click", function () {
+          panel.classList.remove("open");
+          startRemoteHostStream();
+        });
+      }
+      var btnRetry = document.getElementById("btn-stream-retry");
+      if (btnRetry) {
+        btnRetry.addEventListener("click", function () { startRemoteHostStream(); });
+      }
+      var btnCloseHost = document.getElementById("btn-act-close-host");
+      if (btnCloseHost) {
+        btnCloseHost.addEventListener("click", function () {
+          postRemote("/stop", { close_game: true }).then(function () {
+            panel.classList.remove("open");
+            setOverlayState(true, "已關閉主機遊戲視窗並停止遠端串流。");
+            showOuterToast("已關閉主機遊戲視窗");
+          });
+        });
+      }
+
+      document.querySelectorAll(".quality-btn").forEach(function (qBtn) {
+        qBtn.addEventListener("click", function () {
+          document.querySelectorAll(".quality-btn").forEach(function (b) { b.classList.remove("active"); });
+          qBtn.classList.add("active");
+          postRemote("/quality", {
+            fps: Number(qBtn.getAttribute("data-fps") || 15),
+            quality: Number(qBtn.getAttribute("data-q") || 68),
+            maxWidth: Number(qBtn.getAttribute("data-w") || 960)
+          }).then(function () { showOuterToast("已切換串流畫質：" + qBtn.textContent); });
+          focusPlaySurface();
+        });
+      });
+
+      function drawBlobToCanvas(blob) {
+        if (!canvas || !ctx2d) return Promise.resolve();
+        if (typeof createImageBitmap === "function") {
+          return createImageBitmap(blob).then(function (bmp) {
+            if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+              canvas.width = bmp.width;
+              canvas.height = bmp.height;
+            }
+            frameW = bmp.width;
+            frameH = bmp.height;
+            ctx2d.drawImage(bmp, 0, 0);
+            if (typeof bmp.close === "function") bmp.close();
+          });
+        }
+        return new Promise(function (resolve) {
+          var url = URL.createObjectURL(blob);
+          var img = new Image();
+          img.onload = function () {
+            if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
+              canvas.width = img.naturalWidth;
+              canvas.height = img.naturalHeight;
+            }
+            frameW = img.naturalWidth;
+            frameH = img.naturalHeight;
+            ctx2d.drawImage(img, 0, 0);
+            URL.revokeObjectURL(url);
+            resolve();
+          };
+          img.onerror = function () { URL.revokeObjectURL(url); resolve(); };
+          img.src = url;
+        });
+      }
+
+      function pollNextFrameLoop() {
+        if (streamStopped) return;
+        fetch(API_BASE + "/frame?after=" + lastSeq + "&timeout=2500", {
+          method: "GET",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { "X-Requested-With": "FapTool" }
+        })
+          .then(function (res) {
+            if (res.status === 401) {
+              window.location.replace("/unlock?next=" + encodeURIComponent(window.location.pathname));
+              streamStopped = true;
+              return null;
+            }
+            if (res.status === 204) return null;
+            if (!res.ok) throw new Error("HTTP " + res.status);
+            var seqHdr = Number(res.headers.get("X-Frame-Seq") || 0);
+            if (seqHdr > lastSeq) lastSeq = seqHdr;
+            return res.blob();
+          })
+          .then(function (blob) {
+            if (!blob || streamStopped) return;
+            setOverlayState(false);
+            fpsCount++;
+            var now = Date.now();
+            if (now - fpsStamp >= 1000) {
+              measuredFps = Math.round((fpsCount * 1000) / (now - fpsStamp));
+              fpsCount = 0;
+              fpsStamp = now;
+              if (streamStateEl) streamStateEl.textContent = "即時串流中 · " + measuredFps + " FPS";
+            }
+            return drawBlobToCanvas(blob);
+          })
+          .catch(function () {
+            return new Promise(function (r) { setTimeout(r, 900); });
+          })
+          .finally(function () {
+            if (!streamStopped) setTimeout(pollNextFrameLoop, 10);
+          });
+      }
+
+      var pollStarted = false;
+      function startRemoteHostStream() {
+        setOverlayState(true, "正在主機電腦免轉區啟動遊戲並建立遠端畫面串流...");
+        postRemote("/start", { fps: 15, quality: 68, maxWidth: 960 })
+          .then(function (st) {
+            updateStreamHud(st);
+            if (st.error && !st.platform_supported) {
+              setOverlayState(true, st.error + "。您仍可點擊左上角 Q 開啟選單、管理存檔或閱讀小說 PDF。");
+              return;
+            }
+            if (st.error) {
+              setOverlayState(true, "串流啟動提示：" + st.error);
+              return;
+            }
+            setOverlayState(true, "主機遊戲啟動中，正在偵測遊戲視窗並傳回第一幀畫面...");
+            if (!pollStarted) {
+              pollStarted = true;
+              pollNextFrameLoop();
+            }
+          })
+          .catch(function (err) {
+            setOverlayState(true, "無法啟動遠端串流：" + err);
+          });
+      }
+
+      // Periodically refresh stream & save metadata every 5s
+      var metaTimer = setInterval(function () {
+        if (streamStopped || document.visibilityState !== "visible") return;
+        fetch(API_BASE + "/status", { credentials: "same-origin", cache: "no-store" })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (st) {
+            if (!st) return;
+            updateStreamHud(st);
+            if (!st.running && st.phase === "error" && st.error) {
+              setOverlayState(true, "主機串流中斷：" + st.error);
+            }
+          })
+          .catch(function () {});
+      }, 5000);
+
+      window.addEventListener("beforeunload", function () {
+        streamStopped = true;
+        clearInterval(metaTimer);
+      });
+
+      startRemoteHostStream();
     })();
   </script>
 </body>
 </html>`;
-  }
+}
+
+export function renderPlayShellHtml(
+  gid: string,
+  title: string,
+  opts: PlayShellOptions = {},
+): string {
+  const safeGid = escapeHtml(gid);
+  const safeTitle = escapeHtml(title || 'FapTool Game');
+  const engine = String(opts.engine || 'MV/MZ').trim();
   const initialSaves = Number(opts.initialSaveCount || 0);
-  const engineLabel = escapeHtml(opts.engine || 'MV/MZ');
+  const hasNovelPdf = Boolean(opts.hasNovelPdf);
+
+  if (isDesktopRemoteStreamEngine(engine)) {
+    return renderUnifiedRemotePlayShellHtml(gid, title, {
+      engine,
+      initialSaveCount: initialSaves,
+      hasNovelPdf,
+      mode: 'desktop_stream',
+    });
+  }
+  if (engine === 'Unity-WebGL' || engine === 'TyranoScript') {
+    return renderUnifiedRemotePlayShellHtml(gid, title, {
+      engine,
+      initialSaveCount: initialSaves,
+      hasNovelPdf,
+      mode: 'web_html5',
+    });
+  }
+  const engineLabel = escapeHtml(engine || 'MV/MZ');
   return `<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>

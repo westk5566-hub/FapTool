@@ -31,10 +31,13 @@ import {
   renderServablePluginsJs,
 } from '../lib/pluginsConfig';
 import { renderQolPluginJs } from '../lib/qolPlugin';
+import { isDesktopRemoteStreamEngine, type RemoteInputEvent } from '../lib/remoteDesktopStream';
 import { detectRpgmEngine, findDataDir, hasBackupDir } from '../lib/rpgmParser';
 import {
+  backupUniversalSaves,
   deleteSaveSlot,
   listSaveSlots,
+  listUniversalSaves,
   readSaveBundle,
   readSaveSlot,
   renderSaveSyncBridgeJs,
@@ -45,6 +48,32 @@ import { hasWolfPatchedFiles, inspectWolfGame, isWolfEngine } from '../lib/wolfP
 import type { ServerContext } from '../server/context';
 
 const STATIC_GAME_MEDIA_RE = /\.(png|jpg|jpeg|webp|gif|ogg|m4a|mp3|wav|woff|woff2|ttf|otf|rpgmvp|rpgmvo|ogg_|png_)$/i;
+
+function findLatestNovelPdfInDir(gameDir: string): string | null {
+  try {
+    if (!gameDir || !fs.existsSync(gameDir)) return null;
+    const norm = path.resolve(gameDir);
+    let bestPath: string | null = null;
+    let bestMtime = -1;
+    for (const name of fs.readdirSync(norm)) {
+      if (!/(?:繁體小說|翻譯小說)(?:_\d+)?\.pdf$/i.test(name)) continue;
+      const full = path.resolve(norm, name);
+      if (!full.startsWith(norm + path.sep)) continue;
+      try {
+        const st = fs.statSync(full);
+        if (st.isFile() && st.size > 1000 && st.mtimeMs > bestMtime) {
+          bestMtime = st.mtimeMs;
+          bestPath = full;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return bestPath;
+  } catch {
+    return null;
+  }
+}
 
 export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): void {
   // ---- Game Library & Covers ----
@@ -57,12 +86,15 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
       let has_patched = Boolean(g.has_backup);
       let needs_repatch = false;
       let cached_count = Number(g.cached_count || 0);
+      let novel_pdf_name = '';
       if (g.exists && g.game_dir) {
         try {
-          save_count = listSaveSlots(g.game_dir).slots.length;
+          save_count = listUniversalSaves(g.game_dir, g.engine).count;
         } catch {
           save_count = 0;
         }
+        const pdfFound = findLatestNovelPdfInDir(g.game_dir);
+        if (pdfFound) novel_pdf_name = path.basename(pdfFound);
         if (!isUnityWebGlEngine(g.engine)) {
           try {
             has_backup = ctx.hasAnyBackup(g.game_dir);
@@ -83,7 +115,16 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
           }
         }
       }
-      return { ...g, cached_count, has_backup, has_patched, needs_repatch, save_count };
+      return {
+        ...g,
+        cached_count,
+        has_backup,
+        has_patched,
+        needs_repatch,
+        save_count,
+        novel_pdf_name,
+        remote_stream_mode: isDesktopRemoteStreamEngine(g.engine) ? 'desktop_stream' : 'web_iframe',
+      };
     });
     res.json({ games });
   });
@@ -393,7 +434,35 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
       return;
     }
     try {
-      res.json({ ...listSaveSlots(game.game_dir), instanceId: cfg.instance_id });
+      if (game.engine === 'MV' || game.engine === 'MZ') {
+        res.json({ ...listSaveSlots(game.game_dir), instanceId: cfg.instance_id });
+      } else {
+        res.json({ ...listUniversalSaves(game.game_dir, game.engine), instanceId: cfg.instance_id });
+      }
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/saves/:gid/backup', ctx.requireMobileAuth('json'), (req: Request, res: Response) => {
+    const cfg = verifySaveInstanceHeader(req, res);
+    if (!cfg) return;
+    const gid = String(req.params.gid || '').trim();
+    const game = gid ? ctx.library.getGame(gid) : null;
+    if (!game || !fs.existsSync(game.game_dir)) {
+      res.status(404).json({ error: '找不到對應遊戲目錄' });
+      return;
+    }
+    try {
+      const result = backupUniversalSaves(game.game_dir, game.engine);
+      const summary = listUniversalSaves(game.game_dir, game.engine);
+      res.json({
+        ok: true,
+        ...result,
+        count: summary.count,
+        latestMtimeMs: summary.latestMtimeMs,
+        instanceId: cfg.instance_id,
+      });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -493,6 +562,205 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
     }
   });
 
+  // ---- Universal Native Desktop Game Remote Streaming (KiriKiri / WOLF RPG / Ren'Py / Artemis) ----
+  app.get(
+    '/api/remote_play/:gid/status',
+    ctx.requireMobileAuth('json'),
+    ctx.requireLanEnabled('json'),
+    (req: Request, res: Response) => {
+      const gid = String(req.params.gid || '').trim();
+      const game = gid ? ctx.library.getGame(gid) : null;
+      if (!game || !fs.existsSync(game.game_dir)) {
+        res.status(404).json({ error: '找不到對應遊戲目錄' });
+        return;
+      }
+      const saveInfo = listUniversalSaves(game.game_dir, game.engine);
+      res.json({
+        ...ctx.remoteStream.getStatus(gid, game.engine),
+        save_count: saveInfo.count,
+        has_novel_pdf: Boolean(findLatestNovelPdfInDir(game.game_dir)),
+      });
+    },
+  );
+
+  app.post(
+    '/api/remote_play/:gid/start',
+    ctx.requireMobileAuth('json'),
+    ctx.requireLanEnabled('json'),
+    async (req: Request, res: Response) => {
+      const gid = String(req.params.gid || '').trim();
+      const game = gid ? ctx.library.getGame(gid) : null;
+      if (!game || !fs.existsSync(game.game_dir)) {
+        res.status(404).json({ error: '找不到對應遊戲目錄' });
+        return;
+      }
+      try {
+        const status = await ctx.remoteStream.startSession({
+          gameId: gid,
+          gameDir: game.game_dir,
+          engine: game.engine,
+          quality: {
+            fps: req.body?.fps !== undefined ? Number(req.body.fps) : undefined,
+            quality: req.body?.quality !== undefined ? Number(req.body.quality) : undefined,
+            maxWidth: req.body?.maxWidth !== undefined ? Number(req.body.maxWidth) : undefined,
+          },
+          skipAutoLaunch: Boolean(req.body?.skip_auto_launch),
+        });
+        res.json({ ok: true, ...status });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    },
+  );
+
+  app.post(
+    '/api/remote_play/:gid/stop',
+    ctx.requireMobileAuth('json'),
+    ctx.requireLanEnabled('json'),
+    (req: Request, res: Response) => {
+      const gid = String(req.params.gid || '').trim();
+      const closeGame = Boolean(req.body?.close_game);
+      ctx.remoteStream.stopSession(gid, closeGame);
+      res.json({ ok: true, ...ctx.remoteStream.getStatus(gid) });
+    },
+  );
+
+  app.post(
+    '/api/remote_play/:gid/quality',
+    ctx.requireMobileAuth('json'),
+    ctx.requireLanEnabled('json'),
+    (req: Request, res: Response) => {
+      const gid = String(req.params.gid || '').trim();
+      const status = ctx.remoteStream.updateQuality(gid, {
+        fps: req.body?.fps !== undefined ? Number(req.body.fps) : undefined,
+        quality: req.body?.quality !== undefined ? Number(req.body.quality) : undefined,
+        maxWidth: req.body?.maxWidth !== undefined ? Number(req.body.maxWidth) : undefined,
+      });
+      res.json({ ok: true, ...status });
+    },
+  );
+
+  app.post(
+    '/api/remote_play/:gid/focus',
+    ctx.requireMobileAuth('json'),
+    ctx.requireLanEnabled('json'),
+    (req: Request, res: Response) => {
+      const gid = String(req.params.gid || '').trim();
+      const ok = ctx.remoteStream.sendInput(gid, { type: 'focus' });
+      res.json({ ok });
+    },
+  );
+
+  app.post(
+    '/api/remote_play/:gid/input',
+    ctx.requireMobileAuth('json'),
+    ctx.requireLanEnabled('json'),
+    (req: Request, res: Response) => {
+      const gid = String(req.params.gid || '').trim();
+      const ev = (req.body || {}) as RemoteInputEvent;
+      if (!ev || typeof ev.type !== 'string') {
+        res.status(400).json({ error: '無效的操作指令' });
+        return;
+      }
+      const ok = ctx.remoteStream.sendInput(gid, ev);
+      res.json({ ok });
+    },
+  );
+
+  app.get(
+    '/api/remote_play/:gid/frame',
+    ctx.requireMobileAuth('json'),
+    ctx.requireLanEnabled('json'),
+    async (req: Request, res: Response) => {
+      const gid = String(req.params.gid || '').trim();
+      const afterSeq = Math.max(0, Math.floor(Number(req.query.after || 0) || 0));
+      const timeoutMs = Math.max(200, Math.min(8000, Math.floor(Number(req.query.timeout || 2500) || 2500)));
+      const frame = await ctx.remoteStream.waitForNextFrame(gid, afterSeq, timeoutMs);
+      if (!frame || (afterSeq > 0 && frame.seq <= afterSeq)) {
+        res.status(204).end();
+        return;
+      }
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Frame-Seq', String(frame.seq));
+      res.setHeader('X-Frame-Width', String(frame.width));
+      res.setHeader('X-Frame-Height', String(frame.height));
+      res.send(frame.jpeg);
+    },
+  );
+
+  app.get(
+    '/api/remote_play/:gid/stream',
+    ctx.requireMobileAuth('json'),
+    ctx.requireLanEnabled('json'),
+    async (req: Request, res: Response) => {
+      const gid = String(req.params.gid || '').trim();
+      const game = gid ? ctx.library.getGame(gid) : null;
+      if (!game || !fs.existsSync(game.game_dir)) {
+        res.status(404).json({ error: '找不到對應遊戲目錄' });
+        return;
+      }
+      res.setHeader('Content-Type', 'multipart/x-mixed-replace; boundary=faptoolframe');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+
+      let closed = false;
+      req.on('close', () => {
+        closed = true;
+      });
+
+      let lastSeq = 0;
+      while (!closed) {
+        const frame = await ctx.remoteStream.waitForNextFrame(gid, lastSeq, 4000);
+        if (closed) break;
+        if (!frame) {
+          const st = ctx.remoteStream.getStatus(gid, game.engine);
+          if (!st.running) break;
+          continue;
+        }
+        if (frame.seq > lastSeq) {
+          lastSeq = frame.seq;
+          res.write(
+            `--faptoolframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.jpeg.length}\r\n\r\n`,
+          );
+          res.write(frame.jpeg);
+          res.write('\r\n');
+        }
+      }
+      try {
+        res.end();
+      } catch {
+        // ignore
+      }
+    },
+  );
+
+  app.get(
+    '/api/remote_play/:gid/novel_pdf',
+    ctx.requireMobileAuth('json'),
+    ctx.requireLanEnabled('json'),
+    (req: Request, res: Response) => {
+      const gid = String(req.params.gid || '').trim();
+      const game = gid ? ctx.library.getGame(gid) : null;
+      if (!game || !fs.existsSync(game.game_dir)) {
+        res.status(404).json({ error: '找不到對應遊戲目錄' });
+        return;
+      }
+      const pdfPath = findLatestNovelPdfInDir(game.game_dir);
+      if (!pdfPath) {
+        res.status(404).json({ error: '此遊戲尚未產生繁體小說 PDF' });
+        return;
+      }
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `inline; filename*=UTF-8''${encodeURIComponent(path.basename(pdfPath))}`,
+      );
+      res.sendFile(pdfPath);
+    },
+  );
+
   // ---- LAN Status & Portal ----
   app.get('/api/lan/status', (req: Request, res: Response) => {
     res.json(ctx.getLanStatus(req));
@@ -562,27 +830,19 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
         );
         return;
       }
-      if (isWolfEngine(game.engine) || (isAdvEngine(game.engine) && game.engine !== 'TyranoScript')) {
-        renderNoticePage(
-          400,
-          `此作品為桌面本機 ${game.engine} 遊戲`,
-          `「${game.title}」為 ${game.engine} 桌面本機遊戲，無法於網頁瀏覽器直接串流執行；請於電腦端點擊「免轉區啟動」或遊戲資料夾內的 FapTool_免轉區啟動.bat 遊玩。`,
-        );
-        return;
-      }
       let initialSaveCount = 0;
-      if (!isUnityWebGlEngine(game.engine) && !isAdvEngine(game.engine) && !isWolfEngine(game.engine)) {
-        try {
-          initialSaveCount = listSaveSlots(game.game_dir).slots.length;
-        } catch {
-          initialSaveCount = 0;
-        }
+      try {
+        initialSaveCount = listUniversalSaves(game.game_dir, game.engine).count;
+      } catch {
+        initialSaveCount = 0;
       }
+      const hasNovelPdf = Boolean(findLatestNovelPdfInDir(game.game_dir));
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.send(
         renderPlayShellHtml(gid, game.title, {
           engine: game.engine,
           initialSaveCount,
+          hasNovelPdf,
         }),
       );
     },

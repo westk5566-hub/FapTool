@@ -60,6 +60,7 @@ import {
   resolveActivePromptStyle,
   UI_SYSTEM_PROMPT,
 } from '../lib/prompts';
+import { RemoteDesktopStreamManager } from '../lib/remoteDesktopStream';
 import {
   detectRpgmEngine,
   extractDatabaseTerms,
@@ -118,6 +119,7 @@ export interface ServerContext {
   library: GameLibrary;
   devices: DeviceRegistry;
   tunnel: TunnelManager;
+  remoteStream: RemoteDesktopStreamManager;
   updater: PrivateUpdater;
   state: ServerState;
   getActivePort(): number;
@@ -244,6 +246,11 @@ export function createServerContext(initialPort: number, entryMetaUrl?: string):
       state.logs = state.logs.slice(-400);
     }
   };
+
+  const remoteStream = new RemoteDesktopStreamManager({
+    toolsDir,
+    onLog: appendLog,
+  });
 
   const resolveGameDir = (rawDir: string): string => {
     return resolveGameTargetPath(rawDir, paths.appRoot);
@@ -879,6 +886,7 @@ a,button{display:inline-flex;align-items:center;justify-content:center;min-heigh
     library,
     devices,
     tunnel,
+    remoteStream,
     updater,
     state,
     getActivePort: () => activePort,

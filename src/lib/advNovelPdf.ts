@@ -74,14 +74,18 @@ export interface GenerateNovelPdfResult {
 }
 
 const HAS_CJK_OR_ALPHA_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaffA-Za-z0-9]/;
+const HAS_CJK_HAN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
 const HAS_JP_KANA_RE = /[\u3041-\u3096\u30a1-\u30fa]/;
 const ASSET_LIKE_RE =
   /^[A-Za-z0-9_./\\-]+(?:\.(?:png|jpg|jpeg|webp|bmp|gif|ogg|wav|mp3|m4a|flac|mp4|webm|avi|wmv|ks|tjs|xp3|rpy|rpyc|ast|ttf|otf))$/i;
 
 const NON_STORY_SCRIPT_BASENAME_RE =
-  /^(?:first|macro|macros|config|override|afterinit\d*|default|init|initialize|system|kag|tjs|title|cgmode|cg_mode|replay|recollection|backlog|saveload|save|load|history|rmenu|plugin|plugins|voice|sound|bgm|se|staff|staffroll|credit|credits|screens|gui|options|define|variables|func|functions|sub|util|utils|common_macro|envinit)\.(?:ks|rpy|ast)$/i;
+  /^(?:first|macro\w*|macros\w*|config\w*|override\w*|afterinit\d*|default\w*|init\w*|initialize\w*|system\w*|kag\w*|tjs\w*|title\w*|cgmode\w*|cg_mode\w*|cg\d*|gallery\w*|replay\w*|recollection\w*|backlog\w*|saveload\w*|save\w*|load\w*|history\w*|rmenu\w*|menu\w*|hud\w*|ui_?\w*|button\w*|layer\w*|plugin\w*|plugins\w*|voice\w*|sound\w*|bgm\w*|se_?\w*|movie\w*|anim\w*|effect\w*|cutin\w*|quake\w*|charadef\w*|startup\w*|boot\w*|preload\w*|debug\w*|test\w*|staff\w*|credit\w*|screens|gui|options|define\w*|variables\w*|func\w*|sub_?\w*|util\w*|common_macro\w*|envinit\w*)\.(?:ks|rpy|ast)$/i;
 
-const NON_STORY_DIR_PREFIX_RE = /^(?:system|plugin|plugins|kag3?|tyrano|macro|macros|ui|gui)\//i;
+const NON_STORY_DIR_PREFIX_RE = /^(?:system|plugin|plugins|kag3?|tyrano|macro|macros|ui|gui|anim|effect|movie)\//i;
+
+const KAG_CODE_ARTIFACT_RE =
+  /(?:\b(?:exp|storage|layer|page|time|left|top|visible|opacity|cond|target|macro|endmacro|eval|if|elsif|endif|iscript|endscript)\s*=|\b(?:sf|tf|f|mp|kag)\.[A-Za-z_]|\[\s*(?:if|elsif|else|endif|eval|macro|endmacro|image|freeimage|layopt|trans|wt|playse|playbgm|fadeout|wait|jump|call|return)\b)/i;
 
 // KAG / KiriKiri speaker command macros: @nm t="雪風", [name text="雪風"], [chara_ptext name="雪風"], [talk name="雪風"], etc.
 const KS_SPEAKER_CMD_RE =
@@ -184,15 +188,21 @@ function prepareEmbeddableFontBytes(rawBuf: Buffer): Buffer {
 }
 
 /**
- * Unpacks `.ttc` if needed and verifies via `@pdf-lib/fontkit` that the SFNT buffer contains genuine
- * vector Bézier outlines (`g.path.commands.length > 0`) for Traditional Chinese glyphs (`中`, `繁`).
- * Rejects bitmap-only (`CBDT`/`EBDT`, e.g. `unifont_sample.ttf`) and malformed CFF fonts (`unifont.otf`).
+ * Unpacks `.ttc` if needed and verifies via `@pdf-lib/fontkit` that the SFNT buffer uses
+ * genuine TrueType (`glyf`) vector Bézier outlines for Traditional Chinese glyphs (`中`, `繁`).
+ *
+ * CRITICAL: `pdf-lib` + `@pdf-lib/fontkit` corrupts CID-keyed OpenType CFF (`.otf`) fonts
+ * (producing garbled/mojibake CJK glyphs in both `subset: true` and `subset: false` modes).
+ * Requiring `glyf` TrueType outlines ensures 100% accurate CJK rendering across all PDF viewers.
  */
-function prepareValidCjkFontBytes(rawBuf: Buffer): Buffer | null {
+export function prepareValidCjkFontBytes(
+  rawBuf: Buffer,
+  opts: { allowVariable?: boolean } = {},
+): Buffer | null {
   if (!rawBuf || rawBuf.length < 4096) return null;
   const tag = rawBuf.subarray(0, 4).toString('ascii');
   const isTtf = rawBuf[0] === 0x00 && rawBuf[1] === 0x01 && rawBuf[2] === 0x00 && rawBuf[3] === 0x00;
-  if (!isTtf && tag !== 'OTTO' && tag !== 'true' && tag !== 'ttcf') {
+  if (!isTtf && tag !== 'true' && tag !== 'ttcf') {
     return null;
   }
   try {
@@ -200,13 +210,14 @@ function prepareValidCjkFontBytes(rawBuf: Buffer): Buffer | null {
     const fkFont = fontkit.create(prepared) as unknown as {
       hasGlyphForCodePoint?: (cp: number) => boolean;
       glyphForCodePoint?: (cp: number) => { path?: { commands?: unknown[] } };
-      'CFF '?: { topDict?: unknown };
       directory?: { tables?: Record<string, unknown> };
     };
     const tables = fkFont?.directory?.tables || {};
     const hasGlyf = Boolean(tables['glyf']);
-    const hasValidCff = Boolean(tables['CFF '] && fkFont['CFF ']?.topDict);
-    if (!hasGlyf && !hasValidCff) {
+    if (!hasGlyf) {
+      return null;
+    }
+    if (!opts.allowVariable && tables['fvar']) {
       return null;
     }
     if (typeof fkFont.hasGlyphForCodePoint === 'function') {
@@ -227,21 +238,46 @@ function prepareValidCjkFontBytes(rawBuf: Buffer): Buffer | null {
   }
 }
 
+const NOVEL_TRUETYPE_FONT_URLS: Array<{ fileName: string; url: string; allowVariable?: boolean }> = [
+  {
+    fileName: 'LXGWWenKaiTC-Regular.ttf',
+    url: 'https://cdn.jsdelivr.net/gh/lxgw/LxgwWenKaiTC@main/fonts/TTF/LXGWWenKaiTC-Regular.ttf',
+  },
+  {
+    fileName: 'LXGWWenKaiTC-Regular.ttf',
+    url: 'https://raw.githubusercontent.com/lxgw/LxgwWenKaiTC/main/fonts/TTF/LXGWWenKaiTC-Regular.ttf',
+  },
+  {
+    fileName: 'NotoSansTC-Variable.ttf',
+    url: 'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/notosanstc/NotoSansTC%5Bwght%5D.ttf',
+    allowVariable: true,
+  },
+  {
+    fileName: 'NotoSansTC-Variable.ttf',
+    url: 'https://raw.githubusercontent.com/google/fonts/main/ofl/notosanstc/NotoSansTC%5Bwght%5D.ttf',
+    allowVariable: true,
+  },
+];
+
 let cachedDefaultCjkFont: { fontBytes: Buffer; fontSource: string } | null = null;
 
 /**
- * Resolves an embeddable Traditional Chinese / CJK font buffer (.ttf / .otf / unpacked .ttc)
- * with offline OS font priority when NotoSansTC isn't cached yet.
+ * Resolves an embeddable TrueType (`glyf`) Traditional Chinese / CJK font buffer (.ttf / unpacked .ttc)
+ * with offline OS font priority (Windows `msjh.ttc` / `kaiu.ttf`, macOS `PingFang.ttc`) and automatic
+ * static TrueType `LXGWWenKaiTC-Regular.ttf` download fallback.
  */
 export async function resolveNovelCjkFontBytes(
   assetsDir: string,
   customFontPath = '',
 ): Promise<{ fontBytes: Buffer; fontSource: string }> {
-  // 1. Explicit user-configured custom font path
+  // 1. Explicit user-configured custom TrueType font path
   if (customFontPath.trim()) {
     const resolved = path.resolve(customFontPath.trim());
     if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-      const valid = prepareValidCjkFontBytes(fs.readFileSync(resolved));
+      const raw = fs.readFileSync(resolved);
+      const valid =
+        prepareValidCjkFontBytes(raw, { allowVariable: false }) ||
+        prepareValidCjkFontBytes(raw, { allowVariable: true });
       if (valid) {
         return { fontBytes: valid, fontSource: path.basename(resolved) };
       }
@@ -250,39 +286,44 @@ export async function resolveNovelCjkFontBytes(
     return cachedDefaultCjkFont;
   }
 
-  // 2. Cached Noto Sans TC in <assetsDir>/fonts/ or workspace <cwd>/data/assets/fonts/
+  // 2. Cached static TrueType CJK font in <assetsDir>/fonts/ or workspace <cwd>/data/assets/fonts/
   const fontDirs = Array.from(
     new Set([path.join(assetsDir, 'fonts'), path.resolve(process.cwd(), 'data', 'assets', 'fonts')]),
   );
-  for (const cacheDir of fontDirs) {
-    for (const name of ['NotoSansTC-Regular.otf', 'NotoSansTC-Regular.ttf', 'NotoSansCJKtc-Regular.otf']) {
-      const cand = path.join(cacheDir, name);
-      if (fs.existsSync(cand) && fs.statSync(cand).isFile() && fs.statSync(cand).size > 100_000) {
-        const valid = prepareValidCjkFontBytes(fs.readFileSync(cand));
-        if (valid) {
-          const result = { fontBytes: valid, fontSource: name };
-          if (!customFontPath.trim()) cachedDefaultCjkFont = result;
-          return result;
+  for (const allowVariable of [false, true]) {
+    for (const cacheDir of fontDirs) {
+      for (const name of [
+        'LXGWWenKaiTC-Regular.ttf',
+        'NotoSansTC-Regular.ttf',
+        'NotoSansCJKtc-Regular.ttf',
+        'NotoSansTC-Variable.ttf',
+      ]) {
+        const cand = path.join(cacheDir, name);
+        if (fs.existsSync(cand) && fs.statSync(cand).isFile() && fs.statSync(cand).size > 100_000) {
+          const valid = prepareValidCjkFontBytes(fs.readFileSync(cand), { allowVariable });
+          if (valid) {
+            const result = { fontBytes: valid, fontSource: name };
+            if (!customFontPath.trim()) cachedDefaultCjkFont = result;
+            return result;
+          }
         }
       }
     }
   }
 
-  // 3. Offline local OS vector CJK fonts (Windows / macOS / Linux)
+  // 3. Offline local OS TrueType (`glyf`) CJK fonts (Windows / macOS / Linux)
   const winFontsDir = path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts');
   const systemCandidates = [
-    path.join(winFontsDir, 'msjh.ttc'), // Microsoft JhengHei (微軟正黑體, standard on Windows 10/11)
-    path.join(winFontsDir, 'kaiu.ttf'), // DFKai-SB (標楷體)
-    path.join(winFontsDir, 'mingliu.ttc'), // MingLiU / PMingLiU (新細明體)
-    path.join(winFontsDir, 'msyh.ttc'), // Microsoft YaHei
+    path.join(winFontsDir, 'msjh.ttc'), // Microsoft JhengHei (微軟正黑體, TrueType glyf on Windows 10/11)
+    path.join(winFontsDir, 'kaiu.ttf'), // DFKai-SB (標楷體, TrueType glyf)
+    path.join(winFontsDir, 'mingliu.ttc'), // MingLiU / PMingLiU (新細明體, TrueType glyf)
+    path.join(winFontsDir, 'msyh.ttc'), // Microsoft YaHei (TrueType glyf)
     path.join(winFontsDir, 'YuGothR.ttc'),
     path.join(winFontsDir, 'msgothic.ttc'),
     '/System/Library/Fonts/PingFang.ttc',
     '/System/Library/Fonts/STHeiti Medium.ttc',
     '/Library/Fonts/Arial Unicode.ttf',
-    '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
     '/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc',
-    '/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc',
     '/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf',
     '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc',
     '/usr/share/fonts/truetype/wqy/wqy-microhei.ttc',
@@ -291,7 +332,7 @@ export async function resolveNovelCjkFontBytes(
   for (const sysPath of systemCandidates) {
     try {
       if (fs.existsSync(sysPath) && fs.statSync(sysPath).isFile() && fs.statSync(sysPath).size > 100_000) {
-        const valid = prepareValidCjkFontBytes(fs.readFileSync(sysPath));
+        const valid = prepareValidCjkFontBytes(fs.readFileSync(sysPath), { allowVariable: false });
         if (valid) {
           const result = { fontBytes: valid, fontSource: path.basename(sysPath) };
           if (!customFontPath.trim()) cachedDefaultCjkFont = result;
@@ -303,13 +344,45 @@ export async function resolveNovelCjkFontBytes(
     }
   }
 
-  // 4. Download & cache Noto Sans TC automatically
-  const downloadedPath = await ensureNotoSansTc(assetsDir, '');
-  const raw = fs.readFileSync(downloadedPath);
-  const valid = prepareValidCjkFontBytes(raw);
-  const result = { fontBytes: valid || prepareEmbeddableFontBytes(raw), fontSource: path.basename(downloadedPath) };
-  if (!customFontPath.trim()) cachedDefaultCjkFont = result;
-  return result;
+  // 4. Download & cache a static TrueType (`glyf`) Traditional Chinese font (LXGW WenKai TC / Noto Sans TC TTF)
+  const cacheDir = path.join(assetsDir, 'fonts');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  let lastErr: unknown = null;
+  for (const cand of NOVEL_TRUETYPE_FONT_URLS) {
+    try {
+      const resp = await fetch(cand.url, { redirect: 'follow', signal: AbortSignal.timeout(45_000) });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const buf = Buffer.from(await resp.arrayBuffer());
+      const valid = prepareValidCjkFontBytes(buf, { allowVariable: Boolean(cand.allowVariable) });
+      if (!valid) throw new Error('字型缺少 TrueType 繁體向量輪廓');
+      const target = path.join(cacheDir, cand.fileName);
+      const tmp = `${target}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(tmp, buf);
+      fs.renameSync(tmp, target);
+      const result = { fontBytes: valid, fontSource: cand.fileName };
+      if (!customFontPath.trim()) cachedDefaultCjkFont = result;
+      return result;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  // Last-resort check if ensureNotoSansTc provides a TrueType file
+  try {
+    const fallbackPath = await ensureNotoSansTc(assetsDir, '');
+    const valid = prepareValidCjkFontBytes(fs.readFileSync(fallbackPath), { allowVariable: true });
+    if (valid) {
+      const result = { fontBytes: valid, fontSource: path.basename(fallbackPath) };
+      if (!customFontPath.trim()) cachedDefaultCjkFont = result;
+      return result;
+    }
+  } catch {
+    // ignore
+  }
+
+  throw new Error(
+    `找不到可用的 TrueType (.ttf/.ttc) 繁體中文字型，且自動下載失敗 (${String(lastErr)})。請於設定中指定本機 TrueType 繁體字型（例如 C:\\Windows\\Fonts\\msjh.ttc 或 kaiu.ttf）。`,
+  );
 }
 
 function applyGlossaryFallback(text: string, glossary?: Record<string, string>): string {
@@ -345,11 +418,8 @@ export function cleanAdvTextForNovel(raw: string): string {
   s = s.replace(/\[(?:r|lr)\]/gi, '\n');
   s = s.replace(/\{p(?:=[^}]*)?\}/gi, '\n');
 
-  // Strip known KAG / TyranoScript inline tags (preserving full-width 【...】 and non-command brackets)
-  s = s.replace(
-    /\[(?:\/?(?:l|p|cm|er|ct|np|wt|pcm|plc|ruby|endruby|rt|emb|font|resetfont|style|resetstyle|nowait|endnowait|indent|endindent|link|endlink|graph|playse|stopse|playbgm|stopbgm|voice|wait|quake| shakes|delay|autostart|autostop|chara_\w+|kanim|wa)\b[^\]]*)\]/gi,
-    '',
-  );
+  // Strip ALL KAG / TyranoScript command tags [tag ...] (preserving full-width 【...】 brackets)
+  s = s.replace(/\[(?:\/?[A-Za-z_][A-Za-z0-9_:-]*(?:\s+[^\]]*)?)\]/g, '');
 
   // Strip Ren'Py inline text tags: {b}, {/b}, {color=#fff}, {w}, {nw}, {fast}, {cps=20}, etc.
   s = s.replace(
@@ -361,12 +431,14 @@ export function cleanAdvTextForNovel(raw: string): string {
   s = s.replace(/\\[CNIVGcnivg]\[\d+\]/g, '');
   s = s.replace(/\\cself\[\d+\]|\\cdb\[[^\]]+\]|\\f\[[^\]]*\]|\\s\[\d+\]/gi, '');
   s = s.replace(/\\[.!|^><{}]/g, '');
+  // Strip trailing KAG macro line-continuation backslash
+  s = s.replace(/[ \t]*\\[ \t]*$/gm, '');
 
   // Collapse excessive blank lines & trim outer spaces per line while preserving internal spacing
   const cleanedLines = s
     .split('\n')
     .map((ln) => ln.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ufeff]/g, '').trim())
-    .filter(Boolean);
+    .filter((ln) => Boolean(ln) && !KAG_CODE_ARTIFACT_RE.test(ln));
 
   return cleanedLines.join('\n').trim();
 }
@@ -378,12 +450,17 @@ function resolveLineTranslation(
 ): { text: string; isTranslated: boolean } {
   const exact = transMap.get(sourceCore) ?? transMap.get(sourceCore.trim());
   if (exact && exact.trim()) {
-    return { text: cleanAdvTextForNovel(exact), isTranslated: true };
+    const cleaned = cleanAdvTextForNovel(exact);
+    return { text: cleaned, isTranslated: Boolean(cleaned) };
   }
-  // Check if line already has no Japanese Kana (e.g. pure Kanji/numbers/punctuation or pre-patched script)
   const cleanedSrc = cleanAdvTextForNovel(sourceCore);
+  if (!cleanedSrc) {
+    return { text: '', isTranslated: false };
+  }
   const glossed = applyGlossaryFallback(cleanedSrc, glossary);
-  const isTranslated = glossed !== cleanedSrc || !HAS_JP_KANA_RE.test(glossed);
+  // Only count as translated if glossary replaced terms OR text already contains CJK Han without Japanese Kana
+  const isTranslated =
+    glossed !== cleanedSrc || (HAS_CJK_HAN_RE.test(glossed) && !HAS_JP_KANA_RE.test(glossed));
   return { text: glossed, isTranslated };
 }
 
@@ -577,6 +654,7 @@ function parseKsScriptToNovelBlocks(
   const lines = content.split(/\r?\n/);
   const blocks: NovelBlock[] = [];
   let inCodeBlock = false;
+  let inMacroBlock = false;
   let activeSpeaker: string | null = null;
   let speakerPersistsAcrossPages = false;
   let pendingStandaloneSpeaker: string | null = null;
@@ -615,15 +693,26 @@ function parseKsScriptToNovelBlocks(
     if (!trimmed) continue;
     const low = trimmed.toLowerCase();
 
-    if (/^(?:\[iscript\]|@iscript\b|\[html\]|@html\b)/.test(low)) {
+    if (/^(?:\[iscript\b|@iscript\b|\[html\b|@html\b)/.test(low)) {
       inCodeBlock = true;
       continue;
     }
-    if (/^(?:\[endscript\]|@endscript\b|\[endhtml\]|@endhtml\b)/.test(low)) {
+    if (/^(?:\[endscript\b|@endscript\b|\[endhtml\b|@endhtml\b)/.test(low)) {
       inCodeBlock = false;
       continue;
     }
     if (inCodeBlock) continue;
+
+    // Skip KAG macro definitions ([macro ...] ... [endmacro]) so animation/effect scripts never leak into novel text
+    if (/(?:^|[\s\]])(?:\[macro\b|@macro\b)/.test(low) && !/\[endmacro\b/.test(low)) {
+      inMacroBlock = true;
+      continue;
+    }
+    if (/\[endmacro\b|@endmacro\b/.test(low)) {
+      inMacroBlock = /\[macro\b/.test(low) && low.lastIndexOf('[macro') > low.lastIndexOf('[endmacro');
+      continue;
+    }
+    if (inMacroBlock) continue;
 
     // Comment lines
     if (trimmed.startsWith(';') || trimmed.startsWith('//')) {
@@ -718,7 +807,17 @@ function parseKsScriptToNovelBlocks(
       continue;
     }
 
-    const parts = splitKsTextLine(rawLine);
+    // Skip pure @-prefixed KAG command lines not handled above
+    if (trimmed.startsWith('@')) continue;
+
+    // Strip KAG trailing macro continuation backslash `\` and skip pure-tag lines (e.g. `[if exp="..."][image ...] \`)
+    const lineNoCont = rawLine.replace(/[ \t]*\\[ \t]*$/, '');
+    const strippedPreview = lineNoCont.replace(/\[(?:\/?[A-Za-z_][A-Za-z0-9_:-]*(?:\s+[^\]]*)?)\]/g, '').trim();
+    if (!strippedPreview || !HAS_CJK_OR_ALPHA_RE.test(strippedPreview) || KAG_CODE_ARTIFACT_RE.test(strippedPreview)) {
+      continue;
+    }
+
+    const parts = splitKsTextLine(lineNoCont);
     if (!parts) continue;
 
     // TyranoScript `#Speaker`
@@ -733,10 +832,10 @@ function parseKsScriptToNovelBlocks(
     // `[link ...]` inline choice
     if (/\[link\b/i.test(parts.prefix)) {
       flushParagraph();
-      totalLineCount++;
       const resolved = resolveLineTranslation(parts.core, transMap, glossary);
-      if (resolved.isTranslated) translatedLineCount++;
       if (resolved.text) {
+        totalLineCount++;
+        if (resolved.isTranslated) translatedLineCount++;
         pendingChoices.push(resolved.text);
       }
       continue;
@@ -752,11 +851,11 @@ function parseKsScriptToNovelBlocks(
       continue;
     }
 
-    totalLineCount++;
     const resolved = resolveLineTranslation(parts.core, transMap, glossary);
-    if (resolved.isTranslated) translatedLineCount++;
     let lineText = resolved.text;
     if (!lineText) continue;
+    totalLineCount++;
+    if (resolved.isTranslated) translatedLineCount++;
 
     let lineSpeaker: string | undefined = pendingStandaloneSpeaker || activeSpeaker || undefined;
     pendingStandaloneSpeaker = null;
@@ -1262,6 +1361,10 @@ export function sanitizeNovelPdfFilename(gameTitle: string, targetLang = '繁體
 // ---------------------------------------------------------------------------
 
 const GLYPH_FALLBACK_MAP: Record<string, string> = {
+  '▸': '◆',
+  '▶': '◆',
+  '►': '◆',
+  '·': '・',
   '♥': '♡',
   '❤': '♡',
   '💕': '♡',
@@ -1465,12 +1568,10 @@ export async function generateAdvNovelPdf(
   pdfDoc.setCreator('FapTool');
   pdfDoc.setCreationDate(new Date());
 
-  let cjkFont: PDFFont;
-  try {
-    cjkFont = await pdfDoc.embedFont(fontBytes, { subset: true });
-  } catch {
-    cjkFont = await pdfDoc.embedFont(fontBytes, { subset: false });
-  }
+  // CRITICAL: Always embed TrueType (`glyf`) CJK fonts with `{ subset: false }`.
+  // `@pdf-lib/fontkit` v1.1.1's TTFSubset renumbers glyph IDs inconsistently for large CJK fonts,
+  // dropping ~70% of glyphs into tofu/garbled boxes when `subset: true` is used.
+  const cjkFont: PDFFont = await pdfDoc.embedFont(fontBytes, { subset: false });
   const fh = createFontHelper(cjkFont);
 
   // JIS B5 Light-Novel Geometry (498.90 x 708.66 pt)
@@ -1614,7 +1715,7 @@ export async function generateAdvNovelPdf(
 
       if (blk.kind === 'choice') {
         for (const opt of blk.options) {
-          const prefix = '▸ 選項：';
+          const prefix = '◆ 選項：';
           const optLines = fh.wrapParagraph(`${prefix}${opt}`, 11, CONTENT_W - 16, CONTENT_W - 28);
           for (let li = 0; li < optLines.length; li++) {
             const p = ensureSpace(19, safeChTitle);
