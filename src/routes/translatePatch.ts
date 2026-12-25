@@ -40,7 +40,7 @@ import {
   patchGame,
   restoreDataDir,
 } from '../lib/rpgmParser';
-import { polishExistingEntries, type StopSignal } from '../lib/translator';
+import { parseGlossaryText, polishExistingEntries, type StopSignal } from '../lib/translator';
 import { inspectUnityWebGlGame } from '../lib/unityParser';
 import {
   collectWolfPatchFilesForZip,
@@ -297,11 +297,16 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
 
       if (ctx.isAdvTargetDir(gameDir)) {
         const leStatus = detectLocaleEmulator(ctx.toolsDir);
+        const advProfile = loadGameProfile(gameDir);
+        const advGlossary = parseGlossaryText(
+          String(effectiveCfg.glossary_raw || advProfile.glossary_raw || ''),
+        );
         const advStats = patchAdvGame(gameDir, mapping, {
           createBackup: true,
           applyLocaleFix: true,
           enableCgUnlock: installQol,
           managedLeProcPath: leStatus.le_proc_path || undefined,
+          glossary: advGlossary,
         });
         ctx.invalidateGameEntryCache(gameDir);
         const summary = ctx.summarizeGameProgress(gameDir, lang, scanJs);
@@ -560,11 +565,15 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
             `啟動前自動寫回 WOLF 繁體補丁：修改 ${wolfStats.files_modified} 個檔案，替換 ${wolfStats.strings_replaced} 處字串`,
           );
         } else if (isAdv) {
+          const advGlossary = parseGlossaryText(
+            String(profile.glossary_raw || cfg.glossary_raw || ''),
+          );
           const advStats = patchAdvGame(rawDir, mapping, {
             createBackup: true,
             applyLocaleFix: true,
             enableCgUnlock: cfg.install_qol_plugin !== false,
             managedLeProcPath: leStatus.le_proc_path || undefined,
+            glossary: advGlossary,
           });
           autoPatchedStats = advStats as unknown as Record<string, unknown>;
           const xp3Note = advStats.xp3_patched_in_place?.length

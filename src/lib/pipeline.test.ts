@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.3 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.4 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.3');
-  assert.equal(APP_VERSION, '3.0.3');
+  assert.equal(pkg.version, '3.0.4');
+  assert.equal(APP_VERSION, '3.0.4');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.3/m, 'README.md must include a v3.0.3 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.3-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.4/m, 'README.md must include a v3.0.4 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.4-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -8450,9 +8450,11 @@ test('KiriKiri pure code/macro tag filtering, glossary-less ADV character name e
       );
     }
 
-    // Real dialogue and static choice buttons MUST be cleanly extracted with outer tags peeled
+    // Real dialogue, KAG3 speaker tags, and static choice buttons MUST be cleanly extracted with outer tags peeled
     assert.deepEqual(texts, [
+      'ユキカゼ',
       '「凛子先輩、あそこにイングリッドがいるわ！」',
+      '秋山凛子',
       '「ええ、ユキカゼちゃん、慎重にいきましょう。」',
       '【アサギ／さくら】「準備は完了よ、イングリッドを止めましょう！」',
       'タツヤ「桐生先輩から連絡が入ったぞ。」',
@@ -9904,5 +9906,741 @@ test('KiriKiri F8 unlock covers scene replays (場景回想) and animation/movie
   assert.ok(tjs.includes('th.playvideo'));
   assert.ok(tjs.includes('已開啟全 CG／場景／動畫回想'));
 });
+
+test('RPG Maker MV/MZ anti-translation & external text games: CSV/TSV/TXT/custom JSON, TextScriptBase, SceneCustomMenuEx, MZ 101/357, and runtime convertEscapeCharactersEx translation', async () => {
+  const { renderMenuHookPluginJs, buildMenuHookDictionary } = await import('./menuHookPlugin');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-rpgm-extra-docs-'));
+
+  try {
+    const dataDir = path.join(tmpRoot, 'data');
+    const csvDir = path.join(dataDir, 'csv');
+    const textDir = path.join(tmpRoot, 'text');
+    const langDir = path.join(tmpRoot, 'lang');
+    const jsDir = path.join(tmpRoot, 'js');
+    const pluginsDir = path.join(jsDir, 'plugins');
+    fs.mkdirSync(csvDir, { recursive: true });
+    fs.mkdirSync(textDir, { recursive: true });
+    fs.mkdirSync(langDir, { recursive: true });
+    fs.mkdirSync(pluginsDir, { recursive: true });
+
+    // Minimal MZ core marker & System.json
+    fs.writeFileSync(path.join(jsDir, 'rmmz_core.js'), '// mz');
+    fs.writeFileSync(
+      path.join(dataDir, 'System.json'),
+      JSON.stringify({
+        gameTitle: '淫呪の迷宮～ミラと遊蕩の主～',
+        currencyUnit: 'G',
+        terms: { basic: [], commands: ['ニューゲーム'], params: [], messages: {} },
+      }),
+    );
+
+    // Map001.json with MZ code 101 speakerName (params[4]), code 357 plugin command text args, and MV code 356 D_TEXT
+    fs.writeFileSync(
+      path.join(dataDir, 'Map001.json'),
+      JSON.stringify({
+        displayName: '始まりの迷宮',
+        events: [
+          null,
+          {
+            id: 1,
+            pages: [
+              {
+                list: [
+                  { code: 101, indent: 0, parameters: ['Mira', 0, 0, 2, 'ミラ'] },
+                  { code: 401, indent: 0, parameters: ['ここはどこ……？'] },
+                  {
+                    code: 357,
+                    indent: 0,
+                    parameters: [
+                      'DTextPicture',
+                      'dText',
+                      '文字列ピクチャ準備',
+                      {
+                        text: '迷宮ガイドを開く',
+                        fileName: 'bg_dungeon.png',
+                        switchId: '12',
+                        nested: JSON.stringify({ helpText: '攻略のヒントを確認します。', se: { name: 'Cursor1', volume: 90, pitch: 100 } }),
+                      },
+                    ],
+                  },
+                  { code: 356, indent: 0, parameters: ['D_TEXT 特別な実績を解除した！ 24'] },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    // Malformed Map002.json should NOT crash extractEntries!
+    fs.writeFileSync(path.join(dataDir, 'Map002.json'), '{broken json');
+
+    // 1. External CSV (UskCsvLoader style: header + ID col 0 + multi-line quoted dialogue + dangerous voice col)
+    const origCsv =
+      'id,text,voice\n' +
+      'EV_001,"ミラの前に扉が現れた。\n奥から甘い匂いがする。",vo_mira_01.ogg\n' +
+      'TERM_GUIDE,ラビリンスガイド,se_ok.ogg\n';
+    fs.writeFileSync(path.join(csvDir, 'scenario.csv'), origCsv, 'utf8');
+
+    // 2. External TXT scenario file + README.txt (must be ignored!)
+    const origTxt = '// scenario header\n*label_start\n薄暗い回廊の奥で誰かが囁いている。\n';
+    fs.writeFileSync(path.join(textDir, 'intro.txt'), origTxt, 'utf8');
+    fs.writeFileSync(path.join(textDir, 'README.txt'), 'お読みください：これは説明書です。\n', 'utf8');
+
+    // 3. Custom JSON files (both inside data/ and inside lang/ja.json flat key-value dict!)
+    const origTermsJson = JSON.stringify(
+      {
+        TITLE_REPLAY: 'シーン回想',
+        TITLE_CONTINUE: 'つづきから',
+        se_confirm: { name: '決定音', volume: 90, pitch: 100, pan: 0 },
+      },
+      null,
+      2,
+    );
+    fs.writeFileSync(path.join(dataDir, 'UskMiraTerms.json'), origTermsJson, 'utf8');
+    const origLangJson = JSON.stringify(
+      {
+        UI_ACHIEVE: { title: '実績', desc: '獲得した実績の一覧です。', file: 'icon_star.png' },
+      },
+      null,
+      2,
+    );
+    fs.writeFileSync(path.join(langDir, 'ja.json'), origLangJson, 'utf8');
+
+    // 4. js/plugins.js with TextScriptBase multi-line textList (plus JS script entry that MUST be skipped!)
+    //    and SceneCustomMenuEx pure-Kanji menu labels
+    const pluginsJs =
+      'var $plugins = ' +
+      JSON.stringify([
+        {
+          name: 'TextScriptBase',
+          status: true,
+          description: '',
+          parameters: {
+            textList: JSON.stringify([
+              JSON.stringify({ id: 'TX_INTRO', text: 'ようこそ、淫呪の迷宮へ。\n気をつけて進むのですよ。' }),
+              JSON.stringify({ id: 'JS_CALC', text: 'const x = $gameVariables.value(1); return x > 0;' }),
+            ]),
+          },
+        },
+        {
+          name: 'SceneCustomMenuEx',
+          status: true,
+          description: '',
+          parameters: {
+            MenuList: JSON.stringify([
+              JSON.stringify({ name: '回想', help: '解放済みのイベントを見直します。', symbol: 'recollection' }),
+            ]),
+          },
+        },
+      ]) +
+      ';\n';
+    fs.writeFileSync(path.join(jsDir, 'plugins.js'), pluginsJs, 'utf8');
+
+    // Extract entries (even with scanPluginsJs=false, TextScriptBase + extra docs MUST be extracted!)
+    const entries = extractEntries(tmpRoot, true);
+    const texts = new Set(entries.map((e) => e.text));
+
+    // Verify all sources extracted
+    assert.ok(texts.has('ミラ'), 'Must extract MZ code 101 speakerName');
+    assert.ok(texts.has('迷宮ガイドを開く'), 'Must extract MZ code 357 plugin command text');
+    assert.ok(texts.has('攻略のヒントを確認します。'), 'Must extract nested JSON text in MZ code 357');
+    assert.ok(texts.has('特別な実績を解除した！'), 'Must extract MV code 356 D_TEXT');
+    assert.ok(
+      texts.has('ミラの前に扉が現れた。\n奥から甘い匂いがする。'),
+      'Must extract multi-line RFC-4180 CSV cell',
+    );
+    assert.ok(texts.has('ラビリンスガイド'), 'Must extract CSV UI term');
+    assert.ok(texts.has('薄暗い回廊の奥で誰かが囁いている。'), 'Must extract external .txt scenario line');
+    assert.ok(texts.has('シーン回想') && texts.has('つづきから'), 'Must extract flat key-value data/UskMiraTerms.json');
+    assert.ok(texts.has('実績') && texts.has('獲得した実績の一覧です。'), 'Must extract lang/ja.json pure-Kanji & desc');
+    assert.ok(
+      texts.has('ようこそ、淫呪の迷宮へ。\n気をつけて進むのですよ。'),
+      'Must extract TextScriptBase multi-line textList entry',
+    );
+    assert.ok(texts.has('回想') && texts.has('解放済みのイベントを見直します。'), 'Must extract SceneCustomMenuEx pure-Kanji name & help');
+
+    // Verify dangerous / non-text items strictly EXCLUDED
+    assert.equal(texts.has('EV_001'), false, 'CSV column 0 lookup ID must NOT be extracted');
+    assert.equal(texts.has('vo_mira_01.ogg'), false, 'CSV voice column must NOT be extracted');
+    assert.equal(texts.has('bg_dungeon.png'), false, 'Plugin command filename must NOT be extracted');
+    assert.equal(texts.has('決定音'), false, 'Audio descriptor (volume/pitch/pan) name must NOT be extracted');
+    assert.equal(texts.has('お読みください：これは説明書です。'), false, 'README.txt must NOT be extracted');
+    assert.equal(
+      texts.has('const x = $gameVariables.value(1); return x > 0;'),
+      false,
+      'TextScriptBase JS expression must NOT be extracted',
+    );
+
+    // Patch all docs & verify write-back
+    const translations: Record<string, string> = {
+      ミラ: '米拉',
+      迷宮ガイドを開く: '開啟迷宮指南',
+      '攻略のヒントを確認します。': '確認攻略提示。',
+      '特別な実績を解除した！': '解鎖了特別成就！',
+      'ミラの前に扉が現れた。\n奥から甘い匂いがする。': '米拉面前出現了一扇門。\n深處飄來甜美的香氣。',
+      ラビリンスガイド: '迷宮指南',
+      '薄暗い回廊の奥で誰かが囁いている。': '幽暗迴廊的深處有人正在低語。',
+      シーン回想: '場景回想',
+      つづきから: '繼續遊戲',
+      実績: '成就',
+      '獲得した実績の一覧です。': '已獲得的成就一覽。',
+      'ようこそ、淫呪の迷宮へ。\n気をつけて進むのですよ。': '歡迎來到淫咒迷宮。\n請小心前進喔。',
+      回想: '回想室',
+    };
+
+    const pStats = patchGame(tmpRoot, translations, { createBackup: true, scanPluginsJs: true });
+    assert.ok(pStats.files_modified >= 5, `Expected >= 5 modified files (Map + CSV + TXT + 2 JSONs), got ${pStats.files_modified}`);
+    assert.ok(pStats.strings_replaced >= 10, `Expected >= 10 replaced strings, got ${pStats.strings_replaced}`);
+    assert.equal(hasBackupDir(tmpRoot), true);
+
+    // Verify CSV lookup ID & voice preserved while dialogue translated
+    const patchedCsv = fs.readFileSync(path.join(csvDir, 'scenario.csv'), 'utf8');
+    assert.ok(patchedCsv.includes('EV_001,"米拉面前出現了一扇門。\n深處飄來甜美的香氣。",vo_mira_01.ogg'));
+    assert.ok(patchedCsv.includes('TERM_GUIDE,迷宮指南,se_ok.ogg'));
+    // Verify TXT, custom JSON, and Map001 patched cleanly
+    assert.ok(fs.readFileSync(path.join(textDir, 'intro.txt'), 'utf8').includes('幽暗迴廊的深處有人正在低語。'));
+    const patchedTerms = JSON.parse(fs.readFileSync(path.join(dataDir, 'UskMiraTerms.json'), 'utf8'));
+    assert.equal(patchedTerms.TITLE_REPLAY, '場景回想');
+    assert.equal(patchedTerms.se_confirm.name, '決定音');
+    const patchedMap1 = JSON.parse(fs.readFileSync(path.join(dataDir, 'Map001.json'), 'utf8'));
+    assert.equal(patchedMap1.events[1].pages[0].list[0].parameters[4], '米拉');
+    assert.equal(patchedMap1.events[1].pages[0].list[2].parameters[3].text, '開啟迷宮指南');
+    assert.equal(patchedMap1.events[1].pages[0].list[3].parameters[0], 'D_TEXT 解鎖了特別成就！ 24');
+
+    // Verify FapTool_MenuTranslate.js runtime translates multi-line TextScriptBase output from PluginManagerEx.convertEscapeCharactersEx!
+    const dict = buildMenuHookDictionary(translations);
+    assert.equal(
+      dict['ようこそ、淫呪の迷宮へ。\n気をつけて進むのですよ。'],
+      '歡迎來到淫咒迷宮。\n請小心前進喔。',
+      'buildMenuHookDictionary must retain multi-line TextScriptBase entries',
+    );
+    const hookJs = renderMenuHookPluginJs(dict);
+    const vmWin: Record<string, unknown> = {
+      PluginManagerEx: {
+        convertEscapeCharactersEx(text: string) {
+          return text === '\\tx[TX_INTRO]' ? 'ようこそ、淫呪の迷宮へ。\n気をつけて進むのですよ。' : text;
+        },
+      },
+      Window_Base: { prototype: { convertEscapeCharacters: (t: string) => t } },
+    };
+    vmWin.window = vmWin;
+    const vmCtx = vm.createContext(vmWin);
+    vm.runInContext(hookJs, vmCtx);
+    const expanded = (vmCtx.PluginManagerEx as { convertEscapeCharactersEx: (s: string) => string }).convertEscapeCharactersEx(
+      '\\tx[TX_INTRO]',
+    );
+    assert.equal(expanded, '歡迎來到淫咒迷宮。\n請小心前進喔。', 'Runtime convertEscapeCharactersEx must translate expanded TextScriptBase multi-line text');
+
+    // Verify restoreDataDir restores ALL standard AND extra docs verbatim!
+    assert.equal(restoreDataDir(tmpRoot), true);
+    assert.equal(fs.readFileSync(path.join(csvDir, 'scenario.csv'), 'utf8'), origCsv);
+    assert.equal(fs.readFileSync(path.join(textDir, 'intro.txt'), 'utf8'), origTxt);
+    assert.equal(fs.readFileSync(path.join(dataDir, 'UskMiraTerms.json'), 'utf8'), origTermsJson);
+    assert.equal(fs.readFileSync(path.join(langDir, 'ja.json'), 'utf8'), origLangJson);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('KiriKiri F8 scene & animation replay regression fix: sys_* gallery scripts, mode/sys/title flags, character-named flags, 2D arrays, bitmask ORing, and deep F8 restore in TJS2 VM', async () => {
+  const { scanKiriKiriCgFlagsFromScripts, buildKiriKiriTcFontOverrideTjs } = await import('./localeFixer');
+  const { CURRENT_ADV_PATCH_VERSION } = await import('./advParser');
+
+  assert.ok(CURRENT_ADV_PATCH_VERSION >= 6, 'CURRENT_ADV_PATCH_VERSION must be >= 6');
+
+  const scanned = scanKiriKiriCgFlagsFromScripts(
+    [
+      {
+        // Black Lilith style sys_* gallery/replay/anime scripts (previously blocked by KIRIKIRI_DENIED_SYSTEM_FILE_RE!)
+        name: 'scenario/sys_kaisou.ks',
+        content: `
+          [if exp="sf.kaisou_mode == 1"][endif]
+          [if exp="sf.naomi_h1 == 1"][endif]
+          [if exp="sf.lity_01 >= 1"][endif]
+          [if exp="sf.scene_play_01 == 1"][endif]
+          [if exp="sf.scene[0][1] == 1"][endif]
+          [if exp="sf.scene[1][2] == 1"][endif]
+          [if exp="sf.sys_clear == 1"][endif]
+          [if exp="sf.scene_mask & 1"][endif]
+          [if exp="sf.scene_mask & 2"][endif]
+          [if exp="sf.scene_mask & 4"][endif]
+          [eval exp="sf.screen_mode = 1"]
+          [eval exp="sf.clear_voice = 0"]
+        `,
+      },
+      {
+        name: 'scenario/sys_anime.ks',
+        content: `
+          [if exp="sf.anime_mode == 1"][endif]
+          [if exp="sf.maya_anm01 == 1"][endif]
+          [if exp="sf.anime[0][2] == 1"][endif]
+          [eval exp="sf.movie_vol = 75"]
+          [eval exp="sf.movie_skip = 0"]
+        `,
+      },
+      {
+        name: 'scenario/sys_cg.ks',
+        content: `
+          [if exp="sf.sys_cg_01 == 1 && sf.title_clear == 1"][endif]
+        `,
+      },
+      {
+        // Audio/voice system script MUST still be completely excluded!
+        name: 'scenario/sys_voice_ti.ks',
+        content: `
+          [if exp="sf.sys_voice_ti == 0"][eval exp="f.ti = 'sv01.ogg'"][endif]
+          [playse storage="&f.ti"]
+        `,
+      },
+    ],
+    1800,
+    [],
+  );
+
+  const byKey = new Map(scanned.map((s) => [s.key, s]));
+  assert.ok(byKey.has('kaisou_mode'), 'sys_kaisou.ks sf.kaisou_mode MUST be scanned');
+  assert.ok(byKey.has('anime_mode'), 'sys_anime.ks sf.anime_mode MUST be scanned');
+  assert.ok(byKey.has('naomi_h1') && byKey.has('lity_01') && byKey.has('maya_anm01'), 'Character-named gallery/anime flags MUST be scanned');
+  assert.ok(byKey.has('scene_play_01') && byKey.has('sys_clear') && byKey.has('sys_cg_01') && byKey.has('title_clear'), 'Positive mode/sys/title/play flags MUST be scanned');
+  assert.equal(byKey.get('scene')?.isArray2d, true, 'sf.scene[i][j] MUST be scanned as 2D array');
+  assert.equal(byKey.get('scene')?.arrayLen, 2);
+  assert.equal(byKey.get('scene')?.innerLen, 3);
+  assert.equal(byKey.get('anime')?.isArray2d, true, 'sf.anime[i][j] MUST be scanned as 2D array');
+  assert.equal(byKey.get('scene_mask')?.isBitmask, true);
+  assert.equal(byKey.get('scene_mask')?.value, 7);
+
+  // Strict safety exclusions MUST still hold!
+  assert.equal(byKey.has('sys_voice_ti'), false, 'sys_voice_ti MUST remain excluded');
+  assert.equal(byKey.has('clear_voice'), false, 'clear_voice MUST remain excluded');
+  assert.equal(byKey.has('screen_mode'), false, 'screen_mode MUST remain excluded');
+  assert.equal(byKey.has('movie_vol'), false, 'movie_vol MUST remain excluded');
+  assert.equal(byKey.has('movie_skip'), false, 'movie_skip MUST remain excluded');
+
+  // Execute generated Override.tjs inside a strict TJS2-compatible JS VM to verify runtime unlock + bitmask OR + 2D arrays + deep restore!
+  const tjsSrc = buildKiriKiriTcFontOverrideTjs({ enableCgUnlock: true, cgFlags: scanned });
+  const jsShim = tjsSrc
+    .replace(/%\[/g, '__tjsDict(')
+    .replace(/\](\s*;)/g, (m) => m)
+    .replace(/%\[/g, '({')
+    .replace(/typeof\s+([A-Za-z0-9_$.[\]]+)\s*(==|!=)\s*"(String|Integer|Real|Object|void|undefined)"/g, (_m, expr, op, typ) => {
+      const cmp = op === '==' ? '===' : '!==';
+      return `__tjsTypeof(${expr}) ${cmp} "${typ}"`;
+    })
+    .replace(/\(([^()]+)\s+instanceof\s+"(Array|Dictionary)"\)/g, '(__tjsInstanceof($1, "$2"))')
+    .replace(/\binvalidate\s+[A-Za-z0-9_$.]+;/g, ';')
+    .replace(/\}\s*incontextof\s+[A-Za-z0-9_$.]+;/g, '};');
+
+  // Fix %[] -> __tjsDict() and TJS2 `void` identifier -> `__tjsVoid`
+  const runnableJs = tjsSrc
+    .replace(/%\[\]/g, '__tjsDict()')
+    .replace(/typeof\s+([A-Za-z0-9_$.[\]]+)\s*(==|!=)\s*"(String|Integer|Real|Object|void|undefined)"/g, (_m, expr, op, typ) => {
+      const cmp = op === '==' ? '===' : '!==';
+      return `__tjsTypeof(${expr}) ${cmp} "${typ}"`;
+    })
+    .replace(/typeof\s+([A-Za-z0-9_$.[\]]+)\s*(===|!==)\s*"(String|Integer|Real|Object|void|undefined)"/g, (_m, expr, op, typ) => {
+      return `__tjsTypeof(${expr}) ${op} "${typ}"`;
+    })
+    .replace(/\(([A-Za-z0-9_$.[\]]+)\s+instanceof\s+"(Array|Dictionary)"\)/g, '(__tjsInstanceof($1, "$2"))')
+    .replace(/\b([A-Za-z0-9_$.[\]]+)\s+instanceof\s+"(Array|Dictionary)"/g, '__tjsInstanceof($1, "$2")')
+    .replace(/\binvalidate\s+[A-Za-z0-9_$.]+;/g, ';')
+    .replace(/\}\s*incontextof\s+[A-Za-z0-9_$.]+;/g, '};')
+    .replace(/(?<!["'])\bvoid\b(?!["'])/g, '__tjsVoid');
+  void jsShim;
+
+  const makeTjsDict = (init: Record<string, unknown> = {}) => {
+    const d: Record<string, unknown> = { ...init };
+    Object.defineProperty(d, '__isTjsDict', { value: true, enumerable: false });
+    return d;
+  };
+  const makeTjsArr = <T,>(items: T[] = []) => {
+    const a: unknown[] = [...items];
+    Object.defineProperty(a, 'count', { get: () => a.length, enumerable: false, configurable: true });
+    Object.defineProperty(a, 'assign', {
+      value: (src: Record<string, unknown>) => {
+        a.length = 0;
+        for (const [k, v] of Object.entries(src)) {
+          a.push(k, v);
+        }
+      },
+      enumerable: false,
+      configurable: true,
+    });
+    return a;
+  };
+
+  // Patch Array.prototype inside isolated VM context so `[]` literals support `.count` and `.assign(dict)` like TJS2!
+  const sf = makeTjsDict({
+    sys_voice_ti: 0,
+    clear_voice: 0,
+    movie_vol: 75,
+    movie_skip: 0,
+    scene_mask: 8, // 0b1000: previously cur >= 7 skipped ORing! Must become 8 | 7 = 15!
+    scene: [
+      [1, 0, 0],
+      [0, 0, 0],
+    ],
+    // Encrypted-XP3 runtime nested 2D array not known statically:
+    runtime_anime_grid: [
+      [0, 0],
+      [0, 1],
+    ],
+  });
+  let tick = 1000;
+  let savedCount = 0;
+  const kagObj = {
+    sflags: sf,
+    caption: 'TestGame',
+    sceneList: [{ flag: 'runtime_scene_99' }],
+    saveSystemVariables: () => {
+      savedCount++;
+    },
+    tagHandlers: {},
+  };
+  const vmGlobal: Record<string, unknown> = {
+    __tjsVoid: undefined,
+    kag: kagObj,
+    System: {
+      getTickCount: () => tick,
+      addContinuousHandler: () => {},
+    },
+    __tjsDict: () => makeTjsDict(),
+    __tjsTypeof: (v: unknown) => {
+      if (v === undefined) return 'undefined';
+      if (typeof v === 'string') return 'String';
+      if (typeof v === 'number') return Number.isInteger(v) ? 'Integer' : 'Real';
+      if (typeof v === 'object') return 'Object';
+      return typeof v;
+    },
+    __tjsInstanceof: (v: unknown, cls: string) => {
+      if (cls === 'Array') return Array.isArray(v);
+      if (cls === 'Dictionary') return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+      return false;
+    },
+  };
+  vmGlobal.global = vmGlobal;
+  const ctx = vm.createContext(vmGlobal);
+  vm.runInContext(
+    `
+    Object.defineProperty(Array.prototype, 'count', { get: function() { return this.length; }, configurable: true });
+    Object.defineProperty(Array.prototype, 'assign', {
+      value: function(src) {
+        this.length = 0;
+        var keys = Object.keys(src);
+        for (var i = 0; i < keys.length; i++) { this.push(keys[i], src[keys[i]]); }
+      },
+      configurable: true
+    });
+    `,
+    ctx,
+  );
+  // Ensure pre-populated arrays inherit VM Array.prototype (or already have count/assign)
+  sf.scene = vm.runInContext('[[1, 0, 0], [0, 0, 0]]', ctx);
+  sf.runtime_anime_grid = vm.runInContext('[[0, 0], [0, 1]]', ctx);
+  kagObj.sceneList = vm.runInContext('[{ flag: "runtime_scene_99" }]', ctx);
+  void makeTjsArr;
+
+  vm.runInContext(runnableJs, ctx);
+  const toggleFn = vmGlobal.__ft_toggleKiriKiriCgUnlock as () => boolean;
+  assert.equal(typeof toggleFn, 'function');
+
+  // 1st F8 press: Unlock all CG + scene + animation replays!
+  assert.equal(toggleFn(), true);
+  assert.equal(sf.kaisou_mode, 1);
+  assert.equal(sf.anime_mode, 1);
+  assert.equal(sf.naomi_h1, 1);
+  assert.equal(sf.lity_01, 1);
+  assert.equal(sf.maya_anm01, 1);
+  assert.equal(sf.sys_clear, 1);
+  assert.equal(sf.title_clear, 1);
+  assert.equal(sf.scene_play_01, 1);
+  assert.equal(sf.scene_mask, 15, 'Bitmask ORing MUST turn 8 | 7 into 15 instead of skipping because 8 >= 7');
+  assert.deepEqual(Array.from((sf.scene as number[][]).map((r) => Array.from(r))), [
+    [1, 1, 1],
+    [1, 1, 1],
+  ]);
+  assert.deepEqual(Array.from((sf.anime as number[][]).map((r) => Array.from(r))), [[1, 1, 1]]);
+  assert.deepEqual(Array.from((sf.runtime_anime_grid as number[][]).map((r) => Array.from(r))), [
+    [1, 1],
+    [1, 1],
+  ]);
+  assert.equal(sf.runtime_scene_99, 1, 'kag.sceneList runtime table MUST be unlocked');
+  // Protected keys MUST remain 100% untouched!
+  assert.equal(sf.sys_voice_ti, 0);
+  assert.equal(sf.clear_voice, 0);
+  assert.equal(sf.movie_vol, 75);
+  assert.equal(sf.movie_skip, 0);
+  assert.ok(savedCount >= 1);
+
+  // 2nd F8 press (> 300ms later): Deep restore exact pre-unlock state!
+  tick += 500;
+  assert.equal(toggleFn(), false);
+  assert.equal(sf.scene_mask, 8, 'Bitmask MUST restore to original 8');
+  assert.equal(sf.kaisou_mode, undefined, 'Newly created flag MUST be deleted on restore');
+  assert.equal(sf.runtime_scene_99, undefined, 'kag.sceneList flag MUST be deleted on restore');
+  assert.deepEqual(Array.from((sf.scene as number[][]).map((r) => Array.from(r))), [
+    [1, 0, 0],
+    [0, 0, 0],
+  ]);
+  assert.deepEqual(Array.from((sf.runtime_anime_grid as number[][]).map((r) => Array.from(r))), [
+    [0, 0],
+    [0, 1],
+  ]);
+});
+
+test('KiriKiri speaker name extraction, strict glossary enforcement across all KAG3 tag/bracket styles, translator override, and Override.tjs runtime hooks', async () => {
+  const vm = await import('node:vm');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-kk-speaker-'));
+  try {
+    const gameDir = path.join(tmpRoot, 'KiriKiriSpeakerDemo');
+    fs.mkdirSync(path.join(gameDir, 'data', 'scenario'), { recursive: true });
+    fs.writeFileSync(path.join(gameDir, 'game.exe'), 'MZ', 'utf8');
+
+    const scenarioKs = [
+      '[macro name="ナオミ"]',
+      '[current layer=message1][er]ナオミ[current layer=message0]',
+      '[endmacro]',
+      '[chara_new name="arisa" jname="アリサ"]',
+      '@nm t="ナオミ"',
+      '[nm t=リティ]',
+      '[name text="秋山凛子"]',
+      '[cn name="ユキカゼ"]',
+      '[v storage="v01.ogg" name="ナオミ"]「おはよう」[p]',
+      '【ナオミ】',
+      '【ナオミ／リティ】',
+      '【ナオミ】「行くよ！」[p]',
+      'ナオミ「待って！」[p]',
+      '#秋山凛子',
+      '「準備はいいか？」[p]',
+      '',
+    ].join('\r\n');
+
+    fs.writeFileSync(path.join(gameDir, 'data', 'scenario', 'scene01.ks'), scenarioKs, 'utf8');
+    fs.writeFileSync(
+      path.join(gameDir, 'glossary.txt'),
+      [
+        'ナオミ=娜歐蜜',
+        'リティ=莉蒂',
+        '秋山凛子=秋山凜子',
+        'ユキカゼ=雪風',
+        'アリサ=艾莉莎',
+      ].join('\n'),
+      'utf8',
+    );
+
+    // 1. Extraction must capture KAG3 speaker tags AND bracketed/hash speakers, while NEVER extracting macro names or chara_new internal IDs
+    const entries = extractAdvEntries(gameDir);
+    const extractedTexts = new Set(entries.map((e) => e.text));
+    assert.ok(extractedTexts.has('ナオミ'), 'Must extract speaker from @nm / [v name=] / macro body');
+    assert.ok(extractedTexts.has('リティ'), 'Must extract unquoted speaker from [nm t=リティ]');
+    assert.ok(extractedTexts.has('秋山凛子'), 'Must extract speaker from [name text=] and #秋山凛子');
+    assert.ok(extractedTexts.has('ユキカゼ'), 'Must extract speaker from [cn name=]');
+    assert.ok(extractedTexts.has('アリサ'), 'Must extract display jname from [chara_new]');
+    assert.equal(extractedTexts.has('arisa'), false, 'Must NEVER extract internal ASCII ID from [chara_new name="arisa"]');
+
+    // 2. Translator cache must obey glossary strictly and immediately override drifted cached AI translations
+    const cachePath = path.join(tmpRoot, 'speaker_cache.json');
+    const cache = new TranslationCache(cachePath);
+    cache.set('ナオミ', '繁體中文', '直美', 'drifted-llm');
+    cache.set('【ナオミ】', '繁體中文', '【直美】', 'drifted-llm');
+    cache.set('【ナオミ／リティ】', '繁體中文', '【直美／莉緹】', 'drifted-llm');
+    const glossary = {
+      ナオミ: '娜歐蜜',
+      リティ: '莉蒂',
+      秋山凛子: '秋山凜子',
+      ユキカゼ: '雪風',
+      アリサ: '艾莉莎',
+    };
+    const trResults = await translateEntries(
+      [
+        { text: 'ナオミ', category: 'ui' },
+        { text: '【ナオミ】', category: 'ui' },
+        { text: '【ナオミ／リティ】', category: 'ui' },
+      ],
+      {
+        apiKeys: [],
+        apiBase: 'https://example.invalid/v1',
+        model: 'test',
+        targetLang: '繁體中文',
+        glossary,
+      } as never,
+      cache,
+    );
+    assert.equal(trResults['ナオミ'], '娜歐蜜', 'Exact glossary speaker MUST override drifted cache');
+    assert.equal(trResults['【ナオミ】'], '【娜歐蜜】', 'Bracketed glossary speaker MUST override drifted cache');
+    assert.equal(trResults['【ナオミ／リティ】'], '【娜歐蜜／莉蒂】', 'Combined glossary speakers MUST override drifted cache');
+    assert.equal(cache.get('ナオミ', '繁體中文'), '娜歐蜜', 'Drifted cache entry must be repaired with glossary value');
+
+    // 3. Patching KiriKiri must translate ALL speaker formats strictly per glossary even if cache has drifted AI names!
+    const driftedMapping: Record<string, string> = {
+      ナオミ: '直美', // drifted!
+      '【ナオミ】': '【直美】', // drifted!
+      '「おはよう」': '「早安」',
+      '【ナオミ】「行くよ！」': '【直美】「要出發囉！」', // drifted speaker prefix!
+      'ナオミ「待って！」': '直美「等等！」', // drifted inline speaker prefix!
+      '「準備はいいか？」': '「準備好了嗎？」',
+    };
+    const stats = patchAdvGame(gameDir, driftedMapping, {
+      createBackup: true,
+      applyLocaleFix: true,
+      enableCgUnlock: true,
+      glossary,
+    });
+    assert.ok(stats.strings_replaced >= 10);
+
+    const patchedText = decodeScriptBuffer(
+      fs.readFileSync(path.join(gameDir, 'data', 'scenario', 'scene01.ks')),
+    ).text;
+    assert.ok(patchedText.includes('[macro name="ナオミ"]'), 'MUST preserve [macro name="ナオミ"] identifier intact!');
+    assert.ok(
+      patchedText.includes('[current layer=message1][er]娜歐蜜[current layer=message0]'),
+      'MUST translate speaker body inside macro strictly via glossary',
+    );
+    assert.ok(
+      patchedText.includes('[chara_new name="arisa" jname="艾莉莎"]'),
+      'MUST preserve chara_new name="arisa" while translating jname="アリサ" -> "艾莉莎"',
+    );
+    assert.ok(patchedText.includes('@nm t="娜歐蜜"'), 'MUST translate @nm t="ナオミ"');
+    assert.ok(patchedText.includes('[nm t=莉蒂]'), 'MUST translate unquoted [nm t=リティ]');
+    assert.ok(patchedText.includes('[name text="秋山凜子"]'), 'MUST translate [name text="秋山凛子"]');
+    assert.ok(patchedText.includes('[cn name="雪風"]'), 'MUST translate [cn name="ユキカゼ"]');
+    assert.ok(
+      patchedText.includes('[v storage="v01.ogg" name="娜歐蜜"]「早安」[p]'),
+      'MUST translate inline [v name="ナオミ"] prefix AND dialogue text together',
+    );
+    assert.ok(patchedText.includes('【娜歐蜜】\r\n'), 'MUST override drifted 【直美】 with 【娜歐蜜】');
+    assert.ok(patchedText.includes('【娜歐蜜／莉蒂】'), 'MUST translate combined 【ナオミ／リティ】');
+    assert.ok(
+      patchedText.includes('【娜歐蜜】「要出發囉！」[p]'),
+      'MUST fix drifted inline bracketed speaker prefix 【直美】 -> 【娜歐蜜】',
+    );
+    assert.ok(
+      patchedText.includes('娜歐蜜「等等！」[p]'),
+      'MUST fix drifted inline quote speaker prefix 直美 -> 娜歐蜜',
+    );
+    assert.ok(patchedText.includes('#秋山凜子'), 'MUST translate #秋山凛子 strictly via glossary');
+
+    // 4. Verify Override.tjs runtime pure-TJS2 glossary hooks (emb, ch, MessageLayer.drawText) in VM!
+    const overrideText = decodeScriptBuffer(fs.readFileSync(path.join(gameDir, 'Override.tjs'))).text;
+    assert.ok(overrideText.includes('global.__ft_nameGlossary'), 'Override.tjs must contain runtime glossary dictionary');
+    const runnableJs = overrideText
+      .replace(/%\[\]/g, '__tjsDict()')
+      .replace(/%\[([^\]]+)\]/g, (_m, inner: string) => `__tjsDict({${inner.replace(/=>/g, ':')}})`)
+      .replace(/function\s*\(\s*([A-Za-z_]\w*)\s*\*\s*\)/g, 'function(...$1)')
+      .replace(/\b([A-Za-z_]\w*)\s*\*\s*\)/g, '...$1)')
+      .replace(/typeof\s+([A-Za-z0-9_$.[\]]+)\s*(==|!=)\s*"(String|Integer|Real|Object|void|undefined)"/g, (_m, expr, op, typ) => {
+        const cmp = op === '==' ? '===' : '!==';
+        return `__tjsTypeof(${expr}) ${cmp} "${typ}"`;
+      })
+      .replace(/typeof\s+([A-Za-z0-9_$.[\]]+)\s*(===|!==)\s*"(String|Integer|Real|Object|void|undefined)"/g, (_m, expr, op, typ) => {
+        return `__tjsTypeof(${expr}) ${op} "${typ}"`;
+      })
+      .replace(/\(([A-Za-z0-9_$.[\]]+)\s+instanceof\s+"(Array|Dictionary)"\)/g, '(__tjsInstanceof($1, "$2"))')
+      .replace(/\b([A-Za-z0-9_$.[\]]+)\s+instanceof\s+"(Array|Dictionary)"/g, '__tjsInstanceof($1, "$2")')
+      .replace(/\binvalidate\s+[A-Za-z0-9_$.]+;/g, ';')
+      .replace(/\}\s*incontextof\s+([A-Za-z0-9_$.]+);/g, '}.bind($1);')
+      .replace(/(?<!["'])\bvoid\b(?!["'])/g, '__tjsVoid');
+
+    const embOutputs: string[] = [];
+    const chOutputs: string[] = [];
+    const drawnTexts: string[] = [];
+    const vmGlobal: Record<string, unknown> = {
+      __tjsVoid: undefined,
+      Storages: undefined,
+      Window: undefined,
+      Layer: undefined,
+      f: { speakerName: 'ナオミ' },
+      Scripts: {
+        eval: (expr: string) => vm.runInContext(expr, ctx),
+      },
+      System: {
+        getTickCount: () => 1000,
+        addContinuousHandler: () => {},
+      },
+      kag: {
+        sflags: {},
+        fore: {
+          messages: [
+            {
+              font: { face: 'MS Gothic' },
+              drawText: (_x: number, _y: number, text: string) => {
+                drawnTexts.push(text);
+              },
+            },
+          ],
+        },
+        back: { messages: [] },
+        tagHandlers: {
+          emb: (elm: { exp: string }) => {
+            embOutputs.push(String(vm.runInContext(elm.exp, ctx)));
+            return 0;
+          },
+          ch: (elm: { text: string }) => {
+            chOutputs.push(elm.text);
+            return 0;
+          },
+        },
+      },
+      __tjsDict: (init: Record<string, unknown> = {}) => ({ ...init }),
+      __tjsTypeof: (v: unknown) => {
+        if (v === undefined) return 'undefined';
+        if (typeof v === 'string') return 'String';
+        if (typeof v === 'number') return Number.isInteger(v) ? 'Integer' : 'Real';
+        if (typeof v === 'object') return 'Object';
+        return typeof v;
+      },
+      __tjsInstanceof: (v: unknown, cls: string) => {
+        if (cls === 'Array') return Array.isArray(v);
+        if (cls === 'Dictionary') return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+        return false;
+      },
+    };
+    vmGlobal.global = vmGlobal;
+    const ctx = vm.createContext(vmGlobal);
+    vm.runInContext(
+      `
+      Object.defineProperty(Array.prototype, 'count', { get: function() { return this.length; }, configurable: true });
+      Object.defineProperty(Array.prototype, 'assign', {
+        value: function(src) {
+          this.length = 0;
+          var keys = Object.keys(src);
+          for (var i = 0; i < keys.length; i++) { this.push(keys[i], src[keys[i]]); }
+        },
+        configurable: true
+      });
+      `,
+      ctx,
+    );
+    // Re-wrap messages arrays inside VM context so `.count` works
+    const kagAny = vmGlobal.kag as {
+      fore: { messages: Array<{ font: { face: string }; drawText: (x: number, y: number, t: string) => void }> };
+      back: { messages: unknown[] };
+      tagHandlers: { emb: (e: { exp: string }) => number; ch: (e: { text: string }) => number };
+    };
+    kagAny.fore.messages = vm.runInContext('[]', ctx);
+    kagAny.fore.messages.push({
+      font: { face: 'MS Gothic' },
+      drawText: (_x: number, _y: number, text: string) => {
+        drawnTexts.push(text);
+      },
+    });
+    kagAny.back.messages = vm.runInContext('[]', ctx);
+
+    vm.runInContext(runnableJs, ctx);
+    kagAny.tagHandlers.emb({ exp: 'f.speakerName' });
+    kagAny.tagHandlers.ch({ text: '【秋山凛子】' });
+    kagAny.fore.messages[0].drawText(10, 10, 'ユキカゼ');
+
+    assert.deepEqual(embOutputs, ['娜歐蜜'], 'Runtime [emb exp="f.speakerName"] MUST translate via glossary');
+    assert.deepEqual(chOutputs, ['【秋山凜子】'], 'Runtime [ch text="【秋山凛子】"] MUST translate via glossary');
+    assert.deepEqual(drawnTexts, ['雪風'], 'Runtime MessageLayer.drawText("ユキカゼ") MUST translate via glossary');
+
+    assert.equal(restoreAdvGame(gameDir).ok, true);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+
 
 

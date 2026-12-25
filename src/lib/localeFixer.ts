@@ -506,8 +506,11 @@ export const KIRIKIRI_AFTERINIT2_TJS_NAME = 'afterinit2.tjs';
 export interface KiriKiriCgFlagSpec {
   key: string;
   value: number;
+  isBitmask?: boolean;
   isArray?: boolean;
+  isArray2d?: boolean;
   arrayLen?: number;
+  innerLen?: number;
   subKeys?: string[];
 }
 
@@ -526,44 +529,63 @@ export interface KiriKiriOverrideTjsOptions {
    * Statically scanned CG / replay / scene / clear `sf.*` flag specifications from game scripts.
    */
   cgFlags?: KiriKiriCgFlagSpec[];
+  /**
+   * Strict character/speaker name glossary (`source -> target`) injected into Override.tjs so dynamically
+   * evaluated KAG3 speaker names (`[emb exp="f.name"]`, `[ch text="..."]`, `MessageLayer.drawText`) also obey the glossary.
+   */
+  nameGlossary?: Record<string, string>;
 }
 
 const KIRIKIRI_GALLERY_FILE_RE =
-  /(?:cg|gallery|album|replay|kaiso|kaisou|recollect|scene|hscene|h_scene|movie|anime|anim|anm|video|motion|omake|extra|bonus|memory|still|episode|chapter|theater|theatre|cinema|special|viewer|archive)/i;
+  /(?:cg|gallery|album|replay|kaiso|kaisou|recollect|scene|hscene|h_scene|movie|anime|anim|anm|video|motion|omake|extra|bonus|memory|still|episode|chapter|theater|theatre|cinema|special|viewer|archive|(?:^|[_/-])ev(?:[_/-]|\d|\.)|cgmode|scenemode|kaisoumode|moviemode|animemode)/i;
 
 const KIRIKIRI_STRICT_GALLERY_FILE_RE =
-  /(?:cg|gallery|album|replay|kaiso|kaisou|recollect|scene|hscene|h_scene|movie|anime|anim|anm|video|motion|omake|extra|bonus|memory|still|theater|theatre|cinema|viewer)/i;
+  /(?:cg|gallery|album|replay|kaiso|kaisou|recollect|scene|hscene|h_scene|movie|anime|anim|anm|video|motion|omake|extra|bonus|memory|still|theater|theatre|cinema|viewer|(?:^|[_/-])ev(?:[_/-]|\d|\.))/i;
 
+// Audio/voice/config/saveload/boot files are ALWAYS denied even if they contain other tokens
+// (prevents e.g. Black Lilith `sys_voice_ti.ks` `[playse storage=""]` errors).
+const KIRIKIRI_ALWAYS_DENIED_FILE_RE =
+  /(?:^|\/)(?:(?:sys_?|system_?)?(?:voice|sound|bgm|se|config|option|saveload|save|load)|first|macro|init)[A-Za-z0-9_-]*\.(?:ks|tjs)$/i;
+
+// Generic sys_*/system_*/title_* files are only denied when they do NOT match gallery/replay/scene/anime/movie keywords
+// (so `sys_kaisou.ks`, `sys_cg.ks`, `sys_scene.ks`, `sys_anime.ks`, `sys_movie.ks`, `sys_omake.ks` ARE scanned!).
 const KIRIKIRI_DENIED_SYSTEM_FILE_RE =
-  /(?:^|\/)(?:sys|system|title|voice|sound|bgm|se|config|option|saveload|first|macro|init)[A-Za-z0-9_-]*\.(?:ks|tjs)$/i;
+  /(?:^|\/)(?:sys|system|title)[A-Za-z0-9_-]*\.(?:ks|tjs)$/i;
 
 const KIRIKIRI_H_OR_EVENT_SCRIPT_RE =
   /(?:^|\/)(?:h|ev|event|cg|scene|scn|ero|sex|replay|kaiso|kaisou|recollect|movie|mov|mv|anime|anim|anm|video|motion|omake|extra|end|ending|ep|episode|chapter|story|route|special)[A-Za-z0-9_-]*/i;
 
 const KIRIKIRI_CG_KEY_POSITIVE_RE =
-  /(?:^|_|-)(?:cg|ev|event|still|pic|img|scene|scn|replay|rep|kaiso|kaisou|recollect|recollection|movie|mov|hmovie|anime|anim|anm|animation|hanime|video|vid|motion|mot|emote|live2d|spine|cutin|cut_in|clip|reel|omake|extra|clear|end|ending|true|good|bad|normal|route|hscene|h_scene|hscn|h_scn|hevent|h_ev|hev|erocg|hcg|eroscene|ero|gallery|album|memory|mem|episode|chapter|chap|scenario|story|theater|theatre|cinema|special|complete|allclear|comp|bonus|unlock|open|seen|viewed|flag_cg|flag_ev|flag_h|flag_sc|flag_mv|flag_anm|trail_)|^(?:trail_|cg|ev|still|scene|scn|replay|kaiso|kaisou|recollect|movie|mov|hmovie|anime|anim|anm|hanime|video|motion|emote|live2d|spine|omake|clear|end|hscene|erocg|hcg)|^(?:sc|hs|h|ep|ch|mv|sp|ex|op|ed)_?\d/i;
+  /(?:^|_|-)(?:cg|ev|event|still|pic|img|scene|scn|replay|rep|rec|kaiso|kaisou|recollect|recollection|movie|mov|hmovie|anime|anim|anm|ani|animation|hanime|video|vid|motion|mot|emote|live2d|spine|cutin|cut_in|clip|reel|omake|extra|clear|end|ending|true|good|bad|normal|route|hscene|h_scene|hscn|h_scn|hevent|h_ev|hev|erocg|hcg|eroscene|ero|gallery|album|memory|mem|episode|chapter|chap|scenario|story|theater|theatre|cinema|special|complete|allclear|comp|bonus|unlock|open|seen|viewed|flag_cg|flag_ev|flag_h|flag_sc|flag_mv|flag_anm|trail_)|^(?:trail_|cg|ev|still|scene|scn|replay|kaiso|kaisou|recollect|movie|mov|hmovie|anime|anim|anm|ani|hanime|video|motion|emote|live2d|spine|omake|clear|end|hscene|erocg|hcg)|^(?:ani|an|rec|sc|scn|hs|h|ep|ch|mv|mov|anm|sp|ex|op|ed)_?\d/i;
 
 const KIRIKIRI_SF_DENY_RE =
   /^(?:bgm|se|voice|vo|sv|sound|audio|music|vol|volume|mute|master|system|sys|title|ti|text|msg|message|font|face|win|window|screen|full|fullscreen|skip|auto|autospeed|chspeed|speed|wait|cursor|mouse|pad|key|hotkey|page|tab|mode|slot|save|load|quicksave|quickload|bookmark|lang|locale|alpha|opacity|trans|effect|shake|confirm|dialog|history|backlog|version|ver|init|setup|config|cfg|opt|option|setting|aspect|zoom|scale|width|height|left|top|pos|x|y|color|size|bgmvol|sevol|voicevol|movievol|videovol|read|unread|last|prev|next|current|cur|now|select|focus|hover|btn|button|layer|index|idx|count|num|max|min|tmp|temp|debug|test|file|path|dir|storage|ext|name|play|stop|fade|loop|buf|pan|__ft_.*)$/i;
 
-// Hard deny: audio/voice/sys/title/UI/config keys and media-player config keys (e.g. movie_vol, movie_skip,
+// Hard deny: audio/voice/UI/config keys and media-player config keys (e.g. movie_vol, movie_skip,
 // movie_storage) must NEVER be mutated by F8 unlock — even inside gallery/scene/movie scripts
 // (prevents e.g. Lilith `sys_voice_ti.ks` `[playse storage=""]` errors).
 const KIRIKIRI_SF_HARD_DENY_PART_RE =
-  /(?:voice|bgm|sound|audio|music|volume|mute|font|window|fullscreen|speed|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|backlog|history|storage|sys_voice|title_voice|(?:movie|video|anime|anim)_?(?:vol|mute|skip|play|stop|loop|mode|file|path|dir|ext|buf|size|width|height|quality|enable|disable|off|on)|(?:no|skip|disable|mute)_?(?:movie|video|anime|anim))|(?:^|_|-)(?:vo|sv|se|vol|sys|system|title|ti|save|load|slot|page|tab|mode|lang|locale|text|msg|auto|skip|wait|play|stop|fade|loop|buf|pan|file|path|dir|ext|name|btn|button|layer|index|idx|select|focus|hover|last|prev|next|cur|now|tmp|temp|debug|test|alpha|opacity|confirm|width|height|margin|padding|color|size)(?:$|_|-)/i;
+  /(?:voice|bgm|sound|audio|music|volume|mute|font|window|fullscreen|speed|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|backlog|history|storage|sys_voice|title_voice|(?:movie|video|anime|anim)_?(?:vol|mute|skip|stop|loop|file|path|dir|ext|buf|size|width|height|quality|enable|disable|off|on)|(?:no|skip|disable|mute)_?(?:movie|video|anime|anim))|(?:^|_|-)(?:vo|sv|se|vol|ti|save|load|slot|page|tab|lang|locale|text|msg|auto|skip|wait|stop|fade|loop|buf|pan|file|path|dir|ext|name|btn|button|layer|index|idx|select|focus|hover|last|prev|next|cur|now|tmp|temp|debug|test|alpha|opacity|confirm|width|height|margin|padding|color|size|init|setup|ver|version|screen|scale|zoom|aspect|pos|left|top)(?:$|_|-)/i;
 
-const KIRIKIRI_GALLERY_SHORT_FLAG_RE = /^[a-z]{1,6}_?\d{1,4}[a-z]?$/i;
+// Context-sensitive system tokens: blocked unless paired with an explicit CG/scene/kaisou/anime/movie/omake/clear token
+// (allows `sf.kaisou_mode`, `sf.scene_mode`, `sf.anime_mode`, `sf.sys_clear`, `sf.sys_cg_01`, `sf.title_clear`, `sf.scene_play_01`
+// while still blocking `sf.screen_mode`, `sf.skip_mode`, `sf.sys_init`, `sf.title_bgm`, `sf.play_count`).
+const KIRIKIRI_SF_CONTEXT_SYS_PART_RE = /(?:^|_|-)(?:sys|system|title|mode|play)(?:$|_|-)/i;
 
 function isSafeKiriKiriCgFlagKey(key: string, fromGalleryFile: boolean): boolean {
   const k = key.trim();
-  if (!k || k.length > 96) return false;
+  if (!k || k.length < 2 || k.length > 96) return false;
   if (!/^[A-Za-z0-9_.\-/]+$/.test(k)) return false;
   if (KIRIKIRI_SF_DENY_RE.test(k)) return false;
   if (KIRIKIRI_SF_HARD_DENY_PART_RE.test(k)) return false;
+  const isPositive = KIRIKIRI_CG_KEY_POSITIVE_RE.test(k);
+  if (KIRIKIRI_SF_CONTEXT_SYS_PART_RE.test(k) && !isPositive) return false;
   if (fromGalleryFile) {
-    return KIRIKIRI_CG_KEY_POSITIVE_RE.test(k) || KIRIKIRI_GALLERY_SHORT_FLAG_RE.test(k);
+    // Inside explicit gallery/kaisou/scene/anime/movie/omake scripts, also allow character-named
+    // or short custom flags (e.g. `sf.naomi_h1`, `sf.lity_01`, `sf.s01`, `sf.a01`, `sf.m01`).
+    return true;
   }
-  return KIRIKIRI_CG_KEY_POSITIVE_RE.test(k);
+  return isPositive;
 }
 
 function isSafeKiriKiriSubDictKey(subKey: string): boolean {
@@ -643,11 +665,11 @@ export function scanKiriKiriCgFlagsFromScripts(
       ? Math.max(1, Math.min(0x7fffffff, Math.round(rawVal || 1)))
       : Math.max(1, Math.min(999, Math.round(rawVal || 1)));
     if (!prev) {
-      flagMap.set(key, { key, value: nextVal });
+      flagMap.set(key, { key, value: nextVal, ...(isBitmask ? { isBitmask: true } : {}) });
     } else if (isBitmask) {
-      flagMap.set(key, { key, value: (prev.value | nextVal) >>> 0 });
+      flagMap.set(key, { key, value: (prev.value | nextVal) >>> 0, isBitmask: true });
     } else if (nextVal > prev.value) {
-      flagMap.set(key, { key, value: nextVal });
+      flagMap.set(key, { key, value: nextVal, ...(prev.isBitmask ? { isBitmask: true } : {}) });
     }
   };
 
@@ -661,6 +683,7 @@ export function scanKiriKiriCgFlagsFromScripts(
     if (!Number.isFinite(index) || index < 0 || index > 511) return;
     if (flagMap.size >= maxFlags && !flagMap.has(key)) return;
     const prev = flagMap.get(key);
+    if (prev && prev.isArray2d) return;
     const neededLen = Math.min(512, index + 1);
     const isBitmask = typeof parsed === 'object' && Boolean(parsed.isBitmask);
     const rawVal = typeof parsed === 'object' ? parsed.value : parsed;
@@ -670,8 +693,39 @@ export function scanKiriKiriCgFlagsFromScripts(
     flagMap.set(key, {
       key,
       value: isBitmask && prev ? ((prev.value | nextVal) >>> 0) : Math.max(prev?.value || 1, nextVal),
+      ...(isBitmask || prev?.isBitmask ? { isBitmask: true } : {}),
       isArray: true,
       arrayLen: Math.max(prev?.arrayLen || 0, neededLen),
+    });
+  };
+
+  const recordArray2d = (
+    key: string,
+    outerIdx: number,
+    innerIdx: number,
+    parsed: number | { value: number; isBitmask?: boolean },
+    fromGallery: boolean,
+  ) => {
+    if (!isSafeKiriKiriCgFlagKey(key, fromGallery)) return;
+    if (!Number.isFinite(outerIdx) || outerIdx < 0 || outerIdx > 255) return;
+    if (!Number.isFinite(innerIdx) || innerIdx < 0 || innerIdx > 255) return;
+    if (flagMap.size >= maxFlags && !flagMap.has(key)) return;
+    const prev = flagMap.get(key);
+    const neededOuter = Math.min(256, outerIdx + 1);
+    const neededInner = Math.min(256, innerIdx + 1);
+    const isBitmask = typeof parsed === 'object' && Boolean(parsed.isBitmask);
+    const rawVal = typeof parsed === 'object' ? parsed.value : parsed;
+    const nextVal = isBitmask
+      ? Math.max(1, Math.min(0x7fffffff, Math.round(rawVal || 1)))
+      : Math.max(1, Math.min(999, Math.round(rawVal || 1)));
+    flagMap.set(key, {
+      key,
+      value: isBitmask && prev ? ((prev.value | nextVal) >>> 0) : Math.max(prev?.value || 1, nextVal),
+      ...(isBitmask || prev?.isBitmask ? { isBitmask: true } : {}),
+      isArray: true,
+      isArray2d: true,
+      arrayLen: Math.max(prev?.arrayLen || 0, neededOuter),
+      innerLen: Math.max(prev?.innerLen || 0, neededInner),
     });
   };
 
@@ -697,6 +751,7 @@ export function scanKiriKiriCgFlagsFromScripts(
     flagMap.set(dictKey, {
       key: dictKey,
       value: isBitmask && prev ? ((prev.value | nextVal) >>> 0) : Math.max(prev?.value || 1, nextVal),
+      ...(isBitmask || prev?.isBitmask ? { isBitmask: true } : {}),
       subKeys: nextSubs,
     });
   };
@@ -707,9 +762,10 @@ export function scanKiriKiriCgFlagsFromScripts(
     const text = sc.content || '';
     if (!text || text.length > 2_000_000) continue;
     const normName = (sc.name || '').replace(/\\/g, '/');
-    const isDeniedSysFile = KIRIKIRI_DENIED_SYSTEM_FILE_RE.test(normName);
-    const fromGallery = !isDeniedSysFile && KIRIKIRI_GALLERY_FILE_RE.test(normName);
-    const fromStrictGallery = !isDeniedSysFile && KIRIKIRI_STRICT_GALLERY_FILE_RE.test(normName);
+    const isAlwaysDenied = KIRIKIRI_ALWAYS_DENIED_FILE_RE.test(normName);
+    const fromGallery = !isAlwaysDenied && KIRIKIRI_GALLERY_FILE_RE.test(normName);
+    const fromStrictGallery = !isAlwaysDenied && KIRIKIRI_STRICT_GALLERY_FILE_RE.test(normName);
+    const isDeniedSysFile = isAlwaysDenied || (!fromGallery && KIRIKIRI_DENIED_SYSTEM_FILE_RE.test(normName));
     const isKsFile = /\.ks$/i.test(normName);
 
     if (/\btrail_|\bautoRecordPageShowing\s*=\s*true\b/.test(text)) {
@@ -737,12 +793,23 @@ export function scanKiriKiriCgFlagsFromScripts(
       recordDictSubKey(dictKey, subKey, parseComparisonTargetValue(tail), fromGallery);
     }
 
-    // 2. Integer Array form: sf.cg[12], sf.kaisou[3], sf.movie[2], kag.sflags.ev[3] == 1
+    // 2a. 2D Integer Array form: sf.cg[0][1], sf.scene[2][0], sf.anime[1][3]
+    const arr2dRe = /\b(?:sf|kag\.sflags)\.([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*(\d{1,3})\s*\]\s*\[\s*(\d{1,3})\s*\]/g;
+    while ((m = arr2dRe.exec(text)) !== null) {
+      const key = m[1];
+      const outerIdx = Number.parseInt(m[2], 10);
+      const innerIdx = Number.parseInt(m[3], 10);
+      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 28);
+      recordArray2d(key, outerIdx, innerIdx, parseComparisonTargetValue(tail), fromGallery);
+    }
+
+    // 2b. 1D Integer Array form: sf.cg[12], sf.kaisou[3], sf.movie[2], kag.sflags.ev[3] == 1
     const arrRe = /\b(?:sf|kag\.sflags)\.([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*(\d{1,3})\s*\]/g;
     while ((m = arrRe.exec(text)) !== null) {
       const key = m[1];
       const idx = Number.parseInt(m[2], 10);
       const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 28);
+      if (/^\s*\[/.test(tail)) continue; // handled as 2D array above
       recordArray(key, idx, parseComparisonTargetValue(tail), fromGallery);
     }
 
@@ -946,22 +1013,140 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
     autoPathLines.push('    }', '  }');
   }
 
+  const escTjsStr = (s: string) =>
+    s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r/g, '\\r').replace(/\n/g, '\\n');
+
+  const nameGlossaryLines: string[] = [];
+  const rawGlossaryEntries = Object.entries(options.nameGlossary || {})
+    .map(([k, v]) => [k.trim(), v.trim()] as [string, string])
+    .filter(([k, v]) => k.length >= 1 && v.length >= 1 && k !== v && k.length <= 60 && v.length <= 80);
+
+  if (rawGlossaryEntries.length > 0) {
+    const dicEntries: string[] = [];
+    const seenKeys = new Set<string>();
+    const pushPair = (k: string, v: string) => {
+      if (seenKeys.has(k) || seenKeys.size >= 1200) return;
+      seenKeys.add(k);
+      dicEntries.push(`"${escTjsStr(k)}"=>"${escTjsStr(v)}"`);
+    };
+    for (const [k, v] of rawGlossaryEntries.slice(0, 400)) {
+      pushPair(k, v);
+      if (!/^[【［〖]/.test(k) && !/^[【［〖]/.test(v)) {
+        pushPair(`【${k}】`, `【${v}】`);
+        pushPair(`［${k}］`, `［${v}］`);
+      }
+    }
+    nameGlossaryLines.push(
+      '  // ---- FapTool KiriKiri Runtime Glossary Name Hook (Pure TJS2) ----',
+      '  if (typeof global.__ft_nameGlossary == "undefined") {',
+      `    global.__ft_nameGlossary = %[${dicEntries.join(',')}];`,
+      '    global.__ft_embTmp = "";',
+      '    global.__ft_trName = function(s) {',
+      '      if (typeof s != "String" || s.length < 1 || s.length > 80) return s;',
+      '      var direct = global.__ft_nameGlossary[s];',
+      '      if (direct !== void) return direct;',
+      '      return s;',
+      '    };',
+      '    global.__ft_hookLayerDrawText = function(layers) {',
+      '      if (layers === void || layers === null || typeof layers != "Object") return;',
+      '      for (var i = 0; i < layers.count; i++) {',
+      '        try {',
+      '          var ml = layers[i];',
+      '          if (ml === void || ml === null || typeof ml.drawText == "undefined" || ml.drawText === void) continue;',
+      '          if (typeof ml.__ft_drawTextHooked != "undefined" && ml.__ft_drawTextHooked == 1) continue;',
+      '          ml.__ft_origDrawText = ml.drawText;',
+      '          ml.__ft_drawTextHooked = 1;',
+      '          ml.drawText = function(args*) {',
+      '            if (args.count >= 3 && typeof args[2] == "String" && args[2].length >= 2) {',
+      '              var tr = global.__ft_trName(args[2]);',
+      '              if (tr !== void && tr != args[2]) args[2] = tr;',
+      '            }',
+      '            return this.__ft_origDrawText(args*);',
+      '          } incontextof ml;',
+      '        } catch (e) {}',
+      '      }',
+      '    };',
+      '    global.__ft_hookNameGlossary = function(k) {',
+      '      try {',
+      '        if (k === void || k === null || typeof k != "Object") return;',
+      '        if (typeof k.fore != "undefined" && k.fore !== void && k.fore !== null && typeof k.fore.messages != "undefined") {',
+      '          global.__ft_hookLayerDrawText(k.fore.messages);',
+      '        }',
+      '        if (typeof k.back != "undefined" && k.back !== void && k.back !== null && typeof k.back.messages != "undefined") {',
+      '          global.__ft_hookLayerDrawText(k.back.messages);',
+      '        }',
+      '        if (typeof k.tagHandlers == "undefined" || k.tagHandlers === void || k.tagHandlers === null) return;',
+      '        if (typeof k.__ft_nameTagsHooked != "undefined" && k.__ft_nameTagsHooked == 1) return;',
+      '        k.__ft_nameTagsHooked = 1;',
+      '        var th = k.tagHandlers;',
+      '        if (typeof th.emb != "undefined" && th.emb !== void) {',
+      '          global.__ft_origTagEmb = th.emb;',
+      '          th.emb = function(elm) {',
+      '            if (elm !== void && elm !== null && elm.exp !== void && typeof elm.exp == "String") {',
+      '              try {',
+      '                var v = Scripts.eval(elm.exp);',
+      '                if (typeof v == "String" && v.length >= 1) {',
+      '                  var tr = global.__ft_trName(v);',
+      '                  if (tr !== void && tr != v) {',
+      '                    global.__ft_embTmp = tr;',
+      '                    var ne = %[];',
+      '                    var ep = [];',
+      '                    ep.assign(elm);',
+      '                    for (var ei = 0; ei < ep.count; ei += 2) ne[ep[ei]] = ep[ei + 1];',
+      '                    ne.exp = "global.__ft_embTmp";',
+      '                    return global.__ft_origTagEmb(ne);',
+      '                  }',
+      '                }',
+      '              } catch (e) {}',
+      '            }',
+      '            return global.__ft_origTagEmb(elm);',
+      '          };',
+      '        }',
+      '        if (typeof th.ch != "undefined" && th.ch !== void) {',
+      '          global.__ft_origTagCh = th.ch;',
+      '          th.ch = function(elm) {',
+      '            if (elm !== void && elm !== null && elm.text !== void && typeof elm.text == "String" && elm.text.length >= 2) {',
+      '              var tr = global.__ft_trName(elm.text);',
+      '              if (tr !== void && tr != elm.text) {',
+      '                var ne = %[];',
+      '                var ep = [];',
+      '                ep.assign(elm);',
+      '                for (var ei = 0; ei < ep.count; ei += 2) ne[ep[ei]] = ep[ei + 1];',
+      '                ne.text = tr;',
+      '                return global.__ft_origTagCh(ne);',
+      '              }',
+      '            }',
+      '            return global.__ft_origTagCh(elm);',
+      '          };',
+      '        }',
+      '      } catch (e) {}',
+      '    };',
+      '  }',
+    );
+  }
+
   const enableCgUnlock = options.enableCgUnlock !== false;
   const cgFlags = Array.isArray(options.cgFlags) ? options.cgFlags : [];
   const cgUnlockLines: string[] = [];
 
   if (enableCgUnlock) {
-    const escTjsStr = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     const scalarSpecs = cgFlags
-      .filter((f) => !f.isArray && (!f.subKeys || f.subKeys.length === 0))
+      .filter((f) => !f.isArray && !f.isArray2d && (!f.subKeys || f.subKeys.length === 0))
       .slice(0, 1400)
-      .map((f) => `["${escTjsStr(f.key)}",${Math.max(1, Math.round(f.value || 1))}]`);
+      .map((f) => `["${escTjsStr(f.key)}",${Math.max(1, Math.round(f.value || 1))},${f.isBitmask ? 1 : 0}]`);
     const arraySpecs = cgFlags
-      .filter((f) => f.isArray && (f.arrayLen || 0) > 0)
+      .filter((f) => f.isArray && !f.isArray2d && (f.arrayLen || 0) > 0)
       .slice(0, 150)
       .map(
         (f) =>
-          `["${escTjsStr(f.key)}",${Math.min(512, Math.max(1, Math.round(f.arrayLen || 1)))},${Math.max(1, Math.round(f.value || 1))}]`,
+          `["${escTjsStr(f.key)}",${Math.min(512, Math.max(1, Math.round(f.arrayLen || 1)))},${Math.max(1, Math.round(f.value || 1))},${f.isBitmask ? 1 : 0}]`,
+      );
+    const array2dSpecs = cgFlags
+      .filter((f) => f.isArray2d && (f.arrayLen || 0) > 0 && (f.innerLen || 0) > 0)
+      .slice(0, 100)
+      .map(
+        (f) =>
+          `["${escTjsStr(f.key)}",${Math.min(256, Math.max(1, Math.round(f.arrayLen || 1)))},${Math.min(256, Math.max(1, Math.round(f.innerLen || 1)))},${Math.max(1, Math.round(f.value || 1))},${f.isBitmask ? 1 : 0}]`,
       );
     const dictSpecs: string[] = [];
     for (const f of cgFlags) {
@@ -975,11 +1160,12 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
     }
 
     cgUnlockLines.push(
-      '  // ---- FapTool KiriKiri Safe CG / Recollection Unlock (Pure TJS2, Hotkey F8 toggle & restore) ----',
+      '  // ---- FapTool KiriKiri Safe CG / Scene / Animation Unlock (Pure TJS2, Hotkey F8 toggle & restore) ----',
       '  if (typeof global.__ft_cgHookInstalled == "undefined") {',
       '    global.__ft_cgHookInstalled = 1;',
       `    global.__ft_cgScalarFlags = [${scalarSpecs.join(',')}];`,
       `    global.__ft_cgArrayFlags = [${arraySpecs.join(',')}];`,
+      `    global.__ft_cgArray2dFlags = [${array2dSpecs.join(',')}];`,
       `    global.__ft_cgDictFlags = [${dictSpecs.join(',')}];`,
       '    global.__ft_cgBackup = %[];',
       '    global.__ft_cgExisted = %[];',
@@ -1056,9 +1242,9 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '      if (typeof k != "String" || k.length < 2) return false;',
       '      var lk = k.toLowerCase();',
       '      if (lk.indexOf("__ft_") == 0) return false;',
-      '      if (/voice|bgm|sound|audio|music|vol|mute|speed|font|window|fullscreen|opacity|alpha|confirm|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|version|backlog|history|storage|(movie|video|anime|anim)_?(vol|mute|skip|play|stop|loop|mode|file|path|dir|ext|buf|size|width|height|quality|enable|disable|off|on)|(no|skip|disable|mute)_?(movie|video|anime|anim)/.test(lk)) return false;',
-      '      if (/(^|_|-)(vo|sv|se|sys|system|title|ti|save|load|slot|page|tab|mode|lang|locale|text|msg|auto|skip|wait|play|stop|fade|loop|buf|pan|file|path|dir|ext|name|btn|button|layer|index|idx|select|tmp|temp|debug|test)($|_|-)/.test(lk)) return false;',
-      '      return /(^|_|-)(cg|ev|event|still|pic|img|scene|scn|replay|rep|kaiso|kaisou|recollect|recollection|movie|mov|hmovie|anime|anim|anm|animation|hanime|video|vid|motion|mot|emote|live2d|spine|cutin|cut_in|clip|reel|omake|extra|clear|end|ending|true|good|bad|normal|route|hscene|h_scene|hscn|h_scn|hevent|h_ev|hev|erocg|hcg|eroscene|ero|gallery|album|memory|mem|episode|chapter|chap|scenario|story|theater|theatre|cinema|special|complete|allclear|comp|bonus|unlock|open|seen|viewed|trail_)|^(trail_|cg|ev|still|scene|scn|replay|kaiso|kaisou|recollect|movie|mov|hmovie|anime|anim|anm|hanime|video|motion|emote|live2d|spine|omake|clear|end|hscene|erocg|hcg)|^(sc|hs|h|ep|ch|mv|sp|ex|op|ed)_?[0-9]/.test(lk);',
+      '      if (/voice|bgm|sound|audio|music|vol|mute|speed|font|window|fullscreen|opacity|alpha|confirm|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|version|backlog|history|storage|(movie|video|anime|anim)_?(vol|mute|skip|stop|loop|file|path|dir|ext|buf|size|width|height|quality|enable|disable|off|on)|(no|skip|disable|mute)_?(movie|video|anime|anim)/.test(lk)) return false;',
+      '      if (/(^|_|-)(vo|sv|se|ti|save|load|slot|page|tab|lang|locale|text|msg|auto|skip|wait|stop|fade|loop|buf|pan|file|path|dir|ext|name|btn|button|layer|index|idx|select|tmp|temp|debug|test|init|setup|screen|scale|zoom)($|_|-)/.test(lk)) return false;',
+      '      return /(^|_|-)(cg|ev|event|still|pic|img|scene|scn|replay|rep|rec|kaiso|kaisou|recollect|recollection|movie|mov|hmovie|anime|anim|anm|ani|animation|hanime|video|vid|motion|mot|emote|live2d|spine|cutin|cut_in|clip|reel|omake|extra|clear|end|ending|true|good|bad|normal|route|hscene|h_scene|hscn|h_scn|hevent|h_ev|hev|erocg|hcg|eroscene|ero|gallery|album|memory|mem|episode|chapter|chap|scenario|story|theater|theatre|cinema|special|complete|allclear|comp|bonus|unlock|open|seen|viewed|trail_)|^(trail_|cg|ev|still|scene|scn|replay|kaiso|kaisou|recollect|movie|mov|hmovie|anime|anim|anm|ani|hanime|video|motion|emote|live2d|spine|omake|clear|end|hscene|erocg|hcg)|^(ani|an|rec|sc|scn|hs|h|ep|ch|mv|mov|anm|sp|ex|op|ed)_?[0-9]/.test(lk);',
       '    };',
       '',
       '    global.__ft_guardEmptyMediaTags = function(mw) {',
@@ -1112,27 +1298,104 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '      } catch (e) {}',
       '    };',
       '',
+      '    global.__ft_cloneVal = function(val, depth) {',
+      '      if (val === void || val === null || typeof val != "Object" || depth >= 3) return val;',
+      '      if (val instanceof "Array") {',
+      '        var cpA = [];',
+      '        for (var i = 0; i < val.count; i++) cpA[i] = global.__ft_cloneVal(val[i], depth + 1);',
+      '        return cpA;',
+      '      }',
+      '      if (val instanceof "Dictionary") {',
+      '        var cpD = %[];',
+      '        var dp = [];',
+      '        dp.assign(val);',
+      '        for (var di = 0; di < dp.count; di += 2) cpD[dp[di]] = global.__ft_cloneVal(dp[di + 1], depth + 1);',
+      '        return cpD;',
+      '      }',
+      '      return val;',
+      '    };',
+      '',
+      '    global.__ft_unlockNestedVal = function(val, depth) {',
+      '      if (depth >= 3) return val;',
+      '      if (val === void || ((typeof val == "Integer" || typeof val == "Real") && val == 0)) return 1;',
+      '      if (typeof val == "Object" && val !== null) {',
+      '        if ((val instanceof "Array") && val.count > 0 && val.count <= 1024) {',
+      '          var ca = [];',
+      '          for (var i = 0; i < val.count; i++) ca[i] = global.__ft_unlockNestedVal(val[i], depth + 1);',
+      '          return ca;',
+      '        }',
+      '        if (val instanceof "Dictionary") {',
+      '          var cd = %[];',
+      '          var dp = [];',
+      '          dp.assign(val);',
+      '          for (var di = 0; di < dp.count; di += 2) {',
+      '            var dk = dp[di];',
+      '            var dv = dp[di + 1];',
+      '            if (typeof dk == "String") cd[dk] = global.__ft_unlockNestedVal(dv, depth + 1);',
+      '            else cd[dk] = dv;',
+      '          }',
+      '          return cd;',
+      '        }',
+      '      }',
+      '      return val;',
+      '    };',
+      '',
       '    global.__ft_saveSfKey = function(sfObj, k) {',
       '      if (global.__ft_cgExisted[k] !== void) return;',
       '      var cur = sfObj[k];',
       '      if (cur !== void) {',
       '        global.__ft_cgExisted[k] = 1;',
-      '        if (typeof cur == "Object" && cur !== null && (cur instanceof "Array")) {',
-      '          var cpArr = [];',
-      '          for (var i = 0; i < cur.count; i++) cpArr[i] = cur[i];',
-      '          global.__ft_cgBackup[k] = cpArr;',
-      '        } else if (typeof cur == "Object" && cur !== null && (cur instanceof "Dictionary")) {',
-      '          var cpDic = %[];',
-      '          var dp = [];',
-      '          dp.assign(cur);',
-      '          for (var di = 0; di < dp.count; di += 2) cpDic[dp[di]] = dp[di + 1];',
-      '          global.__ft_cgBackup[k] = cpDic;',
-      '        } else {',
-      '          global.__ft_cgBackup[k] = cur;',
-      '        }',
+      '        global.__ft_cgBackup[k] = global.__ft_cloneVal(cur, 0);',
       '      } else {',
       '        global.__ft_cgExisted[k] = 0;',
       '      }',
+      '    };',
+      '',
+      '    global.__ft_scanTableHost = function(host, sfObj, tblNames) {',
+      '      var added = 0;',
+      '      if (host === void || host === null || typeof host != "Object") return 0;',
+      '      for (var ti = 0; ti < tblNames.count; ti++) {',
+      '        try {',
+      '          var tn = tblNames[ti];',
+      '          if (host[tn] !== void && typeof host[tn] == "Object" && host[tn] !== null) {',
+      '            var tbl = host[tn];',
+      '            if (tbl instanceof "Array") {',
+      '              for (var bi = 0; bi < tbl.count && bi < 1024; bi++) {',
+      '                var ent = tbl[bi];',
+      '                if (typeof ent == "String" && ent.length >= 2 && global.__ft_cgKeyOk(ent)) {',
+      '                  global.__ft_saveSfKey(sfObj, ent);',
+      '                  sfObj[ent] = 1;',
+      '                  added++;',
+      '                } else if (typeof ent == "Object" && ent !== null) {',
+      '                  var candFlag = void;',
+      '                  if (ent.flag !== void && typeof ent.flag == "String") candFlag = ent.flag;',
+      '                  else if (ent.sflag !== void && typeof ent.sflag == "String") candFlag = ent.sflag;',
+      '                  else if (ent.flagName !== void && typeof ent.flagName == "String") candFlag = ent.flagName;',
+      '                  else if (ent.key !== void && typeof ent.key == "String") candFlag = ent.key;',
+      '                  else if (ent.id !== void && typeof ent.id == "String") candFlag = ent.id;',
+      '                  if (candFlag !== void && global.__ft_cgKeyOk(candFlag)) {',
+      '                    global.__ft_saveSfKey(sfObj, candFlag);',
+      '                    sfObj[candFlag] = 1;',
+      '                    added++;',
+      '                  }',
+      '                }',
+      '              }',
+      '            } else if (tbl instanceof "Dictionary") {',
+      '              var tp = [];',
+      '              tp.assign(tbl);',
+      '              for (var tpi = 0; tpi < tp.count && tpi < 2048; tpi += 2) {',
+      '                var tk = tp[tpi];',
+      '                if (typeof tk == "String" && tk.length >= 2 && global.__ft_cgKeyOk(tk)) {',
+      '                  global.__ft_saveSfKey(sfObj, tk);',
+      '                  sfObj[tk] = 1;',
+      '                  added++;',
+      '                }',
+      '              }',
+      '            }',
+      '          }',
+      '        } catch (e) {}',
+      '      }',
+      '      return added;',
       '    };',
       '',
       '    global.__ft_toggleKiriKiriCgUnlock = function() {',
@@ -1153,40 +1416,77 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '        global.__ft_cgBackup = %[];',
       '        global.__ft_cgExisted = %[];',
       '        var appliedCount = 0;',
-      '        // 1. Apply statically scanned scalar CG / gallery / replay / trail / clear flags',
+      '        // 1. Apply statically scanned scalar CG / gallery / replay / trail / clear / bitmask flags',
       '        for (var i = 0; i < global.__ft_cgScalarFlags.count; i++) {',
       '          try {',
       '            var item = global.__ft_cgScalarFlags[i];',
       '            var k = item[0];',
       '            var v = item[1];',
+      '            var isBm = item.count > 2 ? item[2] : 0;',
       '            var cur = sfObj[k];',
       '            if (typeof cur == "String" || (typeof cur == "Object" && cur !== null)) continue;',
-      '            if (cur !== void && (typeof cur == "Integer" || typeof cur == "Real") && cur >= v) continue;',
-      '            global.__ft_saveSfKey(sfObj, k);',
-      '            sfObj[k] = v;',
-      '            appliedCount++;',
+      '            if (isBm == 1) {',
+      '              var nextBm = (cur !== void && (typeof cur == "Integer" || typeof cur == "Real")) ? (cur | v) : v;',
+      '              if (cur !== void && cur == nextBm) continue;',
+      '              global.__ft_saveSfKey(sfObj, k);',
+      '              sfObj[k] = nextBm;',
+      '              appliedCount++;',
+      '            } else {',
+      '              if (cur !== void && (typeof cur == "Integer" || typeof cur == "Real") && cur >= v) continue;',
+      '              global.__ft_saveSfKey(sfObj, k);',
+      '              sfObj[k] = v;',
+      '              appliedCount++;',
+      '            }',
       '          } catch (e) {}',
       '        }',
-      '        // 2. Apply statically scanned integer-indexed array CG flags',
+      '        // 2a. Apply statically scanned 1D integer-indexed array flags',
       '        for (var a = 0; a < global.__ft_cgArrayFlags.count; a++) {',
       '          try {',
       '            var aItem = global.__ft_cgArrayFlags[a];',
       '            var ak = aItem[0];',
       '            var alen = aItem[1];',
       '            var aval = aItem[2];',
+      '            var aBm = aItem.count > 3 ? aItem[3] : 0;',
       '            global.__ft_saveSfKey(sfObj, ak);',
       '            var arr = [];',
       '            if (sfObj[ak] !== void && typeof sfObj[ak] == "Object" && sfObj[ak] !== null && (sfObj[ak] instanceof "Array")) {',
-      '              for (var p = 0; p < sfObj[ak].count; p++) arr[p] = sfObj[ak][p];',
+      '              for (var p = 0; p < sfObj[ak].count; p++) arr[p] = global.__ft_cloneVal(sfObj[ak][p], 1);',
       '            }',
       '            for (var j = 0; j < alen; j++) {',
-      '              if (arr[j] === void || arr[j] == 0) arr[j] = aval;',
+      '              if (aBm == 1 && arr[j] !== void && (typeof arr[j] == "Integer" || typeof arr[j] == "Real")) arr[j] = (arr[j] | aval);',
+      '              else if (arr[j] === void || arr[j] == 0) arr[j] = aval;',
       '            }',
       '            sfObj[ak] = arr;',
       '            appliedCount++;',
       '          } catch (e) {}',
       '        }',
-      '        // 3. Apply statically scanned string-keyed sub-dictionary CG flags (e.g. sf.cg["ev01a"] = 1)',
+      '        // 2b. Apply statically scanned 2D integer-indexed array flags (e.g. sf.scene[0][1], sf.anime[1][2])',
+      '        for (var a2 = 0; a2 < global.__ft_cgArray2dFlags.count; a2++) {',
+      '          try {',
+      '            var a2Item = global.__ft_cgArray2dFlags[a2];',
+      '            var a2k = a2Item[0];',
+      '            var oLen = a2Item[1];',
+      '            var iLen = a2Item[2];',
+      '            var a2Val = a2Item[3];',
+      '            var a2Bm = a2Item.count > 4 ? a2Item[4] : 0;',
+      '            global.__ft_saveSfKey(sfObj, a2k);',
+      '            var arr2 = [];',
+      '            if (sfObj[a2k] !== void && typeof sfObj[a2k] == "Object" && sfObj[a2k] !== null && (sfObj[a2k] instanceof "Array")) {',
+      '              for (var p2 = 0; p2 < sfObj[a2k].count; p2++) arr2[p2] = global.__ft_cloneVal(sfObj[a2k][p2], 1);',
+      '            }',
+      '            for (var oi = 0; oi < oLen; oi++) {',
+      '              var row = (arr2[oi] !== void && typeof arr2[oi] == "Object" && arr2[oi] !== null && (arr2[oi] instanceof "Array")) ? arr2[oi] : [];',
+      '              for (var ii = 0; ii < iLen; ii++) {',
+      '                if (a2Bm == 1 && row[ii] !== void && (typeof row[ii] == "Integer" || typeof row[ii] == "Real")) row[ii] = (row[ii] | a2Val);',
+      '                else if (row[ii] === void || row[ii] == 0) row[ii] = a2Val;',
+      '              }',
+      '              arr2[oi] = row;',
+      '            }',
+      '            sfObj[a2k] = arr2;',
+      '            appliedCount++;',
+      '          } catch (e) {}',
+      '        }',
+      '        // 3. Apply statically scanned string-keyed sub-dictionary flags (e.g. sf.cg["ev01a"] = 1)',
       '        for (var d = 0; d < global.__ft_cgDictFlags.count; d++) {',
       '          try {',
       '            var dItem = global.__ft_cgDictFlags[d];',
@@ -1198,7 +1498,7 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '            if (sfObj[dk] !== void && typeof sfObj[dk] == "Object" && sfObj[dk] !== null && (sfObj[dk] instanceof "Dictionary")) {',
       '              var curPairs = [];',
       '              curPairs.assign(sfObj[dk]);',
-      '              for (var cpi = 0; cpi < curPairs.count; cpi += 2) subDic[curPairs[cpi]] = curPairs[cpi + 1];',
+      '              for (var cpi = 0; cpi < curPairs.count; cpi += 2) subDic[curPairs[cpi]] = global.__ft_cloneVal(curPairs[cpi + 1], 1);',
       '            }',
       '            for (var sbi = 0; sbi < dSubs.count; sbi++) {',
       '              var skey = dSubs[sbi];',
@@ -1208,7 +1508,7 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '            appliedCount++;',
       '          } catch (e) {}',
       '        }',
-      '        // 4. Runtime dynamic scan of existing sf keys, arrays, & sub-dictionaries (covers encrypted XP3 games)',
+      '        // 4. Runtime dynamic scan of existing sf keys, 1D/2D arrays, & nested sub-dictionaries (covers encrypted XP3 games)',
       '        try {',
       '          var sfPairs = [];',
       '          sfPairs.assign(sfObj);',
@@ -1222,73 +1522,17 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '                sfObj[sk] = 1;',
       '                appliedCount++;',
       '              }',
-      '            } else if (typeof sv == "Object" && sv !== null && (sv instanceof "Array") && sv.count > 0 && sv.count <= 1024) {',
+      '            } else if (typeof sv == "Object" && sv !== null && ((sv instanceof "Array") || (sv instanceof "Dictionary"))) {',
       '              global.__ft_saveSfKey(sfObj, sk);',
-      '              var copyArr = [];',
-      '              for (var ai = 0; ai < sv.count; ai++) copyArr[ai] = (sv[ai] !== void && sv[ai] != 0) ? sv[ai] : 1;',
-      '              sfObj[sk] = copyArr;',
-      '              appliedCount++;',
-      '            } else if (typeof sv == "Object" && sv !== null && (sv instanceof "Dictionary")) {',
-      '              global.__ft_saveSfKey(sfObj, sk);',
-      '              var copyDic = %[];',
-      '              var subPairs = [];',
-      '              subPairs.assign(sv);',
-      '              for (var spi = 0; spi < subPairs.count; spi += 2) {',
-      '                var spk = subPairs[spi];',
-      '                var spv = subPairs[spi + 1];',
-      '                if (typeof spk == "String" && (spv === void || ((typeof spv == "Integer" || typeof spv == "Real") && spv == 0))) {',
-      '                  copyDic[spk] = 1;',
-      '                } else {',
-      '                  copyDic[spk] = spv;',
-      '                }',
-      '              }',
-      '              sfObj[sk] = copyDic;',
+      '              sfObj[sk] = global.__ft_unlockNestedVal(sv, 0);',
       '              appliedCount++;',
       '            }',
       '          }',
       '        } catch (e) {}',
-      '        // 5. Runtime global CG / scene replay / animation replay list discovery (encrypted XP3 custom tables)',
+      '        // 5. Runtime global & kag CG / scene replay / animation replay list discovery (encrypted XP3 custom tables)',
       '        var tblNames = ["cgList","evList","galleryList","replayList","sceneList","kaisouList","kaisoList","movieList","animeList","anmList","videoList","hsceneList","cgTable","evTable","sceneTable","replayTable","movieTable","animeTable","cgdata","evdata","scenedata","replaydata","moviedata","animedata","cg_list","ev_list","scene_list","replay_list","kaisou_list","movie_list","anime_list","h_list","hscene_list"];',
-      '        for (var ti = 0; ti < tblNames.count; ti++) {',
-      '          try {',
-      '            var tn = tblNames[ti];',
-      '            if (global[tn] !== void && typeof global[tn] == "Object" && global[tn] !== null) {',
-      '              var tbl = global[tn];',
-      '              if (tbl instanceof "Array") {',
-      '                for (var bi = 0; bi < tbl.count && bi < 1024; bi++) {',
-      '                  var ent = tbl[bi];',
-      '                  if (typeof ent == "String" && ent.length >= 2 && global.__ft_cgKeyOk(ent)) {',
-      '                    global.__ft_saveSfKey(sfObj, ent);',
-      '                    sfObj[ent] = 1;',
-      '                    appliedCount++;',
-      '                  } else if (typeof ent == "Object" && ent !== null) {',
-      '                    var candFlag = void;',
-      '                    if (ent.flag !== void && typeof ent.flag == "String") candFlag = ent.flag;',
-      '                    else if (ent.sflag !== void && typeof ent.sflag == "String") candFlag = ent.sflag;',
-      '                    else if (ent.flagName !== void && typeof ent.flagName == "String") candFlag = ent.flagName;',
-      '                    else if (ent.key !== void && typeof ent.key == "String") candFlag = ent.key;',
-      '                    if (candFlag !== void && global.__ft_cgKeyOk(candFlag)) {',
-      '                      global.__ft_saveSfKey(sfObj, candFlag);',
-      '                      sfObj[candFlag] = 1;',
-      '                      appliedCount++;',
-      '                    }',
-      '                  }',
-      '                }',
-      '              } else if (tbl instanceof "Dictionary") {',
-      '                var tp = [];',
-      '                tp.assign(tbl);',
-      '                for (var tpi = 0; tpi < tp.count && tpi < 2048; tpi += 2) {',
-      '                  var tk = tp[tpi];',
-      '                  if (typeof tk == "String" && tk.length >= 2 && global.__ft_cgKeyOk(tk)) {',
-      '                    global.__ft_saveSfKey(sfObj, tk);',
-      '                    sfObj[tk] = 1;',
-      '                    appliedCount++;',
-      '                  }',
-      '                }',
-      '              }',
-      '            }',
-      '          } catch (e) {}',
-      '        }',
+      '        appliedCount += global.__ft_scanTableHost(global, sfObj, tblNames);',
+      '        if (mw !== null) appliedCount += global.__ft_scanTableHost(mw, sfObj, tblNames);',
       '        sfObj.__ft_cg_unlocked = 1;',
       '        global.__ft_saveSysVars();',
       '        try { if (mw !== null && global.__ft_cgOrigCaption != "") mw.caption = global.__ft_cgOrigCaption + " [FapTool: 全CG/場景/動畫已開啟 / 再按F8還原]"; } catch (e) {}',
@@ -1343,6 +1587,7 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
     '// 100% Pure TJS2 (no JS-only closures or lowercase typeof) — safe for KiriKiri2 / KiriKiri-Z / KAG3 / custom engines.',
     'try {',
     ...autoPathLines,
+    ...nameGlossaryLines,
     ...cgUnlockLines,
     '  if (typeof global.__ft_tcFont == "undefined") {',
     '    global.__ft_tcFont = "Microsoft JhengHei";',
@@ -1384,6 +1629,7 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
     '          }',
     '        } catch (e) {}',
     '      }',
+    '      try { if (typeof global.__ft_hookNameGlossary != "undefined") global.__ft_hookNameGlossary(k); } catch (e) {}',
     '      global.__ft_fontsApplied = 1;',
     '      return true;',
     '    };',

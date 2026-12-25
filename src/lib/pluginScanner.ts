@@ -14,8 +14,10 @@
  */
 
 import { parsePluginsJs } from './pluginsConfig';
+import { isLikelyJsCodeString } from './rpgmExtraDocs';
 
 const HAS_KANA_RE = /[\u3040-\u30ff]/;
+const HAS_JP_OR_CJK_RE = /[\u3040-\u30ff\u4e00-\u9fff]/;
 
 const UNSAFE_VALUE_RE =
   /(?:https?:\/\/|[\\/]|<[^>]+>|\$\{|function\s*\(|=>|\.(?:png|jpe?g|webp|gif|ogg|m4a|wav|mp3|json|js|css|ttf|otf|woff2?|rpgmvp|rpgmvo|png_|ogg_)$)/i;
@@ -71,11 +73,10 @@ function getStatementPrefix(source: string, pos: number): string {
  */
 function isSafeDisplayContext(source: string, start: number, end: number, value: string): boolean {
   const trimmed = value.trim();
-  if (trimmed.length < 2 || trimmed.length > 120) return false;
-  if (value.includes('\n') || value.includes('\r')) return false;
-  // Require Japanese kana so ASCII/English JS symbols ('cancel', 'skill', 'item', 'name') are NEVER touched
-  if (!HAS_KANA_RE.test(value)) return false;
-  if (UNSAFE_VALUE_RE.test(trimmed)) return false;
+  if (trimmed.length < 2 || trimmed.length > 1000) return false;
+  // Require Japanese Kana or CJK (pure-Kanji UI labels like "回想", "実績", "設定" are allowed in explicit UI display contexts)
+  if (!HAS_JP_OR_CJK_RE.test(value)) return false;
+  if (UNSAFE_VALUE_RE.test(trimmed) || isLikelyJsCodeString(trimmed)) return false;
 
   const before = source.slice(Math.max(0, start - 160), start);
   const after = source.slice(end, Math.min(source.length, end + 60));
@@ -213,6 +214,8 @@ export function extractSafePluginJsStrings(source: string): string[] {
 
 const SAFE_PARAM_TOKENS = new Set([
   'text',
+  'texts',
+  'textlist',
   'title',
   'label',
   'caption',
@@ -222,17 +225,43 @@ const SAFE_PARAM_TOKENS = new Set([
   'description',
   'help',
   'message',
+  'messages',
   'msg',
   'word',
+  'words',
   'term',
+  'terms',
   'button',
   'confirm',
   'cancel',
   'prompt',
   'menu',
   'command',
+  'commands',
   'display',
   'format',
+  'name',
+  'item',
+  'items',
+  'line',
+  'lines',
+  'body',
+  'content',
+  'serif',
+  'dialogue',
+  'dialog',
+  'story',
+  'speaker',
+  'hint',
+  'flavor',
+  'choice',
+  'choices',
+  'summary',
+  'value',
+  'str',
+  'string',
+  'ja',
+  'jp',
 ]);
 
 const UNSAFE_PARAM_TOKENS = new Set([
@@ -311,13 +340,37 @@ function isSafePluginParamKey(key: string): boolean {
   return tokens.some((tok) => SAFE_PARAM_TOKENS.has(tok));
 }
 
-function isSafePluginParamValue(val: string): boolean {
+const LONG_TEXT_PARAM_KEY_RE =
+  /(?:text|message|msg|help|desc|description|body|content|story|dialogue|dialog|serif|line|lines|flavor|summary|hint|prompt|format|本文|説明|台詞|セリフ|メッセージ|テキスト|ヘルプ|内容)/i;
+
+function isSafePluginParamValue(val: string, key: string): boolean {
   const trimmed = val.trim();
-  if (trimmed.length < 2 || trimmed.length > 120) return false;
-  if (trimmed.includes('\n') || trimmed.includes('\r')) return false;
-  if (!HAS_KANA_RE.test(trimmed)) return false;
-  if (UNSAFE_VALUE_RE.test(trimmed)) return false;
+  const isLongField = LONG_TEXT_PARAM_KEY_RE.test(key);
+  const maxLen = isLongField ? 4000 : 240;
+  if (trimmed.length < 2 || trimmed.length > maxLen) return false;
+  if (!isLongField && (trimmed.includes('\n') || trimmed.includes('\r'))) return false;
+  // Allow Kana OR pure-Kanji >= 2 chars (e.g. "回想", "実績", "設定") for safe display keys
+  if (!HAS_JP_OR_CJK_RE.test(trimmed)) return false;
+  if (isLikelyJsCodeString(trimmed)) return false;
+  // Allow RPG Maker control codes (\C[2], \N[1], \V[3], \I[5], \tx[id], etc.) while rejecting real file paths/URLs
+  const withoutRpgmCodes = trimmed.replace(/\\[A-Za-z]+(?:\[[^\]]*\])?/g, '').trim();
+  if (!withoutRpgmCodes || !HAS_JP_OR_CJK_RE.test(withoutRpgmCodes)) return false;
+  if (
+    /(?:https?:\/\/|\$\{|function\s*\(|=>|\.(?:png|jpe?g|webp|gif|ogg|m4a|wav|mp3|json|js|css|ttf|otf|woff2?|rpgmvp|rpgmvo|png_|ogg_)$)/i.test(
+      withoutRpgmCodes,
+    )
+  ) {
+    return false;
+  }
+  if (!isLongField && /[\\/]/.test(withoutRpgmCodes)) return false;
   return true;
+}
+
+function isAudioOrAssetDescriptor(obj: Record<string, unknown>): boolean {
+  const keys = Object.keys(obj);
+  if (keys.includes('volume') && (keys.includes('pitch') || keys.includes('pan'))) return true;
+  if (keys.includes('file') && keys.includes('name') && keys.length <= 4) return true;
+  return false;
 }
 
 function walkPluginParams(
@@ -327,7 +380,7 @@ function walkPluginParams(
   out: string[],
   depth = 0,
 ): void {
-  if (depth > 6 || node === null || node === undefined) return;
+  if (depth > 8 || node === null || node === undefined) return;
   if (typeof node === 'string') {
     const trimmed = node.trim();
     if (!trimmed) return;
@@ -344,7 +397,18 @@ function walkPluginParams(
         // Treat as normal string below
       }
     }
-    if (isSafePluginParamKey(parentKey) && isSafePluginParamValue(trimmed) && !seen.has(trimmed)) {
+    const allowKey = isSafePluginParamKey(parentKey);
+    const allowFallbackKana =
+      !allowKey &&
+      parentKey !== '' &&
+      !UNSAFE_JP_PARAM_KEY_RE.test(parentKey) &&
+      !parentKey
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .some((tok) => UNSAFE_PARAM_TOKENS.has(tok)) &&
+      HAS_KANA_RE.test(trimmed);
+    if ((allowKey || allowFallbackKana) && isSafePluginParamValue(trimmed, parentKey) && !seen.has(trimmed)) {
       seen.add(trimmed);
       out.push(trimmed);
     }
@@ -357,7 +421,9 @@ function walkPluginParams(
     return;
   }
   if (typeof node === 'object') {
-    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+    const rec = node as Record<string, unknown>;
+    if (isAudioOrAssetDescriptor(rec)) return;
+    for (const [k, v] of Object.entries(rec)) {
       walkPluginParams(v, k, seen, out, depth + 1);
     }
   }

@@ -45,6 +45,7 @@ import {
   renderSaveSyncBridgeJs,
   writeSaveSlot,
 } from '../lib/saveSync';
+import { parseGlossaryText } from '../lib/translator';
 import { inspectUnityWebGlGame, isUnityWebGlEngine } from '../lib/unityParser';
 import { hasWolfPatchedFiles, inspectWolfGame, isWolfEngine } from '../lib/wolfParser';
 import type { ServerContext } from '../server/context';
@@ -615,11 +616,15 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
               mapping = cache.getAllMap(lang);
             }
             const leStatus = detectLocaleEmulator(ctx.toolsDir);
+            const advGlossary = parseGlossaryText(
+              String(profile.glossary_raw || cfg.glossary_raw || ''),
+            );
             patchAdvGame(game.game_dir, mapping, {
               createBackup: true,
               applyLocaleFix: true,
               enableCgUnlock: (profile.install_qol_plugin ?? cfg.install_qol_plugin) !== false,
               managedLeProcPath: leStatus.le_proc_path || undefined,
+              glossary: advGlossary,
             });
             ctx.invalidateGameEntryCache(game.game_dir);
           } catch {

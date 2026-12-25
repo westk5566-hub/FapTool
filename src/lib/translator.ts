@@ -751,6 +751,47 @@ export interface StopSignal {
   stopped: boolean;
 }
 
+const GLOSSARY_BRACKET_RE = /^([【［〖])([^】］〗]+)([】］〗])$/;
+const GLOSSARY_COMBINED_SPLIT_RE = /([／/・＆&＋+、,])/;
+
+function resolveExactOrBracketedGlossaryHit(
+  text: string,
+  glossary: Record<string, string>,
+): string | null {
+  if (!text || !glossary) return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  if (glossary[trimmed]?.trim()) {
+    return glossary[trimmed].trim();
+  }
+  const bm = GLOSSARY_BRACKET_RE.exec(trimmed);
+  const openBr = bm ? bm[1] : '';
+  const closeBr = bm ? bm[3] : '';
+  const inner = bm ? bm[2].trim() : trimmed;
+  if (glossary[inner]?.trim()) {
+    return `${openBr}${glossary[inner].trim()}${closeBr}`;
+  }
+  if (GLOSSARY_COMBINED_SPLIT_RE.test(inner)) {
+    const segs = inner.split(GLOSSARY_COMBINED_SPLIT_RE);
+    let matchedCount = 0;
+    let partCount = 0;
+    const rebuilt = segs.map((seg, idx) => {
+      if (idx % 2 === 1) return seg;
+      partCount++;
+      const hit = glossary[seg.trim()]?.trim();
+      if (hit) {
+        matchedCount++;
+        return hit;
+      }
+      return seg;
+    });
+    if (partCount > 1 && matchedCount === partCount) {
+      return `${openBr}${rebuilt.join('')}${closeBr}`;
+    }
+  }
+  return null;
+}
+
 export async function translateEntries(
   entries: TextEntry[],
   config: TranslatorConfig,
@@ -763,8 +804,21 @@ export async function translateEntries(
   const results: Record<string, string> = {};
   const pending: TextEntry[] = [];
   const staticHits: Array<[string, string]> = [];
+  const glossaryHits: Array<[string, string]> = [];
+  const hasGlossary = Boolean(config.glossary && Object.keys(config.glossary).length > 0);
 
   for (const entry of entries) {
+    if (hasGlossary) {
+      const gHit = resolveExactOrBracketedGlossaryHit(entry.text, config.glossary);
+      if (gHit) {
+        results[entry.text] = gHit;
+        const prev = cache.get(entry.text, config.targetLang);
+        if (prev !== gHit) {
+          glossaryHits.push([entry.text, gHit]);
+        }
+        continue;
+      }
+    }
     const cached = cache.get(entry.text, config.targetLang);
     if (cached !== null) {
       results[entry.text] = cached;
@@ -777,13 +831,16 @@ export async function translateEntries(
     }
   }
 
+  if (glossaryHits.length > 0) {
+    cache.setMany(glossaryHits, config.targetLang, 'glossary');
+  }
   if (staticHits.length > 0) {
     cache.setMany(staticHits, config.targetLang, 'static_dict');
   }
 
   let completed = Object.keys(results).length;
   if (progressCb && completed > 0) {
-    progressCb(completed, total, '', `已從快取/靜態字典載入 ${completed} 筆翻譯`);
+    progressCb(completed, total, '', `已從快取/術語表/靜態字典載入 ${completed} 筆翻譯`);
   }
 
   if (pending.length === 0) return results;

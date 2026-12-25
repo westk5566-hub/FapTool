@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { renderAntiWatermarkRuntimeSnippet } from './antiWatermark';
 import { upsertFapToolPlugin } from './pluginsConfig';
+import { isLikelyJsCodeString } from './rpgmExtraDocs';
 import { findDataDir } from './rpgmParser';
 
 const HAS_JP_CHAR_RE = /[\u3040-\u30ff\u4e00-\u9fff]/;
@@ -36,11 +37,17 @@ export function buildMenuHookDictionary(
     if (!src || !dst || src === dst) return;
     const trimmedSrc = src.trim();
     const trimmedDst = dst.trim();
-    if (trimmedSrc.length < 2 || trimmedSrc.length > 120) return;
+    if (trimmedSrc.length < 2 || trimmedSrc.length > 4000) return;
     if (!HAS_JP_CHAR_RE.test(trimmedSrc)) return;
-    if (trimmedSrc.includes('\n') || trimmedSrc.includes('\r')) return;
-    if (/[\\/]|https?:\/\//i.test(trimmedSrc)) return;
-    dict[trimmedSrc] = trimmedDst;
+    if (isLikelyJsCodeString(trimmedSrc)) return;
+    const strippedCodes = trimmedSrc.replace(/\\[A-Za-z]+(?:\[[^\]]*\])?/g, '');
+    if (/https?:\/\/|\.(?:png|jpe?g|webp|gif|ogg|m4a|wav|mp3|json|js|css|ttf|otf|woff2?)$/i.test(strippedCodes)) {
+      return;
+    }
+    if (!trimmedSrc.includes('\n') && /[\\/]/.test(strippedCodes)) return;
+    const normSrc = trimmedSrc.replace(/\r\n/g, '\n');
+    const normDst = trimmedDst.replace(/\r\n/g, '\n');
+    dict[normSrc] = normDst;
   };
 
   if (prioritySources) {
@@ -122,11 +129,12 @@ const MENU_HOOK_TEMPLATE = `//==================================================
         }
         if (!HAS_JP.test(text)) return text;
 
-        var direct = translateSingleLine(text);
-        if (direct !== text) return direct;
+        var norm = text.indexOf("\\r\\n") !== -1 ? text.replace(/\\r\\n/g, "\\n") : text;
+        var direct = translateSingleLine(norm);
+        if (direct !== norm) return direct;
 
-        if (text.indexOf("\\n") !== -1) {
-            var lines = text.split("\\n");
+        if (norm.indexOf("\\n") !== -1) {
+            var lines = norm.split("\\n");
             var changed = false;
             for (var i = 0; i < lines.length; i++) {
                 var tr = translateSingleLine(lines[i]);
@@ -186,8 +194,8 @@ const MENU_HOOK_TEMPLATE = `//==================================================
         };
     }
 
-    // 6. Null/undefined escape character guard for standalone Game.exe (NW.js) with PluginCommonBase / UskCsvLoader / TextScriptBase
-    function guardStringEscapeMethod(host, prop) {
+    // 6. Null/undefined escape character guard + live translation for TextScriptBase / UskCsvLoader / PluginCommonBase expansions
+    function guardStringEscapeMethod(host, prop, translateOutput) {
         if (!host || typeof host[prop] !== "function" || host[prop].__faptoolEscGuarded) return;
         var _orig = host[prop];
         var wrapped = function(text) {
@@ -197,11 +205,12 @@ const MENU_HOOK_TEMPLATE = `//==================================================
             else args[0] = safeText;
             try {
                 var out = _orig.apply(this, args);
-                return out == null ? "" : (typeof out === "string" ? out : String(out));
+                var strOut = out == null ? "" : (typeof out === "string" ? out : String(out));
+                return translateOutput && strOut ? translateDisplay(strOut) : strOut;
             } catch (err) {
                 var msg = err && err.message ? String(err.message) : "";
                 if ((err instanceof TypeError || (err && err.name === "TypeError")) && msg.indexOf("replace") !== -1) {
-                    return safeText;
+                    return translateOutput && safeText ? translateDisplay(safeText) : safeText;
                 }
                 throw err;
             }
@@ -211,12 +220,12 @@ const MENU_HOOK_TEMPLATE = `//==================================================
     }
 
     if (typeof Window_Base !== "undefined" && Window_Base.prototype) {
-        guardStringEscapeMethod(Window_Base.prototype, "convertEscapeCharacters");
+        guardStringEscapeMethod(Window_Base.prototype, "convertEscapeCharacters", true);
     }
     var _pmx = (typeof PluginManagerEx !== "undefined") ? PluginManagerEx : window.PluginManagerEx;
     if (_pmx) {
-        guardStringEscapeMethod(_pmx, "convertEscapeCharactersEx");
-        guardStringEscapeMethod(_pmx, "convertEscapeCharacters");
+        guardStringEscapeMethod(_pmx, "convertEscapeCharactersEx", true);
+        guardStringEscapeMethod(_pmx, "convertEscapeCharacters", true);
     }
 
     __ANTI_WATERMARK_SNIPPET__

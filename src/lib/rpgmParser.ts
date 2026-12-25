@@ -11,6 +11,15 @@ import {
   extractSafePluginsConfigStrings,
 } from './pluginScanner';
 import { isR18Text } from './prompts';
+import {
+  extractRpgmExtraDocEntries,
+  hasExtraDocsBackup,
+  isDangerousKeyName,
+  isSafeExtraTextValue,
+  isSafeTextKeyName,
+  patchRpgmExtraDocs,
+  restoreRpgmExtraDocs,
+} from './rpgmExtraDocs';
 
 export const DB_ARRAY_FILES = new Set([
   'Actors.json',
@@ -223,8 +232,9 @@ export function discoverRpgmGames(
 export function hasBackupDir(gameRoot: string): boolean {
   try {
     const dataDir = findDataDir(gameRoot);
-    const backupDir = path.join(path.dirname(dataDir), `${path.basename(dataDir)}_backup`);
-    return fs.existsSync(path.join(backupDir, 'System.json'));
+    const webRoot = path.dirname(dataDir);
+    const backupDir = path.join(webRoot, `${path.basename(dataDir)}_backup`);
+    return fs.existsSync(path.join(backupDir, 'System.json')) || hasExtraDocsBackup(webRoot);
   } catch {
     return false;
   }
@@ -261,6 +271,72 @@ export function shouldTranslate(text: unknown): text is string {
 
 type Visitor = (text: string, category: EntryCategory, allowWrap?: boolean) => string | null;
 
+const HAS_KANA_INLINE_RE = /[\u3040-\u30ff]/;
+
+function visitPluginCommandArgs(
+  node: unknown,
+  parentKey: string,
+  visitor: Visitor,
+  depth = 0,
+): unknown {
+  if (depth > 8 || node === null || node === undefined) return node;
+  if (typeof node === 'string') {
+    const trimmed = node.trim();
+    if (!trimmed) return node;
+    // MZ plugin command args often store JSON-encoded arrays/objects as strings
+    if (
+      (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+      (trimmed.startsWith('[') && trimmed.endsWith(']'))
+    ) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object') {
+          let subChanged = false;
+          const subVisitor: Visitor = (t, cat, allowWrap) => {
+            const res = visitor(t, cat, allowWrap);
+            if (res !== null && res !== t) {
+              subChanged = true;
+              return res;
+            }
+            return null;
+          };
+          visitPluginCommandArgs(parsed, parentKey, subVisitor, depth + 1);
+          return subChanged ? JSON.stringify(parsed) : node;
+        }
+      } catch {
+        // treat as plain string below
+      }
+    }
+    if (isDangerousKeyName(parentKey)) return node;
+    const allow = isSafeTextKeyName(parentKey) || (Boolean(parentKey) && HAS_KANA_INLINE_RE.test(trimmed));
+    if (allow && isSafeExtraTextValue(node)) {
+      const cat: EntryCategory = isR18Text(node) ? 'r18' : node.length >= 16 ? 'dialogue' : 'ui';
+      const next = visitor(node, cat);
+      if (next !== null) return next;
+    }
+    return node;
+  }
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) {
+      const el = node[i];
+      const next = visitPluginCommandArgs(el, parentKey, visitor, depth + 1);
+      if (next !== el) node[i] = next;
+    }
+    return node;
+  }
+  if (typeof node === 'object') {
+    const rec = node as Record<string, unknown>;
+    if ('volume' in rec && ('pitch' in rec || 'pan' in rec)) return node;
+    for (const k of Object.keys(rec)) {
+      if (isDangerousKeyName(k)) continue;
+      const v = rec[k];
+      const next = visitPluginCommandArgs(v, k, visitor, depth + 1);
+      if (next !== v) rec[k] = next;
+    }
+  }
+  return node;
+}
+
 function visitEventList(commands: unknown, visitor: Visitor): void {
   if (!Array.isArray(commands)) return;
   for (const cmd of commands) {
@@ -270,8 +346,12 @@ function visitEventList(commands: unknown, visitor: Visitor): void {
     const params = rec.parameters;
     if (!Array.isArray(params)) continue;
 
-    // 401: Show Text, 405: Show Scrolling Text
-    if ((code === 401 || code === 405) && params.length >= 1 && shouldTranslate(params[0])) {
+    // 101: Show Text header (MZ stores speakerName in params[4])
+    if (code === 101 && params.length >= 5 && shouldTranslate(params[4])) {
+      const newVal = visitor(params[4], 'ui');
+      if (newVal !== null) params[4] = newVal;
+    } else if ((code === 401 || code === 405) && params.length >= 1 && shouldTranslate(params[0])) {
+      // 401: Show Text, 405: Show Scrolling Text
       const cat: EntryCategory = isR18Text(params[0]) ? 'r18' : 'dialogue';
       const newVal = visitor(params[0], cat, true);
       if (newVal !== null) params[0] = newVal;
@@ -294,6 +374,18 @@ function visitEventList(commands: unknown, visitor: Visitor): void {
       // 320: Change Name, 324: Change Nickname, 325: Change Profile
       const newVal = visitor(params[1], 'ui');
       if (newVal !== null) params[1] = newVal;
+    } else if (code === 357 && params.length >= 4 && params[3] && typeof params[3] === 'object') {
+      // 357: RPG Maker MZ Plugin Command (e.g. DTextPicture, TextPicture, custom text/choice plugins)
+      visitPluginCommandArgs(params[3], '', visitor, 0);
+    } else if (code === 356 && params.length >= 1 && typeof params[0] === 'string') {
+      // 356: RPG Maker MV Plugin Command (only safe explicit text-drawing commands like D_TEXT)
+      const dtextMatch = /^((?:D_TEXT|DText)\s+)(.+?)(\s+\d+)?$/i.exec(params[0]);
+      if (dtextMatch && isSafeExtraTextValue(dtextMatch[2])) {
+        const newVal = visitor(dtextMatch[2], 'ui');
+        if (newVal !== null) {
+          params[0] = `${dtextMatch[1]}${newVal}${dtextMatch[3] || ''}`;
+        }
+      }
     }
   }
 }
@@ -489,6 +581,8 @@ export function extractPluginMenuStrings(gameRoot: string): string[] {
 }
 
 export function extractEntries(gameRoot: string, scanPluginsJs = false): TextEntry[] {
+  const liveDataDir = findDataDir(gameRoot);
+  const webRoot = path.dirname(liveDataDir);
   const dataDir = findSourceDataDir(gameRoot);
   const seen = new Map<string, number>();
   const ordered: TextEntry[] = [];
@@ -505,13 +599,41 @@ export function extractEntries(gameRoot: string, scanPluginsJs = false): TextEnt
   };
 
   for (const jsonPath of iterTargetFiles(dataDir)) {
-    const data = readJsonFile(jsonPath);
-    visitJsonData(path.basename(jsonPath), data, collect);
+    try {
+      const data = readJsonFile(jsonPath);
+      visitJsonData(path.basename(jsonPath), data, collect);
+    } catch {
+      // Resilient: skip a single corrupted/obfuscated JSON rather than aborting entire game scan
+    }
+  }
+
+  // Extract external text documents (.csv / .tsv / .txt / custom data/*.json) used by
+  // UskCsvLoader, CSVN_*, ScenarioLoader, and custom anti-translation RPGM games.
+  for (const extra of extractRpgmExtraDocEntries(webRoot, liveDataDir)) {
+    collect(extra.text, extra.category);
   }
 
   if (scanPluginsJs) {
     for (const val of extractPluginMenuStrings(gameRoot)) {
-      collect(val, 'ui');
+      const cat: EntryCategory = isR18Text(val) ? 'r18' : val.length >= 16 || val.includes('\n') ? 'dialogue' : 'ui';
+      collect(val, cat);
+    }
+  } else {
+    // Even if scanPluginsJs is toggled off, still extract TextScriptBase / plugin-configured dialogue
+    // from js/plugins.js (read-only; translated at runtime via FapTool_MenuTranslate.js)
+    const jsDir = path.join(webRoot, 'js');
+    const pluginsJsBak = path.join(jsDir, 'plugins.js.bak');
+    const pluginsJsPath = path.join(jsDir, 'plugins.js');
+    const pluginsJsSrc = fs.existsSync(pluginsJsBak) ? pluginsJsBak : pluginsJsPath;
+    if (fs.existsSync(pluginsJsSrc) && fs.statSync(pluginsJsSrc).isFile()) {
+      try {
+        for (const val of extractSafePluginsConfigStrings(fs.readFileSync(pluginsJsSrc, 'utf8'))) {
+          const cat: EntryCategory = isR18Text(val) ? 'r18' : val.length >= 16 || val.includes('\n') ? 'dialogue' : 'ui';
+          collect(val, cat);
+        }
+      } catch {
+        // ignore malformed plugins.js
+      }
     }
   }
 
@@ -574,23 +696,32 @@ export function backupDataDir(gameRoot: string): string {
 
 export function restoreDataDir(gameRoot: string): boolean {
   const dataDir = findDataDir(gameRoot);
-  const backupDir = path.join(path.dirname(dataDir), `${path.basename(dataDir)}_backup`);
-  if (!fs.existsSync(backupDir)) return false;
+  const webRoot = path.dirname(dataDir);
+  const backupDir = path.join(webRoot, `${path.basename(dataDir)}_backup`);
+  let restoredAny = false;
 
-  for (const name of fs.readdirSync(backupDir)) {
-    if (name.endsWith('.json')) {
-      fs.copyFileSync(path.join(backupDir, name), path.join(dataDir, name));
+  if (fs.existsSync(backupDir)) {
+    for (const name of fs.readdirSync(backupDir)) {
+      if (name.endsWith('.json')) {
+        fs.copyFileSync(path.join(backupDir, name), path.join(dataDir, name));
+        restoredAny = true;
+      }
     }
   }
+
+  const restoredExtra = restoreRpgmExtraDocs(webRoot);
+  if (restoredExtra > 0) restoredAny = true;
+
   const pdir = pluginsDir(gameRoot);
   if (fs.existsSync(pdir) && fs.statSync(pdir).isDirectory()) {
     for (const name of fs.readdirSync(pdir)) {
       if (name.endsWith('.js.bak')) {
         fs.copyFileSync(path.join(pdir, name), path.join(pdir, name.slice(0, -4)));
+        restoredAny = true;
       }
     }
   }
-  return true;
+  return restoredAny;
 }
 
 export function patchGame(
@@ -613,35 +744,45 @@ export function patchGame(
   let stringsReplaced = 0;
 
   for (const jsonPath of iterTargetFiles(sourceDir)) {
-    const data = readJsonFile(jsonPath);
-    let fileReplaced = 0;
+    try {
+      const data = readJsonFile(jsonPath);
+      let fileReplaced = 0;
 
-    const replace: Visitor = (text, _category, allowWrap) => {
-      let translated = translations[text];
-      if (typeof translated === 'string' && translated.trim().length > 0 && translated !== text) {
-        translated = repairTranslatedControlCodes(text, translated);
-        if (allowWrap && wrapWidth > 0) {
-          translated = wrapRpgmText(translated, wrapWidth);
+      const replace: Visitor = (text, _category, allowWrap) => {
+        let translated = translations[text];
+        if (typeof translated === 'string' && translated.trim().length > 0 && translated !== text) {
+          translated = repairTranslatedControlCodes(text, translated);
+          if (allowWrap && wrapWidth > 0) {
+            translated = wrapRpgmText(translated, wrapWidth);
+          }
+          fileReplaced++;
+          return translated;
         }
-        fileReplaced++;
-        return translated;
-      }
-      return null;
-    };
+        return null;
+      };
 
-    visitJsonData(path.basename(jsonPath), data, replace);
-    if (fileReplaced > 0) {
-      const outPath = path.join(dataDir, path.basename(jsonPath));
-      const serialized = JSON.stringify(data);
-      // Verify round-trip JSON validity before writing atomically to prevent corrupt data/*.json
-      JSON.parse(serialized);
-      const tmpPath = `${outPath}.tmp.${process.pid}.${Date.now()}`;
-      fs.writeFileSync(tmpPath, serialized, 'utf8');
-      fs.renameSync(tmpPath, outPath);
-      filesModified++;
-      stringsReplaced += fileReplaced;
+      visitJsonData(path.basename(jsonPath), data, replace);
+      if (fileReplaced > 0) {
+        const outPath = path.join(dataDir, path.basename(jsonPath));
+        const serialized = JSON.stringify(data);
+        // Verify round-trip JSON validity before writing atomically to prevent corrupt data/*.json
+        JSON.parse(serialized);
+        const tmpPath = `${outPath}.tmp.${process.pid}.${Date.now()}`;
+        fs.writeFileSync(tmpPath, serialized, 'utf8');
+        fs.renameSync(tmpPath, outPath);
+        filesModified++;
+        stringsReplaced += fileReplaced;
+      }
+    } catch {
+      // Skip malformed/unreadable JSON safely
     }
   }
+
+  // Patch external text documents (.csv / .tsv / .txt / custom JSON) with safe backups
+  const webRoot = path.dirname(dataDir);
+  const extraStats = patchRpgmExtraDocs(webRoot, dataDir, translations, createBackup);
+  filesModified += extraStats.files_modified;
+  stringsReplaced += extraStats.strings_replaced;
 
   // NOTE: Original js/plugins/*.js files are intentionally NEVER mutated here.
   // Hardcoded menu translation is handled non-destructively at runtime by FapTool_MenuTranslate.js.

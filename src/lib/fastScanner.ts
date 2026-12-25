@@ -436,20 +436,33 @@ interface EntryCacheRecord {
 const ENTRY_CACHE = new Map<string, EntryCacheRecord>();
 
 function computeGameDataFingerprint(gameDir: string, scanJs: boolean): string {
-  const parts: string[] = [`parserVer:2`, `scanJs:${scanJs ? 1 : 0}`];
+  const parts: string[] = [`parserVer:3`, `scanJs:${scanJs ? 1 : 0}`];
   const candidateDirs = [
     path.join(gameDir, 'data'),
+    path.join(gameDir, 'data', 'csv'),
+    path.join(gameDir, 'data', 'text'),
+    path.join(gameDir, 'data', 'scenario'),
     path.join(gameDir, 'www', 'data'),
+    path.join(gameDir, 'www', 'data', 'csv'),
+    path.join(gameDir, 'www', 'data', 'text'),
+    path.join(gameDir, 'csv'),
+    path.join(gameDir, 'text'),
+    path.join(gameDir, 'www', 'csv'),
+    path.join(gameDir, 'www', 'text'),
     path.join(gameDir, 'Data'),
     path.join(gameDir, 'Data', 'BasicData'),
     path.join(gameDir, 'Data', 'MapData'),
     path.join(gameDir, 'game'),
     path.join(gameDir, 'script'),
-    path.join(gameDir, 'data', 'scenario'),
     gameDir,
   ];
   if (scanJs) {
-    candidateDirs.push(path.join(gameDir, 'js'), path.join(gameDir, 'www', 'js'));
+    candidateDirs.push(
+      path.join(gameDir, 'js'),
+      path.join(gameDir, 'js', 'plugins'),
+      path.join(gameDir, 'www', 'js'),
+      path.join(gameDir, 'www', 'js', 'plugins'),
+    );
   }
 
   const seenDirs = new Set<string>();
@@ -467,6 +480,9 @@ function computeGameDataFingerprint(gameDir: string, scanJs: boolean): string {
         const low = ent.name.toLowerCase();
         if (
           low.endsWith('.json') ||
+          low.endsWith('.csv') ||
+          low.endsWith('.tsv') ||
+          low.endsWith('.txt') ||
           low.endsWith('.mps') ||
           low.endsWith('.dat') ||
           low.endsWith('.project') ||

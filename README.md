@@ -1,4 +1,4 @@
-# FapTool v3.0.3
+# FapTool v3.0.4
 
 專為 **RPG Maker MV / MZ**、**WOLF RPG** 與 **ADV 視覺小說／拔作（KiriKiri / XP3、TyranoScript、Ren'Py、Artemis）** 打造的繁體中文 AI 翻譯工作台、安全外掛與跨裝置遠端遊玩工具（Windows x64 免安裝隨身版）。
 
@@ -6,7 +6,7 @@
 
 ## 快速開始（Windows 免安裝版）
 
-1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.3-win-x64-portable.zip`**。
+1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.4-win-x64-portable.zip`**。
 2. 解壓至任意資料夾（例如 `D:\Tools\FapTool\`），雙擊 **`FapTool.exe`** 啟動。
 3. 所有設定、API Key 與翻譯快取皆保存在同目錄 `./data/`，不寫入系統登錄檔。
 
@@ -35,6 +35,7 @@
 
 ## 更新重點
 
+- **v3.0.4**：修復 **KiriKiri 人物姓名未翻譯並強制嚴格套用術語表**（完整擷取與寫回 `@nm`／`[name]`／`[cn]`／`[chara_new]`／`#角色`／`【角色】`／合體說話者與句首說話者前綴，翻譯快取與執行期 `Override.tjs`（`emb`／`ch`／`MessageLayer.drawText`）同步以術語表覆蓋偏移譯名，舊補丁啟動即自動升級）；修復 **KiriKiri `F8` 場景回想與動畫回想失效問題**（恢復 `sys_kaisou`／`sys_anime`／`sys_cg` 等鑑賞劇本掃描，支援二維陣列、位元遮罩 OR、角色名旗標與深層還原）；修復 **RPG Maker MV/MZ 外部文本與防非公式翻譯遊戲抓不到待翻譯文檔**（完整支援外部 `.csv`／`.tsv`／`.txt`、自訂 `.json`、`TextScriptBase`／`SceneCustomMenuEx` 長參數、MZ `101`／`357` 與執行期 `convertEscapeCharactersEx` 翻譯）。
 - **v3.0.3**：新增 **RPG Maker MV/MZ 非公式翻譯浮水印自動移除**（不破壞原插件檔案，透過伺服器即時淨化明文／`\uXXXX`／`String.fromCharCode`／字元碼陣列／Base64 與多層執行期攔截 `drawText`／`drawTextEx`／`addCommand`／Canvas／PIXI，徹底清除「【非公式翻訳 / Unofficial Translation】」重疊字樣並恢復選單翻譯）；擴充 **KiriKiri `F8` 全開至場景回想與動畫／影片回想**（支援 `scene`／`kaisou`／`hscene`／`movie`／`anime`／`video`／`motion` 旗標、位元遮罩、`trail_*` 劇本跳轉軌跡、`.mpg`／`.wmv`／`.mp4`／`.asd` 素材與 `[playvideo]` 空路徑防護，並自動升級舊版 `Override.tjs`）。
 - **v3.0.2**：修復 **RPG Maker MZ 成就插件（`UskAchievementSave.js`／`MIRA.initPreg`）`removeAchievement` 空值 `findIndex` 崩潰**與損毀 `null` 存檔讀取防護（涵蓋所有空陣列方法自癒與重試）；修復 **KiriKiri 開啟全 CG（`F8`）誤觸標題語音變數導致 `sys_voice_ti.ks` `[playse]` 空媒體錯誤**（嚴格排除語音／音效／標題／字串旗標、新增 KAG3 空路徑 `playse`／`playbgm` 防護，並自動升級舊版 `Override.tjs`）。
 - **v3.0.1**：全面修復 **KiriKiri 安全全開 CG（`F8`）失效問題**（改以 100% 純原生 TJS2 語意重寫，移除 TJS2 不支援的局部閉包與小寫 `typeof`，新增 `System.getKeyState(0x77)`＋`Window.onKeyDown` 雙通道 `F8` 偵測、畫面內非阻斷提示橫幅、子字典 `sf.cg["key"]` 與 KAG3 `*label` 軌跡 `trail_*` 掃描、以及 `Override.tjs`／`Override2.tjs`／`afterinit.tjs`／`afterinit2.tjs` 原腳本保留附加）；修復 **RPG Maker MZ 啟動崩潰（`PluginCommonBase.js`／`UskCsvLoader.js`／`UskMiraTerms.js`／`SceneCustomMenuEx.js` 在 `Scene_Boot.start` 的 `undefined.replace` 錯誤）**，新增啟動期非同步 CSV／資料檔載入完成閘門與日文括號控制碼（`\tx[...]`、`\term[...]`）自動保護及舊快取自癒。

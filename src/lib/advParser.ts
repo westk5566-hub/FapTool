@@ -41,7 +41,7 @@ import {
 export type AdvEngine = 'KiriKiri' | 'TyranoScript' | 'RenPy' | 'Artemis';
 
 export const ADV_BACKUP_DIR_NAME = 'faptool_adv_backup';
-export const CURRENT_ADV_PATCH_VERSION = 5;
+export const CURRENT_ADV_PATCH_VERSION = 7;
 const ADV_MANIFEST_NAME = 'manifest.json';
 
 const KIRIKIRI_HOOK_TJS_NAMES = [
@@ -998,14 +998,617 @@ export function splitKsTextLine(rawLine: string): { prefix: string; core: string
   return { prefix, core, suffix };
 }
 
+const KS_SPEAKER_TAG_SET = new Set([
+  'nm',
+  'n',
+  'cn',
+  'name',
+  'chname',
+  'ch_name',
+  'charaname',
+  'chara_name',
+  'chara_ptext',
+  'chara_new',
+  'chara_config',
+  'speaker',
+  'talk',
+  'talker',
+  'dispname',
+  'disp_name',
+  'showname',
+  'show_name',
+  'setname',
+  'set_name',
+  'voicename',
+  'voice_name',
+  'msgname',
+  'msg_name',
+  'namebox',
+  'name_box',
+  'nameplate',
+  'name_plate',
+  'drawname',
+  'draw_name',
+  'say',
+  'who',
+  '名前',
+  'キャラ名',
+  '話者',
+  '話者名',
+  'キャラ',
+]);
+
+const KS_CHARA_DEF_TAG_SET = new Set(['chara_new', 'chara_config']);
+
+const KS_SPEAKER_CMD_ATTR_SET = new Set([
+  'jname',
+  'disp',
+  'dispname',
+  'text',
+  't',
+  'name',
+  'n',
+  'c',
+  'ch',
+  'val',
+  's',
+  'str',
+  'speaker',
+  'cname',
+  'charaname',
+  'talker',
+  'who',
+]);
+
+const KS_CHARA_DEF_ATTR_SET = new Set(['jname', 'disp', 'dispname']);
+
+const KS_GENERIC_SPEAKER_ATTR_SET = new Set([
+  'jname',
+  'dispname',
+  'charaname',
+  'speaker',
+  'talker',
+  'cname',
+]);
+
+// Structural / engine KAG tags whose `name` attribute is an internal identifier (NEVER translate!)
+const KS_STRUCTURAL_TAG_DENY_SET = new Set([
+  'macro',
+  'endmacro',
+  'eval',
+  'if',
+  'elsif',
+  'else',
+  'endif',
+  'iscript',
+  'endscript',
+  'html',
+  'endhtml',
+  'image',
+  'bg',
+  'fg',
+  'cg',
+  'pimage',
+  'ptext',
+  'freeimage',
+  'playse',
+  'playbgm',
+  'playvideo',
+  'openvideo',
+  'video',
+  'fadeinbgm',
+  'fadeoutbgm',
+  'fadeinse',
+  'fadeoutse',
+  'stopbgm',
+  'stopse',
+  'xchgbgm',
+  'pausebgm',
+  'resumebgm',
+  'seopt',
+  'bgmopt',
+  'font',
+  'deffont',
+  'resetfont',
+  'style',
+  'defstyle',
+  'resetstyle',
+  'position',
+  'layopt',
+  'laycount',
+  'backlay',
+  'forelay',
+  'current',
+  'button',
+  'link',
+  'endlink',
+  'glink',
+  'jump',
+  'call',
+  'return',
+  's',
+  'l',
+  'p',
+  'r',
+  'cm',
+  'ct',
+  'er',
+  'wait',
+  'trans',
+  'wt',
+  'move',
+  'wm',
+  'quake',
+  'wq',
+  'ws',
+  'wb',
+  'wv',
+  'wa',
+  'animstart',
+  'animstop',
+  'chara_show',
+  'chara_mod',
+  'chara_hide',
+  'chara_move',
+  'chara_face',
+  'chara_layer',
+  'chara_delete',
+  'rclick',
+  'record',
+  'store',
+  'locksnapshot',
+  'unlocksnapshot',
+  'save',
+  'load',
+  'copybookmark',
+  'erasebookmark',
+  'tempload',
+  'tempsave',
+  'emb',
+  'ch',
+  'ruby',
+  'graph',
+  'nowait',
+  'endnowait',
+  'indent',
+  'endindent',
+  'ignore',
+  'endignore',
+  'hr',
+  'locate',
+  'history',
+  'showhistory',
+  'close',
+  'title',
+  'cursor',
+  'delay',
+  'clickskip',
+  'nextskip',
+  'cancelautomode',
+  'cancelskip',
+  'startanchor',
+  'loadplugin',
+  'callscript',
+  'exec',
+  'camera',
+  'reset_camera',
+  'mask',
+  'mask_off',
+]);
+
+function parseGlossaryRawForAdv(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//') || trimmed.startsWith(';')) continue;
+    const m = /^(.+?)\s*(?:=|＝|->|→|:|：|\t)\s*(.+)$/.exec(trimmed);
+    if (!m) continue;
+    const src = m[1].trim();
+    const dst = m[2].trim();
+    if (src && dst) out[src] = dst;
+  }
+  return out;
+}
+
+function loadGameGlossaryFallback(gameDir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    const glossaryTxt = path.join(gameDir, 'glossary.txt');
+    if (fs.existsSync(glossaryTxt) && fs.statSync(glossaryTxt).isFile()) {
+      Object.assign(out, parseGlossaryRawForAdv(fs.readFileSync(glossaryTxt, 'utf8')));
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    const profilePath = path.join(gameDir, '.faptool_profile.json');
+    if (fs.existsSync(profilePath) && fs.statSync(profilePath).isFile()) {
+      const parsed = JSON.parse(fs.readFileSync(profilePath, 'utf8')) as { glossary_raw?: string };
+      if (parsed && typeof parsed.glossary_raw === 'string' && parsed.glossary_raw.trim()) {
+        Object.assign(out, parseGlossaryRawForAdv(parsed.glossary_raw));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return out;
+}
+
+const SPEAKER_OUTER_BRACKET_RE = /^([【［〖])([^】］〗]+)([】］〗])$/;
+const SPEAKER_SPLIT_DELIM_RE = /([／/・＆&＋+、,])/;
+
+function resolveSingleSpeakerPart(
+  part: string,
+  translations?: Map<string, string>,
+  glossary?: Record<string, string>,
+  sortedGlossaryKeys?: string[],
+): string | null {
+  const lead = part.match(/^\s*/)?.[0] ?? '';
+  const tail = part.match(/\s*$/)?.[0] ?? '';
+  const core = part.trim();
+  if (!core) return null;
+
+  // 1. Strict exact glossary hit ALWAYS wins over cached AI translations
+  if (glossary) {
+    const exact = glossary[core];
+    if (exact && exact.trim()) {
+      return `${lead}${exact.trim()}${tail}`;
+    }
+    // 2. Partial longest-first glossary replacement (e.g. `ナオミ艦長`, `ナオミ（回想）`, `ナオミさん`)
+    const keys = sortedGlossaryKeys || Object.keys(glossary).sort((a, b) => b.length - a.length);
+    let replaced = core;
+    let changed = false;
+    for (const gk of keys) {
+      if (gk.length < 2) continue;
+      const gv = glossary[gk]?.trim();
+      if (!gv || !replaced.includes(gk)) continue;
+      replaced = replaced.split(gk).join(gv);
+      changed = true;
+    }
+    if (changed && replaced !== core) {
+      // If AI translated the whole phrase (e.g. `ナオミ（回想）` -> `直美（回想）`), check if only suffix was left untranslated
+      if (!HAS_JAPANESE_CHAR.test(replaced) || !translations?.has(core)) {
+        return `${lead}${replaced}${tail}`;
+      }
+      // Merge: prefer AI translation if it already contains the glossary target name; otherwise keep glossary-replaced form
+      const aiWhole = translations.get(core)?.trim();
+      if (aiWhole && keys.some((gk) => core.includes(gk) && glossary[gk] && aiWhole.includes(glossary[gk].trim()))) {
+        return `${lead}${aiWhole}${tail}`;
+      }
+      return `${lead}${replaced}${tail}`;
+    }
+  }
+
+  // 3. Fallback to translation map
+  if (translations) {
+    const tr = translations.get(core);
+    if (tr && tr.trim() && tr.trim() !== core) {
+      return `${lead}${tr.trim()}${tail}`;
+    }
+  }
+  return null;
+}
+
+export function resolveKsSpeakerTranslation(
+  rawSpeaker: string,
+  translations?: Map<string, string>,
+  glossary?: Record<string, string>,
+  sortedGlossaryKeys?: string[],
+): string | null {
+  const trimmed = rawSpeaker.trim();
+  if (!trimmed) return null;
+
+  // Check exact match including brackets first in glossary
+  if (glossary && glossary[trimmed]?.trim()) {
+    return glossary[trimmed].trim();
+  }
+
+  const bracketMatch = SPEAKER_OUTER_BRACKET_RE.exec(trimmed);
+  const openBr = bracketMatch ? bracketMatch[1] : '';
+  const closeBr = bracketMatch ? bracketMatch[3] : '';
+  const inner = bracketMatch ? bracketMatch[2] : trimmed;
+
+  const keys =
+    sortedGlossaryKeys || (glossary ? Object.keys(glossary).sort((a, b) => b.length - a.length) : []);
+
+  // Direct exact match on inner text
+  const direct = resolveSingleSpeakerPart(inner, translations, glossary, keys);
+  if (direct && direct.trim() !== inner) {
+    return `${openBr}${direct.trim()}${closeBr}`;
+  }
+
+  // Combined speakers (e.g. `ナオミ／リティ`, `アサギ＆さくら`, `ナオミ・リティ`)
+  if (SPEAKER_SPLIT_DELIM_RE.test(inner)) {
+    const segs = inner.split(SPEAKER_SPLIT_DELIM_RE);
+    let anyChanged = false;
+    const rebuilt = segs.map((seg, idx) => {
+      if (idx % 2 === 1) return seg;
+      const resolved = resolveSingleSpeakerPart(seg, translations, glossary, keys);
+      if (resolved && resolved !== seg) {
+        anyChanged = true;
+        return resolved;
+      }
+      return seg;
+    });
+    if (anyChanged) {
+      return `${openBr}${rebuilt.join('')}${closeBr}`;
+    }
+  }
+
+  // Final fallback: exact full string in translation map (e.g. `【ナオミ】` cached as a whole)
+  if (translations) {
+    const whole = translations.get(trimmed);
+    if (whole && whole.trim() && whole.trim() !== trimmed) {
+      return whole.trim();
+    }
+  }
+
+  return null;
+}
+
+function enforceGlossaryOnDialogueSpeaker(
+  sourceCore: string,
+  translated: string,
+  glossary?: Record<string, string>,
+  sortedGlossaryKeys?: string[],
+): string {
+  if (!glossary || Object.keys(glossary).length === 0) return translated;
+  const keys = sortedGlossaryKeys || Object.keys(glossary).sort((a, b) => b.length - a.length);
+
+  // Case 1: `【ナオミ】「おはよう」` or `［ナオミ］「おはよう」`
+  const srcBracketPrefix = /^([【［〖])([^】］〗]{1,40})([】］〗])(.+)$/.exec(sourceCore);
+  if (srcBracketPrefix) {
+    const expectedSpeaker = resolveKsSpeakerTranslation(srcBracketPrefix[2], undefined, glossary, keys);
+    if (expectedSpeaker) {
+      const dstBracketPrefix = /^([【［〖])([^】］〗]{1,40})([】］〗])(.*)$/.exec(translated);
+      if (dstBracketPrefix && dstBracketPrefix[2].trim() !== expectedSpeaker) {
+        return `${dstBracketPrefix[1]}${expectedSpeaker}${dstBracketPrefix[3]}${dstBracketPrefix[4]}`;
+      }
+    }
+  }
+
+  // Case 2: `ナオミ「おはよう」` / `ナオミ『おはよう』`
+  const srcQuotePrefix = /^([^\s「『（(【［〖]{1,24})([「『].+)$/.exec(sourceCore);
+  if (srcQuotePrefix) {
+    const rawSp = srcQuotePrefix[1].trim();
+    const expectedSpeaker = glossary[rawSp]?.trim();
+    if (expectedSpeaker) {
+      const dstQuotePrefix = /^([^\s「『【［〖]{1,32})([「『].*)$/.exec(translated);
+      if (dstQuotePrefix && dstQuotePrefix[1].trim() !== expectedSpeaker) {
+        return `${expectedSpeaker}${dstQuotePrefix[2]}`;
+      }
+    }
+  }
+
+  return translated;
+}
+
+function isReasonableKsSpeakerAttrValue(val: string, requireJapanese: boolean): boolean {
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length > 60) return false;
+  if (/^[&%$]/.test(trimmed)) return false;
+  if (ASSET_PATH_RE.test(trimmed)) return false;
+  if (/^[a-z0-9_.\-/]+$/i.test(trimmed) && !HAS_JAPANESE_CHAR.test(trimmed)) return false;
+  if (/^[?？\-―—_.\s]+$/.test(trimmed)) return false;
+  if (looksLikeKsOrTjsCodeFragment(trimmed)) return false;
+  if (requireJapanese && !HAS_JAPANESE_CHAR.test(trimmed)) return false;
+  return HAS_TRANSLATABLE_CHAR.test(trimmed);
+}
+
+function processSingleKsTagAttributes(
+  tagNameRaw: string,
+  attrsStr: string,
+  translations?: Map<string, string>,
+  glossary?: Record<string, string>,
+  sortedGlossaryKeys?: string[],
+  onEntry?: (text: string, category: EntryCategory, isSpeaker: boolean) => void,
+): { attrs: string; replacements: number } {
+  const tagLow = tagNameRaw.toLowerCase();
+  if (KS_STRUCTURAL_TAG_DENY_SET.has(tagLow)) {
+    return { attrs: attrsStr, replacements: 0 };
+  }
+  const isCharaDef = KS_CHARA_DEF_TAG_SET.has(tagLow);
+  const isExplicitSpeakerTag = KS_SPEAKER_TAG_SET.has(tagLow);
+
+  let out = '';
+  let i = 0;
+  let replacements = 0;
+
+  while (i < attrsStr.length) {
+    // Copy whitespace
+    const wsStart = i;
+    while (i < attrsStr.length && /[ \t]/.test(attrsStr[i])) i++;
+    out += attrsStr.slice(wsStart, i);
+    if (i >= attrsStr.length) break;
+
+    // Parse attribute key
+    const keyStart = i;
+    while (i < attrsStr.length && !/[\s=\]]/.test(attrsStr[i])) i++;
+    const key = attrsStr.slice(keyStart, i);
+    const keyLow = key.toLowerCase();
+
+    // Check optional whitespace + `=`
+    let eqIdx = i;
+    while (eqIdx < attrsStr.length && /[ \t]/.test(attrsStr[eqIdx])) eqIdx++;
+    if (eqIdx >= attrsStr.length || attrsStr[eqIdx] !== '=') {
+      out += attrsStr.slice(keyStart, i);
+      continue;
+    }
+    let valStart = eqIdx + 1;
+    while (valStart < attrsStr.length && /[ \t]/.test(attrsStr[valStart])) valStart++;
+    const assignPrefix = attrsStr.slice(keyStart, valStart);
+
+    // Parse value (quoted or unquoted)
+    let quote: '"' | "'" | '' = '';
+    let rawVal = '';
+    let valEnd = valStart;
+
+    if (valStart < attrsStr.length && (attrsStr[valStart] === '"' || attrsStr[valStart] === "'")) {
+      quote = attrsStr[valStart] as '"' | "'";
+      valEnd = valStart + 1;
+      while (valEnd < attrsStr.length) {
+        if (attrsStr[valEnd] === '\\' && valEnd + 1 < attrsStr.length) {
+          valEnd += 2;
+          continue;
+        }
+        if (attrsStr[valEnd] === quote) {
+          break;
+        }
+        valEnd++;
+      }
+      rawVal = attrsStr.slice(valStart + 1, valEnd);
+      if (valEnd < attrsStr.length && attrsStr[valEnd] === quote) {
+        valEnd++;
+      }
+    } else {
+      while (valEnd < attrsStr.length && !/[\s\]]/.test(attrsStr[valEnd])) valEnd++;
+      rawVal = attrsStr.slice(valStart, valEnd);
+    }
+
+    let shouldInspect = false;
+    let requireJapanese = false;
+    if (isCharaDef) {
+      shouldInspect = KS_CHARA_DEF_ATTR_SET.has(keyLow);
+    } else if (isExplicitSpeakerTag) {
+      shouldInspect = KS_SPEAKER_CMD_ATTR_SET.has(keyLow);
+    } else if (KS_GENERIC_SPEAKER_ATTR_SET.has(keyLow)) {
+      shouldInspect = true;
+    } else if (keyLow === 'name') {
+      shouldInspect = true;
+      requireJapanese = true;
+    }
+
+    if (shouldInspect && isReasonableKsSpeakerAttrValue(rawVal, requireJapanese)) {
+      const cleanSpeaker = rawVal.trim();
+      if (onEntry) {
+        onEntry(cleanSpeaker, 'ui', true);
+      }
+      if (translations || (glossary && Object.keys(glossary).length > 0)) {
+        const resolved = resolveKsSpeakerTranslation(cleanSpeaker, translations, glossary, sortedGlossaryKeys);
+        if (resolved && resolved !== cleanSpeaker) {
+          const safeVal = resolved.replace(/\r?\n/g, ' ').replace(/\]/g, '］');
+          if (quote) {
+            const escaped = safeVal.replace(new RegExp(quote, 'g'), quote === '"' ? '”' : '’');
+            out += `${assignPrefix}${quote}${escaped}${quote}`;
+          } else if (/[\s"'[\]]/.test(safeVal)) {
+            const escaped = safeVal.replace(/"/g, '”');
+            out += `${assignPrefix}"${escaped}"`;
+          } else {
+            out += `${assignPrefix}${safeVal}`;
+          }
+          replacements++;
+          i = valEnd;
+          continue;
+        }
+      }
+    }
+
+    out += attrsStr.slice(keyStart, valEnd);
+    i = valEnd;
+  }
+
+  return { attrs: out, replacements };
+}
+
+function processKsSpeakerTagsInFragment(
+  fragment: string,
+  translations?: Map<string, string>,
+  glossary?: Record<string, string>,
+  sortedGlossaryKeys?: string[],
+  onEntry?: (text: string, category: EntryCategory, isSpeaker: boolean) => void,
+): { patched: string; replacements: number } {
+  if (!fragment || (!fragment.includes('[') && !/^\s*@/.test(fragment))) {
+    return { patched: fragment, replacements: 0 };
+  }
+
+  // Case A: `@cmd attrs...` KAG3 command line
+  const atMatch = /^(\s*@)([^\s=\r\n]+)([ \t]+[\s\S]*)$/.exec(fragment);
+  if (atMatch) {
+    const res = processSingleKsTagAttributes(
+      atMatch[2],
+      atMatch[3],
+      translations,
+      glossary,
+      sortedGlossaryKeys,
+      onEntry,
+    );
+    if (res.replacements > 0) {
+      return { patched: `${atMatch[1]}${atMatch[2]}${res.attrs}`, replacements: res.replacements };
+    }
+    return { patched: fragment, replacements: 0 };
+  }
+
+  // Case B: One or more `[tag attrs...]` tags inside the fragment
+  let out = '';
+  let i = 0;
+  let totalReplacements = 0;
+
+  while (i < fragment.length) {
+    if (fragment[i] === '[' && fragment[i + 1] !== '[') {
+      // Scan until matching `]` respecting quotes
+      let j = i + 1;
+      let quote: '"' | "'" | null = null;
+      let closedAt = -1;
+      while (j < fragment.length) {
+        const ch = fragment[j];
+        if (quote) {
+          if (ch === '\\' && j + 1 < fragment.length) {
+            j += 2;
+            continue;
+          }
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === ']') {
+          closedAt = j;
+          break;
+        }
+        j++;
+      }
+      if (closedAt > i + 1) {
+        const inner = fragment.slice(i + 1, closedAt);
+        const tagMatch = /^(\s*)([^\s=\]]+)([ \t]+[\s\S]+)$/.exec(inner);
+        if (tagMatch) {
+          const res = processSingleKsTagAttributes(
+            tagMatch[2],
+            tagMatch[3],
+            translations,
+            glossary,
+            sortedGlossaryKeys,
+            onEntry,
+          );
+          if (res.replacements > 0) {
+            out += `[${tagMatch[1]}${tagMatch[2]}${res.attrs}]`;
+            totalReplacements += res.replacements;
+            i = closedAt + 1;
+            continue;
+          }
+        }
+        out += fragment.slice(i, closedAt + 1);
+        i = closedAt + 1;
+        continue;
+      }
+    }
+    out += fragment[i];
+    i++;
+  }
+
+  return { patched: out, replacements: totalReplacements };
+}
+
 function processKsContent(
   content: string,
   translations?: Map<string, string>,
   onEntry?: (text: string, category: EntryCategory, isSpeaker: boolean) => void,
+  glossary?: Record<string, string>,
 ): { patched: string; replacements: number } {
   const usesCrLf = content.includes('\r\n');
   const lines = content.split(/\r?\n/);
   const outLines: string[] = [];
+  const hasGlossary = Boolean(glossary && Object.keys(glossary).length > 0);
+  const sortedGlossaryKeys = hasGlossary
+    ? Object.keys(glossary!).sort((a, b) => b.length - a.length)
+    : [];
   let inCodeBlock = false;
   let inMultilineTag = false;
   let multilineQuote: '"' | "'" | null = null;
@@ -1064,8 +1667,11 @@ function processKsContent(
         if (onEntry) {
           onEntry(restParts.core, classifyAdvText(restParts.core, 'dialogue'), false);
         }
-        if (translations) {
-          const tr = translations.get(restParts.core);
+        if (translations || hasGlossary) {
+          let tr = translations?.get(restParts.core);
+          if (tr && hasGlossary) {
+            tr = enforceGlossaryOnDialogueSpeaker(restParts.core, tr, glossary, sortedGlossaryKeys);
+          }
           if (tr && tr.trim() && tr !== restParts.core) {
             const safeTr = sanitizeKsTranslatedBrackets(tr.replace(/\r?\n/g, '[r]'), restParts.core);
             outLines.push(`${head}${restParts.prefix}${safeTr}${restParts.suffix}`);
@@ -1132,11 +1738,46 @@ function processKsContent(
 
     const parts = splitKsTextLine(line);
     if (!parts) {
+      // Inspect standalone KAG speaker macro lines (`@nm t="ナオミ"`, `[name text="秋山凛子"]`, `[chara_new name="arisa" jname="アリサ"]`, `[v storage="v01.ogg" name="ナオミ"]`)
+      if (!trimmed.startsWith(';') && !trimmed.startsWith('//') && !trimmed.startsWith('*')) {
+        const tagRes = processKsSpeakerTagsInFragment(
+          line,
+          translations,
+          glossary,
+          sortedGlossaryKeys,
+          onEntry,
+        );
+        if (tagRes.replacements > 0) {
+          outLines.push(tagRes.patched);
+          replacements += tagRes.replacements;
+          continue;
+        }
+      }
       outLines.push(line);
       continue;
     }
 
-    const isSpeaker = parts.prefix.endsWith('#');
+    // Also inspect inline KAG speaker tags inside `parts.prefix` (e.g. `[nm t="ナオミ"]「おはよう」[p]`)
+    let effectivePrefix = parts.prefix;
+    let prefixReplacements = 0;
+    if (effectivePrefix && effectivePrefix.includes('[')) {
+      const pfxRes = processKsSpeakerTagsInFragment(
+        effectivePrefix,
+        translations,
+        glossary,
+        sortedGlossaryKeys,
+        onEntry,
+      );
+      if (pfxRes.replacements > 0) {
+        effectivePrefix = pfxRes.patched;
+        prefixReplacements = pfxRes.replacements;
+      }
+    }
+
+    const isSpeaker =
+      parts.prefix.endsWith('#') ||
+      SPEAKER_OUTER_BRACKET_RE.test(parts.core) ||
+      Boolean(hasGlossary && glossary![parts.core.trim()]);
     const isChoiceLink = /\[link\b/i.test(parts.prefix);
     if (onEntry) {
       onEntry(
@@ -1146,18 +1787,33 @@ function processKsContent(
       );
     }
 
-    if (translations) {
-      const tr = translations.get(parts.core);
+    let coreOut = parts.core;
+    let coreReplaced = false;
+
+    if (translations || hasGlossary) {
+      let tr: string | null | undefined = isSpeaker
+        ? resolveKsSpeakerTranslation(parts.core, translations, glossary, sortedGlossaryKeys)
+        : translations?.get(parts.core);
+
+      if (!isSpeaker && tr && hasGlossary) {
+        tr = enforceGlossaryOnDialogueSpeaker(parts.core, tr, glossary, sortedGlossaryKeys);
+      }
+
       if (tr && tr.trim() && tr !== parts.core) {
         let safeTr = sanitizeKsTranslatedBrackets(tr.replace(/\r?\n/g, '[r]'), parts.core);
         // Guard column-0 KiriKiri/TyranoScript directives (comment/label/command/speaker) on plain dialogue lines
-        if (!parts.prefix && /^[;*@#]/.test(safeTr)) {
+        if (!effectivePrefix && /^[;*@#]/.test(safeTr)) {
           safeTr = `\u3000${safeTr}`;
         }
-        outLines.push(`${parts.prefix}${safeTr}${parts.suffix}`);
-        replacements++;
-        continue;
+        coreOut = safeTr;
+        coreReplaced = true;
       }
+    }
+
+    if (prefixReplacements > 0 || coreReplaced) {
+      outLines.push(`${effectivePrefix}${coreOut}${parts.suffix}`);
+      replacements += prefixReplacements + (coreReplaced ? 1 : 0);
+      continue;
     }
     outLines.push(line);
   }
@@ -2075,6 +2731,7 @@ export function patchAdvGame(
     applyLocaleFix?: boolean;
     enableCgUnlock?: boolean;
     managedLeProcPath?: string;
+    glossary?: Record<string, string>;
   } = {},
 ): AdvPatchStats {
   const info = inspectAdvGame(gameDir);
@@ -2086,6 +2743,10 @@ export function patchAdvGame(
   const enableCgUnlock = options.enableCgUnlock !== false;
   const root = info.rootDir;
   const transMap = new Map<string, string>(Object.entries(translations));
+  const effectiveGlossary: Record<string, string> = {
+    ...loadGameGlossaryFallback(root),
+    ...(options.glossary || {}),
+  };
 
   const existingManifest = readBackupManifest(root);
   const manifest: AdvBackupManifest = existingManifest
@@ -2158,7 +2819,7 @@ export function patchAdvGame(
     let result: { patched: string; replacements: number };
 
     if (info.engine === 'KiriKiri' || info.engine === 'TyranoScript') {
-      result = processKsContent(text, transMap);
+      result = processKsContent(text, transMap, undefined, effectiveGlossary);
     } else if (info.engine === 'RenPy') {
       result = processRenpyContent(text, transMap);
     } else {
@@ -2427,6 +3088,7 @@ export function patchAdvGame(
       autoPathMounts,
       enableCgUnlock,
       cgFlags: scannedCgFlags,
+      nameGlossary: effectiveGlossary,
     });
 
     const composeHookBuf = (hookFileName: string, explicitOrig?: string): Buffer => {
