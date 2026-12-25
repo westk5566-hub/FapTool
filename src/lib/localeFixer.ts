@@ -501,12 +501,137 @@ export interface CommercialLocaleFixResult {
 
 export const KIRIKIRI_AFTERINIT2_TJS_NAME = 'afterinit2.tjs';
 
+export interface KiriKiriCgFlagSpec {
+  key: string;
+  value: number;
+  isArray?: boolean;
+  arrayLen?: number;
+}
+
 export interface KiriKiriOverrideTjsOptions {
   /**
    * Relative storage mount paths (relative to `System.exePath`) to push to the top of
    * KiriKiri's LIFO `Storages.addAutoPath` search list (e.g. `["patch.xp3>", "patch.xp3>scenario/", "scenario/"]`).
    */
   autoPathMounts?: string[];
+  /**
+   * Injects FapTool's non-destructive KiriKiri CG / Recollection unlock toggle (hotkey `F8`,
+   * press again to restore original `kag.sflags` backup). Defaults to true.
+   */
+  enableCgUnlock?: boolean;
+  /**
+   * Statically scanned CG / replay / scene / clear `sf.*` flag specifications from game scripts.
+   */
+  cgFlags?: KiriKiriCgFlagSpec[];
+}
+
+const KIRIKIRI_GALLERY_FILE_RE =
+  /(?:cg|gallery|album|replay|scene|kaiso|recollect|omake|extra|bonus|title|menu|mode|memory|ev|event|still)/i;
+
+const KIRIKIRI_CG_KEY_POSITIVE_RE =
+  /(?:^|_|-)(?:cg|ev|event|still|pic|img|scene|replay|kaiso|recollect|omake|extra|clear|end|ending|true|good|bad|route|hscene|h_scene|erocg|gallery|album|memory|complete|allclear|bonus|unlock|open|seen|viewed|flag_cg|flag_ev|flag_h|trail_)|(?:cg|ev|scene|replay|kaiso|omake|clear|end|hscene)\d+/i;
+
+const KIRIKIRI_SF_DENY_RE =
+  /^(?:bgm|se|voice|vo|sound|audio|vol|volume|mute|master|system|sys|text|msg|message|font|face|win|window|screen|full|fullscreen|skip|auto|autospeed|chspeed|speed|wait|cursor|mouse|pad|key|hotkey|page|tab|slot|save|load|quicksave|quickload|bookmark|lang|locale|alpha|opacity|trans|effect|shake|confirm|dialog|history|backlog|version|ver|init|setup|config|opt|option|setting|aspect|zoom|scale|width|height|left|top|pos|x|y|color|size|bgmvol|sevol|voicevol|read|unread|last|current|cur|now|select|focus|hover|btn|button|layer|index|idx|count|num|max|min|tmp|temp|debug|test|__ft_.*)$/i;
+
+const KIRIKIRI_SF_DENY_PART_RE =
+  /(?:vol|volume|mute|speed|font|window|fullscreen|opacity|alpha|confirm|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|version|width|height|margin|padding|color|size|backlog|history)/i;
+
+function isSafeKiriKiriCgFlagKey(key: string, fromGalleryFile: boolean): boolean {
+  const k = key.trim();
+  if (!k || k.length > 96) return false;
+  if (!/^[A-Za-z0-9_.\-/]+$/.test(k)) return false;
+  if (KIRIKIRI_SF_DENY_RE.test(k)) return false;
+  if (KIRIKIRI_SF_DENY_PART_RE.test(k) && !/(?:cg|ev|replay|kaiso|scene|omake|extra|clear|end)/i.test(k)) {
+    return false;
+  }
+  if (fromGalleryFile) {
+    // In gallery/replay/cgmode scripts, accept any non-denied flag that isn't a pure single letter
+    return k.length >= 2;
+  }
+  return KIRIKIRI_CG_KEY_POSITIVE_RE.test(k);
+}
+
+function parseComparisonTargetValue(tail: string): number {
+  const m = /^\s*(===|==|>=|>)\s*(\d+)/.exec(tail);
+  if (!m) return 1;
+  const op = m[1];
+  const n = Number.parseInt(m[2], 10);
+  if (!Number.isFinite(n) || n < 0 || n > 999) return 1;
+  if (op === '>') return Math.min(999, n + 1);
+  return Math.max(1, n);
+}
+
+/**
+ * Scans KiriKiri `.ks` / `.tjs` scripts to extract CG, gallery, replay, scene, and clear flags
+ * stored under `sf` (`kag.sflags`) while strictly excluding system settings (volume, font, window, etc.).
+ */
+export function scanKiriKiriCgFlagsFromScripts(
+  scripts: Array<{ name: string; content: string }>,
+  maxFlags = 1500,
+): KiriKiriCgFlagSpec[] {
+  const flagMap = new Map<string, KiriKiriCgFlagSpec>();
+
+  const recordScalar = (key: string, val: number, fromGallery: boolean) => {
+    if (!isSafeKiriKiriCgFlagKey(key, fromGallery)) return;
+    if (flagMap.size >= maxFlags && !flagMap.has(key)) return;
+    const prev = flagMap.get(key);
+    if (prev && prev.isArray) return;
+    const nextVal = Math.max(1, Math.min(999, Math.round(val || 1)));
+    if (!prev || nextVal > prev.value) {
+      flagMap.set(key, { key, value: nextVal });
+    }
+  };
+
+  const recordArray = (key: string, index: number, val: number, fromGallery: boolean) => {
+    if (!isSafeKiriKiriCgFlagKey(key, fromGallery)) return;
+    if (!Number.isFinite(index) || index < 0 || index > 511) return;
+    if (flagMap.size >= maxFlags && !flagMap.has(key)) return;
+    const prev = flagMap.get(key);
+    const neededLen = Math.min(512, index + 1);
+    const nextVal = Math.max(1, Math.min(999, Math.round(val || 1)));
+    flagMap.set(key, {
+      key,
+      value: Math.max(prev?.value || 1, nextVal),
+      isArray: true,
+      arrayLen: Math.max(prev?.arrayLen || 0, neededLen),
+    });
+  };
+
+  for (const sc of scripts) {
+    const text = sc.content || '';
+    if (!text || text.length > 2_000_000) continue;
+    const fromGallery = KIRIKIRI_GALLERY_FILE_RE.test(sc.name || '');
+
+    // 1. Array form: sf.cg[12], kag.sflags.ev[3] == 1
+    const arrRe = /\b(?:sf|kag\.sflags)\.([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*(\d{1,3})\s*\]/g;
+    let m: RegExpExecArray | null;
+    while ((m = arrRe.exec(text)) !== null) {
+      const key = m[1];
+      const idx = Number.parseInt(m[2], 10);
+      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 24);
+      recordArray(key, idx, parseComparisonTargetValue(tail), fromGallery);
+    }
+
+    // 2. Dot form: sf.cg_01, sf.clear, kag.sflags.ev_02 >= 2
+    const dotRe = /\b(?:sf|kag\.sflags)\.([A-Za-z_][A-Za-z0-9_]*)(?!\s*\()/g;
+    while ((m = dotRe.exec(text)) !== null) {
+      const key = m[1];
+      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 24);
+      if (/^\s*\[/.test(tail)) continue; // handled as array above
+      recordScalar(key, parseComparisonTargetValue(tail), fromGallery);
+    }
+
+    // 3. Bracket string key form: sf["cg_01"], sf['trail_ep01_start'], kag.sflags["ev01"]
+    const brRe = /\b(?:sf|kag\.sflags)\[\s*(["'])([^"'\r\n]{2,96})\1\s*\]/g;
+    while ((m = brRe.exec(text)) !== null) {
+      const key = m[2];
+      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 24);
+      recordScalar(key, parseComparisonTargetValue(tail), fromGallery);
+    }
+  }
+
+  return Array.from(flagMap.values()).sort((a, b) => a.key.localeCompare(b.key));
 }
 
 /**
@@ -516,6 +641,8 @@ export interface KiriKiriOverrideTjsOptions {
  * 2. Configures Unicode Traditional Chinese fonts (`Microsoft JhengHei`) across KAG message layers
  *    both immediately AND via a self-removing one-shot `System.addContinuousHandler` callback so fonts
  *    apply cleanly even when `Override.tjs` executes before `global.kag = new KAGWindow()`.
+ * 3. Optionally injects a non-destructive `F8` CG / Recollection unlock & restore toggle (`kag.sflags`)
+ *    with automatic backup, `kag.saveSystemVariables()`, and encrypted-XP3 runtime fallback.
  */
 export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptions = {}): string {
   const mounts = (options.autoPathMounts || [])
@@ -542,11 +669,169 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
     autoPathLines.push('  }');
   }
 
+  const enableCgUnlock = options.enableCgUnlock !== false;
+  const cgFlags = Array.isArray(options.cgFlags) ? options.cgFlags : [];
+  const cgUnlockLines: string[] = [];
+  if (enableCgUnlock) {
+    const escTjsStr = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const scalarSpecs = cgFlags
+      .filter((f) => !f.isArray)
+      .slice(0, 1200)
+      .map((f) => `["${escTjsStr(f.key)}",${Math.max(1, Math.round(f.value || 1))}]`);
+    const arraySpecs = cgFlags
+      .filter((f) => f.isArray && (f.arrayLen || 0) > 0)
+      .slice(0, 120)
+      .map(
+        (f) =>
+          `["${escTjsStr(f.key)}",${Math.min(512, Math.max(1, Math.round(f.arrayLen || 1)))},${Math.max(1, Math.round(f.value || 1))}]`,
+      );
+
+    cgUnlockLines.push(
+      '  // ---- FapTool KiriKiri Safe CG / Recollection Unlock (Hotkey F8, toggle & restore) ----',
+      '  if (typeof global.__ft_cgHookInstalled === "undefined") {',
+      '    global.__ft_cgHookInstalled = true;',
+      `    global.__ft_cgScalarFlags = [${scalarSpecs.join(',')}];`,
+      `    global.__ft_cgArrayFlags = [${arraySpecs.join(',')}];`,
+      '    global.__ft_cgBackup = %[];',
+      '    global.__ft_cgExisted = %[];',
+      '    global.__ft_cgOrigCaption = "";',
+      '    global.__ft_cgKeyOk = function(k) {',
+      '      if (typeof k !== "string" || k.length < 2) return false;',
+      '      var lk = k.toLowerCase();',
+      '      if (lk.indexOf("__ft_") === 0) return false;',
+      '      if (/vol|mute|speed|font|window|fullscreen|opacity|alpha|confirm|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|version|backlog|history/.test(lk) && !/cg|ev|replay|kaiso|scene|omake|extra|clear|end/.test(lk)) return false;',
+      '      return /(^|_|-)(cg|ev|event|still|pic|img|scene|replay|kaiso|recollect|omake|extra|clear|end|ending|true|good|bad|route|hscene|erocg|gallery|album|memory|complete|allclear|bonus|unlock|open|seen|viewed|trail_)|(cg|ev|scene|replay|kaiso|omake|clear|end|hscene)[0-9]+/.test(lk);',
+      '    };',
+      '    global.__ft_toggleKiriKiriCgUnlock = function() {',
+      '      if (!(typeof kag !== "undefined" && kag !== null && typeof kag.sflags !== "undefined" && kag.sflags !== null)) return false;',
+      '      var sfObj = kag.sflags;',
+      '      var isUnlocked = (typeof sfObj.__ft_cg_unlocked !== "undefined" && sfObj.__ft_cg_unlocked == 1);',
+      '      if (!global.__ft_cgOrigCaption && typeof kag.caption === "string") global.__ft_cgOrigCaption = kag.caption;',
+      '      if (!isUnlocked) {',
+      '        global.__ft_cgBackup = %[];',
+      '        global.__ft_cgExisted = %[];',
+      '        var saveKey = function(k) {',
+      '          if (typeof global.__ft_cgExisted[k] !== "undefined") return;',
+      '          if (typeof sfObj[k] !== "undefined") {',
+      '            global.__ft_cgExisted[k] = 1;',
+      '            global.__ft_cgBackup[k] = sfObj[k];',
+      '          } else {',
+      '            global.__ft_cgExisted[k] = 0;',
+      '          }',
+      '        };',
+      '        // 1. Apply statically scanned scalar CG / gallery / replay / clear flags',
+      '        for (var i = 0; i < global.__ft_cgScalarFlags.count; i++) {',
+      '          try {',
+      '            var item = global.__ft_cgScalarFlags[i];',
+      '            var k = item[0];',
+      '            var v = item[1];',
+      '            var cur = sfObj[k];',
+      '            if (typeof cur === "String" || typeof cur === "Object") continue;',
+      '            saveKey(k);',
+      '            sfObj[k] = v;',
+      '          } catch (e) {}',
+      '        }',
+      '        // 2. Apply statically scanned array CG flags',
+      '        for (var a = 0; a < global.__ft_cgArrayFlags.count; a++) {',
+      '          try {',
+      '            var aItem = global.__ft_cgArrayFlags[a];',
+      '            var ak = aItem[0];',
+      '            var alen = aItem[1];',
+      '            var aval = aItem[2];',
+      '            saveKey(ak);',
+      '            var arr = [];',
+      '            if (typeof sfObj[ak] === "Object" && sfObj[ak] instanceof Array) {',
+      '              for (var p = 0; p < sfObj[ak].count; p++) arr[p] = sfObj[ak][p];',
+      '            }',
+      '            for (var j = 0; j < alen; j++) {',
+      '              if (typeof arr[j] === "undefined" || arr[j] == 0 || arr[j] === false) arr[j] = aval;',
+      '            }',
+      '            sfObj[ak] = arr;',
+      '          } catch (e) {}',
+      '        }',
+      '        // 3. Runtime dynamic fallback for encrypted XP3s: unlock existing matching sf keys & common global tables',
+      '        try {',
+      '          var sfPairs = [];',
+      '          sfPairs.assign(sfObj);',
+      '          for (var si = 0; si < sfPairs.count; si += 2) {',
+      '            var sk = sfPairs[si];',
+      '            var sv = sfPairs[si + 1];',
+      '            if (!global.__ft_cgKeyOk(sk)) continue;',
+      '            if (typeof sv === "Integer" || typeof sv === "Real" || typeof sv === "void") {',
+      '              if (!sv) { saveKey(sk); sfObj[sk] = 1; }',
+      '            } else if (typeof sv === "Object" && sv instanceof Array && sv.count > 0 && sv.count <= 512) {',
+      '              saveKey(sk);',
+      '              var copyArr = [];',
+      '              for (var ai = 0; ai < sv.count; ai++) copyArr[ai] = sv[ai] ? sv[ai] : 1;',
+      '              sfObj[sk] = copyArr;',
+      '            }',
+      '          }',
+      '        } catch (e) {}',
+      '        var tblNames = ["cgList","evList","galleryList","replayList","sceneList","cgTable","evTable"];',
+      '        for (var ti = 0; ti < tblNames.count; ti++) {',
+      '          try {',
+      '            var tn = tblNames[ti];',
+      '            if (typeof global[tn] === "Object" && global[tn] !== null) {',
+      '              var tbl = global[tn];',
+      '              if (tbl instanceof Array) {',
+      '                for (var bi = 0; bi < tbl.count && bi < 512; bi++) {',
+      '                  var ent = tbl[bi];',
+      '                  if (typeof ent === "String" && ent.length >= 2) { saveKey(ent); sfObj[ent] = 1; }',
+      '                  else if (typeof ent === "Object" && ent !== null && typeof ent.flag === "String") { saveKey(ent.flag); sfObj[ent.flag] = 1; }',
+      '                }',
+      '              }',
+      '            }',
+      '          } catch (e) {}',
+      '        }',
+      '        sfObj.__ft_cg_unlocked = 1;',
+      '        try { if (typeof kag.saveSystemVariables !== "undefined") kag.saveSystemVariables(); } catch (e) {}',
+      '        try { if (global.__ft_cgOrigCaption) kag.caption = global.__ft_cgOrigCaption + " [FapTool: 全CG已開啟 / 再按F8還原]"; } catch (e) {}',
+      '        return true;',
+      '      } else {',
+      '        // Restore exact pre-unlock sf backup',
+      '        try {',
+      '          var exPairs = [];',
+      '          exPairs.assign(global.__ft_cgExisted);',
+      '          for (var ri = 0; ri < exPairs.count; ri += 2) {',
+      '            var rk = exPairs[ri];',
+      '            var existed = exPairs[ri + 1];',
+      '            if (existed == 1) sfObj[rk] = global.__ft_cgBackup[rk];',
+      '            else delete sfObj[rk];',
+      '          }',
+      '        } catch (e) {}',
+      '        try { delete sfObj.__ft_cg_unlocked; } catch (e) { sfObj.__ft_cg_unlocked = 0; }',
+      '        try { if (typeof kag.saveSystemVariables !== "undefined") kag.saveSystemVariables(); } catch (e) {}',
+      '        try { if (global.__ft_cgOrigCaption) kag.caption = global.__ft_cgOrigCaption; } catch (e) {}',
+      '        return false;',
+      '      }',
+      '    };',
+      '    global.__ft_bindKagCgHotkey = function() {',
+      '      if (!(typeof kag !== "undefined" && kag !== null)) return false;',
+      '      if (typeof kag.__ft_origOnKeyDown !== "undefined") return true;',
+      '      try {',
+      '        kag.__ft_origOnKeyDown = kag.onKeyDown;',
+      '        kag.onKeyDown = function(key, shift) {',
+      '          if (key == 119 || (typeof VK_F8 !== "undefined" && key == VK_F8)) {',
+      '            try { global.__ft_toggleKiriKiriCgUnlock(); } catch (e) {}',
+      '            return;',
+      '          }',
+      '          if (typeof this.__ft_origOnKeyDown !== "undefined" && this.__ft_origOnKeyDown !== null) {',
+      '            this.__ft_origOnKeyDown(key, shift);',
+      '          }',
+      '        } incontextof kag;',
+      '        return true;',
+      '      } catch (e) { return false; }',
+      '    };',
+      '  }',
+    );
+  }
+
   return [
-    '// FapTool Traditional Chinese Font, AutoPath Priority & Locale Compatibility Override (UTF-16LE BOM)',
+    '// FapTool Traditional Chinese Font, AutoPath Priority, CG Unlock (F8) & Locale Compatibility Override (UTF-16LE BOM)',
     '// Safe for KiriKiri2 / KiriKiri-Z / Lilith / Black Lilith / Miel / commercial KAG3 titles.',
     'try {',
     ...autoPathLines,
+    ...cgUnlockLines,
     '  var __ft_tcFont = "Microsoft JhengHei";',
     '  var __ft_applyKagTcFonts = function() {',
     '    if (!(typeof kag !== "undefined" && kag !== null)) return false;',
@@ -577,6 +862,9 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
     '        }',
     '      } catch (e) {}',
     '    }',
+    enableCgUnlock
+      ? '    try { if (typeof global.__ft_bindKagCgHotkey !== "undefined") global.__ft_bindKagCgHotkey(); } catch (e) {}'
+      : '',
     '    return true;',
     '  };',
     '  if (!__ft_applyKagTcFonts()) {',
@@ -595,7 +883,9 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
     '  }',
     '} catch (e) {}',
     '',
-  ].join('\r\n');
+  ]
+    .filter((line) => line !== '' || true)
+    .join('\r\n');
 }
 
 /**

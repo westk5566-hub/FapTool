@@ -9,7 +9,10 @@ import path from 'node:path';
 import { findWebRoot } from './library';
 import { detectRpgmEngine } from './rpgmParser';
 
-const SAFE_SLOT_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const SAFE_SLOT_RE = /^[a-zA-Z0-9_-](?:[a-zA-Z0-9_.-]{0,62}[a-zA-Z0-9_-])?$/;
+function isSafeSlotName(slot: string): boolean {
+  return SAFE_SLOT_RE.test(slot) && !slot.includes('..') && !/\.(?:rmmzsave|rpgsave)$/i.test(slot);
+}
 export const MAX_SAVE_PAYLOAD_BYTES = 16 * 1024 * 1024; // 16 MB safety cap per save slot
 
 export function isValidSavePayload(data: unknown): data is string {
@@ -97,7 +100,7 @@ function inspectSaveDirStats(saveDir: string, ext: string): { exists: boolean; c
     for (const fileName of fs.readdirSync(saveDir)) {
       if (!fileName.toLowerCase().endsWith(lowExt)) continue;
       const slot = fileName.slice(0, -ext.length);
-      if (!SAFE_SLOT_RE.test(slot)) continue;
+      if (!isSafeSlotName(slot)) continue;
       try {
         const st = fs.statSync(path.resolve(saveDir, fileName));
         if (!st.isFile()) continue;
@@ -202,7 +205,7 @@ export function resolveSaveDir(gameDir: string): {
 
 export function validateSaveSlotName(slot: string): string {
   const trimmed = String(slot || '').trim();
-  if (!SAFE_SLOT_RE.test(trimmed)) {
+  if (!isSafeSlotName(trimmed)) {
     throw new Error('無效的存檔槽名稱');
   }
   return trimmed;
@@ -268,7 +271,7 @@ export function listSaveSlots(gameDir: string): {
     for (const fileName of fs.readdirSync(normDir).sort()) {
       if (!fileName.toLowerCase().endsWith(lowExt)) continue;
       const slot = fileName.slice(0, -ext.length);
-      if (!SAFE_SLOT_RE.test(slot)) continue;
+      if (!isSafeSlotName(slot)) continue;
       const fullPath = path.resolve(normDir, fileName);
       if (!fullPath.startsWith(normDir + path.sep)) continue;
       try {
@@ -741,8 +744,25 @@ export function renderSaveSyncBridgeJs(
 
   function sanitizeSlot(name) {
     var s = String(name || "").trim().replace(/^rmmzsave\\.[^.]+\\./i, "");
-    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(s)) return "";
+    if (
+      !/^[a-zA-Z0-9_-](?:[a-zA-Z0-9_.-]{0,62}[a-zA-Z0-9_-])?$/.test(s) ||
+      s.indexOf("..") !== -1 ||
+      /\\.(?:rmmzsave|rpgsave)$/i.test(s)
+    ) {
+      return "";
+    }
     return s;
+  }
+
+  function resolveStoredSlotKey(slot) {
+    if (!slot) return "";
+    if (Object.prototype.hasOwnProperty.call(slotStore, slot)) return slot;
+    var lower = slot.toLowerCase();
+    var keys = Object.keys(slotStore);
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i].toLowerCase() === lower) return keys[i];
+    }
+    return slot;
   }
 
   var bootedSyncDone = false;
@@ -1151,7 +1171,7 @@ export function renderSaveSyncBridgeJs(
       }
 
       SM.saveToForage = function (saveName, zip) {
-        var slot = sanitizeSlot(saveName);
+        var slot = resolveStoredSlotKey(sanitizeSlot(saveName));
         var syncP = slot && isValidPayload(zip) ? pushSlotToPc(slot, zip, { force: true }) : Promise.resolve(true);
         var localP = origSaveToForage && isValidPayload(zip)
           ? origSaveToForage(saveName, zip).catch(function () { return true; })
@@ -1160,29 +1180,30 @@ export function renderSaveSyncBridgeJs(
       };
 
       SM.loadFromForage = function (saveName) {
-        var slot = sanitizeSlot(saveName);
+        var slot = resolveStoredSlotKey(sanitizeSlot(saveName));
         if (slot && slotStore[slot] && isValidPayload(slotStore[slot].data)) {
           return Promise.resolve(slotStore[slot].data);
         }
-        // Match native localforage.getItem(key) semantics: resolve null (NOT reject!) when absent,
-        // so MZ plugins using .then(zip => ...) or .catch(() => {}) never receive undefined into JSON.parse().
-        if (hydratedFromHost) {
-          return Promise.resolve(null);
+        // Match stock RPG Maker MZ rmmz_managers.js StorageManager.loadFromForage / loadFromLocalFile:
+        // MUST reject with Error("Savefile not found") when absent or corrupt so StorageManager.loadObject(saveName)
+        // triggers .catch(...) instead of resolving null over plugin defaults (e.g. UskAchievementSave.js, DataManager._globalInfo)!
+        if (hydratedFromHost || (slot && slotStore[slot])) {
+          return Promise.reject(new Error("Savefile not found"));
         }
         if (origLoadFromForage) return origLoadFromForage(saveName);
-        return Promise.resolve(null);
+        return Promise.reject(new Error("Savefile not found"));
       };
 
       SM.forageExists = function (saveName) {
         syncForageKeys();
-        var slot = sanitizeSlot(saveName);
+        var slot = resolveStoredSlotKey(sanitizeSlot(saveName));
         if (slot && slotStore[slot] && isValidPayload(slotStore[slot].data)) return true;
         if (hydratedFromHost) return false;
         return origForageExists ? origForageExists(saveName) : false;
       };
 
       SM.removeForage = function (saveName) {
-        var slot = sanitizeSlot(saveName);
+        var slot = resolveStoredSlotKey(sanitizeSlot(saveName));
         var syncP = slot ? deleteSlotOnPc(slot) : Promise.resolve(true);
         var localP = origRemoveForage
           ? origRemoveForage(saveName).catch(function () { return true; })
@@ -1320,9 +1341,85 @@ export function renderSaveSyncBridgeJs(
           if (!hasPluginsScriptTag() && typeof window.$plugins === "undefined") {
             ensurePluginsDefinedSync("missing-script-tag");
           }
+        } else if (/\\/js\\/plugins\\/.+\\.js(?:\\?|#|$)/i.test(s) || /^js\\/plugins\\/.+\\.js(?:\\?|#|$)/i.test(s)) {
+          wrapGameSystemPrototype();
+          installDataManagerGuards();
         }
       } catch (_) {}
     }, true);
+  }
+
+  // Defense-in-depth for custom achievement/global save plugins (e.g. UskAchievementSave.js on Scene_UskTitle):
+  // Guards Game_System.prototype.*Achievement* against null.includes(...) if an async global save is still loading
+  // or if browser localStorage.getItem(key) -> JSON.parse(null) returned null before first save.
+  function wrapGameSystemPrototype() {
+    try {
+      var GS = window.Game_System;
+      if (!GS || !GS.prototype) return false;
+      var proto = GS.prototype;
+      var methodNames = Object.getOwnPropertyNames(proto);
+      for (var i = 0; i < methodNames.length; i++) {
+        var fnName = methodNames[i];
+        if (!/achieve/i.test(fnName)) continue;
+        var origFn = proto[fnName];
+        if (typeof origFn !== "function" || origFn.__faptoolAchGuarded) continue;
+        (function (name, orig) {
+          var isChecker = /^(?:check|is|has)/i.test(name);
+          var wrapped = function () {
+            try {
+              return orig.apply(this, arguments);
+            } catch (err) {
+              var msg = err && err.message ? String(err.message) : "";
+              var errName = err && err.name ? String(err.name) : "";
+              if (
+                (err instanceof TypeError || errName === "TypeError") &&
+                (msg.indexOf("includes") !== -1 || msg.indexOf("indexOf") !== -1 || msg.indexOf("push") !== -1)
+              ) {
+                try {
+                  if (this && typeof this === "object") {
+                    var ownKeys = Object.keys(this);
+                    for (var k = 0; k < ownKeys.length; k++) {
+                      var prop = ownKeys[k];
+                      if (/achieve/i.test(prop) && this[prop] === null) {
+                        this[prop] = [];
+                      }
+                    }
+                  }
+                } catch (_) {}
+                try {
+                  return orig.apply(this, arguments);
+                } catch (_) {
+                  return isChecker ? false : undefined;
+                }
+              }
+              throw err;
+            }
+          };
+          wrapped.__faptoolAchGuarded = true;
+          proto[name] = wrapped;
+        })(fnName, origFn);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function installDataManagerGuards() {
+    try {
+      var DM = window.DataManager;
+      if (!DM || typeof DM.createGameObjects !== "function") return false;
+      if (DM.__faptoolGameObjGuarded) return true;
+      DM.__faptoolGameObjGuarded = true;
+      var _origCreateGameObjects = DM.createGameObjects;
+      DM.createGameObjects = function () {
+        wrapGameSystemPrototype();
+        return _origCreateGameObjects.apply(this, arguments);
+      };
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   // Attach hooks as soon as PluginManager / StorageManager / SceneManager / Graphics are defined.
@@ -1331,12 +1428,16 @@ export function renderSaveSyncBridgeJs(
   var storageReady = installStorageHooks();
   var errHooksReady = installEarlyErrorHooks();
   var paramGuardReady = installPluginParamGuard();
+  installDataManagerGuards();
+  wrapGameSystemPrototype();
 
   function tryAttachAllBootHooks() {
     if (!paramGuardReady) paramGuardReady = installPluginParamGuard();
     // Always re-verify StorageManager in case a late script replaced it
     storageReady = installStorageHooks();
     if (!errHooksReady) errHooksReady = installEarlyErrorHooks();
+    installDataManagerGuards();
+    wrapGameSystemPrototype();
     return storageReady && errHooksReady && paramGuardReady;
   }
 

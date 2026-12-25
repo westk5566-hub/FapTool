@@ -527,6 +527,85 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
         showToast("地圖碰撞特殊，已自動開啟穿牆防卡點 (按 Ins 可關閉)");
     }
 
+    function isInBattleContext(scene) {
+        if (!scene) return false;
+        if (typeof Scene_Battle !== "undefined" && Scene_Battle && scene instanceof Scene_Battle) {
+            return true;
+        }
+        if (
+            typeof $gameParty !== "undefined" && $gameParty &&
+            typeof $gameParty.inBattle === "function" && $gameParty.inBattle()
+        ) {
+            if (typeof Scene_MenuBase !== "undefined" && Scene_MenuBase && scene instanceof Scene_MenuBase) {
+                return false;
+            }
+            if (typeof Scene_Title !== "undefined" && Scene_Title && scene instanceof Scene_Title) {
+                return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    function isCharacterMovingContext(scene) {
+        if (!scene) return false;
+        if (typeof Scene_Map !== "undefined" && Scene_Map) {
+            if (!(scene instanceof Scene_Map)) return false;
+        } else {
+            if (typeof Scene_MenuBase !== "undefined" && Scene_MenuBase && scene instanceof Scene_MenuBase) {
+                return false;
+            }
+            if (typeof Scene_Title !== "undefined" && Scene_Title && scene instanceof Scene_Title) {
+                return false;
+            }
+        }
+        if (typeof $gamePlayer === "undefined" || !$gamePlayer) return false;
+
+        // Never accelerate map frames while a message/choice window is open
+        if (
+            typeof $gameMessage !== "undefined" && $gameMessage &&
+            typeof $gameMessage.isBusy === "function" && $gameMessage.isBusy()
+        ) {
+            return false;
+        }
+
+        if (typeof $gamePlayer.isMoving === "function" && $gamePlayer.isMoving()) {
+            return true;
+        }
+        if (typeof $gamePlayer.isJumping === "function" && $gamePlayer.isJumping()) {
+            return true;
+        }
+        if (typeof $gamePlayer.vehicle === "function") {
+            var veh = $gamePlayer.vehicle();
+            if (veh && typeof veh.isMoving === "function" && veh.isMoving()) {
+                return true;
+            }
+        }
+
+        // Seamless tile-boundary continuation while player can move and is holding D-pad or tap-to-move destination
+        var canMoveNow = typeof $gamePlayer.canMove === "function" ? Boolean($gamePlayer.canMove()) : false;
+        if (canMoveNow) {
+            if (typeof Input !== "undefined" && Input && Number(Input.dir4) > 0) {
+                var dir = Number(Input.dir4);
+                if (
+                    walkThrough ||
+                    typeof $gamePlayer.canPass !== "function" ||
+                    $gamePlayer.canPass($gamePlayer.x, $gamePlayer.y, dir)
+                ) {
+                    return true;
+                }
+            }
+            if (
+                typeof $gameTemp !== "undefined" && $gameTemp &&
+                typeof $gameTemp.isDestinationValid === "function" && $gameTemp.isDestinationValid()
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     function isSafeToAccelerateScene(sm) {
         if (!sm || !sm._scene) return false;
         // NEVER accelerate while a scene transition or exit is queued/in-progress
@@ -543,7 +622,8 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
         if (typeof sm.isCurrentSceneBusy === "function" && sm.isCurrentSceneBusy()) return false;
         if (typeof sm._scene.isBusy === "function" && sm._scene.isBusy()) return false;
         if (typeof sm.isGameActive === "function" && !sm.isGameActive()) return false;
-        return true;
+        // Strictly accelerate ONLY during (1) Character Movement on Map or (2) Battle
+        return isInBattleContext(sm._scene) || isCharacterMovingContext(sm._scene);
     }
 
     function wrapSceneManagerSpeed() {
@@ -663,15 +743,31 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
             };
         }
 
+        // Always display message text immediately in ALL situations (1x~3x, map, events, H-scenes, and battle)
         if (!hookedMessage && typeof Window_Message !== "undefined" && Window_Message && Window_Message.prototype) {
             hookedMessage = true;
+            if (typeof Window_Message.prototype.clearFlags === "function") {
+                var _Window_Message_clearFlags = Window_Message.prototype.clearFlags;
+                Window_Message.prototype.clearFlags = function() {
+                    _Window_Message_clearFlags.call(this);
+                    this._showFast = true;
+                };
+            }
             if (typeof Window_Message.prototype.updateShowFast === "function") {
                 var _Window_Message_updateShowFast = Window_Message.prototype.updateShowFast;
                 Window_Message.prototype.updateShowFast = function() {
                     _Window_Message_updateShowFast.call(this);
-                    if (SPEEDS[speedIdx] > 1) {
+                    this._showFast = true;
+                };
+            }
+            if (typeof Window_Message.prototype.updateMessage === "function") {
+                var _Window_Message_updateMessage = Window_Message.prototype.updateMessage;
+                Window_Message.prototype.updateMessage = function() {
+                    if (this._textState) {
                         this._showFast = true;
+                        this._lineShowFast = true;
                     }
+                    return _Window_Message_updateMessage.call(this);
                 };
             }
         }
@@ -761,9 +857,9 @@ export const PLUGIN_JS_TEMPLATE = `//===========================================
         speedAcc = 0;
         notifyParentState();
         if (!hooksInstalled) {
-            showToast("遊戲速度已排程: " + SPEEDS[speedIdx] + "x（等待遊戲載入完成即自動套用）");
+            showToast("倍速已排程: " + SPEEDS[speedIdx] + "x（載入後於移動／戰鬥自動加速，文字恆直接顯示）");
         } else {
-            showToast("遊戲速度: " + SPEEDS[speedIdx] + "x" + (SPEEDS[speedIdx] > 1 ? " (對話瞬顯)" : ""));
+            showToast("倍速模式: " + SPEEDS[speedIdx] + "x" + (SPEEDS[speedIdx] > 1 ? " (僅移動／戰鬥加速・文字直接顯示)" : " (原速・文字直接顯示)"));
         }
     }
 

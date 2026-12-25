@@ -1072,144 +1072,108 @@ const USAGE_GUIDE_CHAPTERS = [
   {
     id: "quickstart",
     tab: "1. 快速上手",
-    title: "5 步驟完成第一款 RPG Maker / WOLF RPG / ADV 遊戲翻譯",
+    title: "4 步驟完成翻譯並開始遊玩",
     quickAction: null,
     render: () => `
-      <p class="guide-lead">FapTool 支援 <strong>RPG Maker MV</strong>（<code>www/data/System.json</code>）、<strong>RPG Maker MZ</strong>（<code>data/System.json</code>）、<strong>WOLF RPG Editor（ウディタ）</strong>（<code>Data/BasicData</code> 與 <code>MapData/*.mps</code>）以及 <strong>ADV 拔作引擎</strong>（<code>KiriKiri .ks / .xp3</code>、<code>TyranoScript</code>、<code>Ren'Py .rpy</code>、<code>Artemis .ast</code>），商業日文作寫回時還會自動解除區碼限制並生成免轉區啟動檔。</p>
+      <p class="guide-lead">支援 <strong>RPG Maker MV／MZ</strong>、<strong>WOLF RPG</strong>、<strong>KiriKiri（.ks／.xp3）</strong>、<strong>TyranoScript</strong>、<strong>Ren'Py</strong>、<strong>Artemis</strong> 與 <strong>Unity</strong>，寫回時自動處理免轉區與繁體字型。</p>
       <div class="guide-step-list">
         <div class="guide-step">
           <div class="guide-step-num">01</div>
           <div>
-            <div class="guide-step-title">啟動工具（Windows 免安裝隨身版）</div>
-            <div class="guide-step-desc">解壓縮隨身版 ZIP 後雙擊 <code>FapTool.exe</code>，背景伺服器會靜默啟動並常駐右下角系統匣，同時開啟獨立操作視窗。關閉視窗後服務仍在背景運行，隨時可從系統匣雙擊叫回或讓手機連線。</div>
+            <div class="guide-step-title">載入遊戲</div>
+            <div class="guide-step-desc">拖入遊戲資料夾或 <code>Game.exe</code>，或留空直接按「掃描」從各磁碟挑選遊戲。</div>
           </div>
         </div>
         <div class="guide-step">
           <div class="guide-step-num">02</div>
           <div>
-            <div class="guide-step-title">選擇並掃描遊戲資料夾</div>
-            <div class="guide-step-desc">在工作台最上方貼上遊戲資料夾路徑並按「掃描」；若<strong>路徑留空直接按「掃描」</strong>，會開啟跨磁碟搜尋視窗（支援 C:\\、D:\\、E:\\ 快速切換並自動辨識 MV／MZ 與嵌套解壓資料夾）。</div>
+            <div class="guide-step-title">設定 AI 金鑰</div>
+            <div class="guide-step-desc">於右側「API 與參數」選擇廠商（Gemini / OpenAI / Claude / DeepSeek / Grok / Qwen / OpenRouter / Ollama），貼上 API Key（換行可填多組自動輪詢）。</div>
           </div>
         </div>
         <div class="guide-step">
           <div class="guide-step-num">03</div>
           <div>
-            <div class="guide-step-title">選擇 AI 廠商與模型（開放支援各大熱門 AI）</div>
-            <div class="guide-step-desc">在右側「主力 API 連線」可一鍵套用 <strong>Google Gemini、OpenAI、Anthropic Claude、DeepSeek、xAI Grok、Alibaba Qwen、OpenRouter 或本機 Ollama</strong> 端點並填入 API Key（支援多組換行輪詢），系統會自動偵測模型並標示 1M Token 成本。主力、潤色（支援獨立潤色 API 跨廠牌混搭）與備援皆開放全部熱門模型與手動自訂模型 ID。</div>
+            <div class="guide-step-title">試譯並開始翻譯</div>
+            <div class="guide-step-desc">先點「成本預估」或「R18 試譯」確認口吻，再按「開始翻譯」（支援隨時暫停、斷點續傳）。</div>
           </div>
         </div>
         <div class="guide-step">
           <div class="guide-step-num">04</div>
           <div>
-            <div class="guide-step-title">挑選翻譯風格，先按「R18 試譯」確認口吻</div>
-            <div class="guide-step-desc">在工作台「模型配置 → 翻譯風格」可立即切換 <strong>預設風格</strong>（重口雙狀態分流）或 <strong>輕量風格</strong>（柔情直譯 R18，無髒話）。建議正式開翻前先按「成本預估」與「R18 試譯」（抽取最長 3 句預覽，不寫入快取）。</div>
-          </div>
-        </div>
-        <div class="guide-step">
-          <div class="guide-step-num">05</div>
-          <div>
-            <div class="guide-step-title">開始翻譯並一鍵「寫回遊戲」</div>
-            <div class="guide-step-desc">點擊「開始翻譯」，過程可隨時「暫停」（已完成批次會即時存入本遊戲專屬快取）。翻完後按「寫回遊戲」即自動備份原檔（<code>data_backup</code>）、替換繁體字型與安裝安全版外掛，立即開玩！</div>
+            <div class="guide-step-title">一鍵寫回遊玩</div>
+            <div class="guide-step-desc">按「寫回遊戲」即自動備份原檔、套用字型與外掛；隨時可按「還原備份」恢復日文原版。</div>
           </div>
         </div>
       </div>
       <div class="guide-callout">
-        <strong>多遊戲完全隔離提示：</strong>每款遊戲的翻譯快取（<code>translations_cache.json</code>）與術語表皆獨立存在各遊戲資料夾內，切換遊戲時不會互相覆蓋或污染。
+        <strong>遊戲獨立隔離：</strong>快取（<code>translations_cache.json</code>）與術語表皆存在各遊戲資料夾內，多款遊戲互不干擾。
       </div>
     `,
   },
   {
-    id: "styles",
-    tab: "2. 翻譯與風格庫",
-    title: "雙階段翻譯管線、風格切換與自訂提示詞",
-    quickAction: { label: "前往翻譯風格庫", run: "closeModal(); openStyleStudioTab();" },
+    id: "translate",
+    tab: "2. 翻譯、潤色與校對",
+    title: "風格庫、雙階段潤色、自動術語與校對編輯",
+    quickAction: { label: "前往翻譯風格", run: "closeModal(); openStyleStudioTab();" },
     render: () => `
       <div class="guide-grid2">
         <div class="guide-card">
-          <h4 class="guide-card-title">內建兩組 R18 翻譯風格</h4>
+          <h4 class="guide-card-title">翻譯風格與模型</h4>
           <ul class="guide-list">
-            <li><strong>預設風格（雙狀態直白 × 墮落重口）</strong>：會先自動判斷日常／H 情境、男女角色與角色當下狀態——含蓄期直白色氣不飆髒話，墮落崩壞期則徹底釋放重口詞彙與濕黏狀聲詞。</li>
-            <li><strong>輕量風格（柔情自然 × 忠實直譯 R18）</strong>：口味較淡，<strong>完整保留所有 R18 情節與身體描寫絕不刪減</strong>，但避免三字經髒話與極端辱罵詞，適合純愛、戀愛劇情或偏好清爽口吻的玩家。</li>
+            <li><strong>預設風格</strong>：依情境與角色狀態分流，含蓄期自然直白、墮落期釋放重口詞彙。</li>
+            <li><strong>輕量風格</strong>：保留完整 R18 情節與描寫，但不用粗俗髒話；也可自由新增自訂風格。</li>
+            <li><strong>二次潤色開關</strong>：工作台一鍵切換「初翻＋潤色」或「單階段省費直出」，支援跨廠牌混搭與備援模型自動救回。</li>
           </ul>
         </div>
         <div class="guide-card">
-          <h4 class="guide-card-title">自訂擴充與全流程同步生效</h4>
+          <h4 class="guide-card-title">術語固定與省 Token 過濾</h4>
           <ul class="guide-list">
-            <li>前往 <strong>「術語與風格 → 翻譯風格庫」</strong> 可無限新增、複製、編輯或刪除自訂風格（內建風格亦可微調或隨時一鍵「還原內建」）。</li>
-            <li>可分別編輯 <strong>Pass 1 主力翻譯提示詞</strong> 與選填的 <strong>Pass 2 二次潤色提示詞</strong>；若 Pass 2 留空，系統會自動對齊您設定的 Pass 1 風格，絕不會被覆蓋回其他口吻。</li>
-            <li>系統自動補齊 <code>{target_lang}</code>、控制碼 <code>__TAG_i__</code> 與 JSON 批次輸出格式保護，任何自訂提示詞都能穩定生效。</li>
+            <li><strong>自動術語表</strong>：翻前自動抓取角色名與專有名詞，連沒有資料庫的文字 ADV 也會由劇本自動提取並鎖定譯名。</li>
+            <li><strong>KiriKiri 代碼過濾</strong>：自動濾除 <code>[if]</code>、<code>[image]</code>、<code>[eval]</code> 等純腳本指令，大幅節省 Token 並防破圖。</li>
+            <li><strong>校對編輯器</strong>：可依「未譯與失敗」篩選、查看 5 階段翻譯紀錄並單句手動修正或 AI 重潤。</li>
           </ul>
         </div>
-      </div>
-      <div class="guide-card">
-        <h4 class="guide-card-title">模型、參數與防汙染守衛建議</h4>
-        <ul class="guide-list">
-          <li><strong>二次潤色（Two-Pass）</strong>：預設開啟。Pass 1 先完成全劇翻譯（UI 短字自動雙倍批次加速），Pass 2 再交給潤色模型精修；也可展開「獨立潤色 API」跨廠牌混搭（例如 Gemini / DeepSeek 初翻 + Claude / GPT 潤色）。</li>
-          <li><strong>多廠牌備援模型（選填）</strong>：在「模型配置 → 備援模型」填入備援端點與 API Key（預設 <code>deepseek-chat</code>，亦可選擇 Grok / OpenAI / Claude / Gemini / Qwen / OpenRouter / Ollama）即自動啟用；只要主力模型發生錯誤、逾時、拒答或遭防汙染攔截，系統會自動轉由備援模型補譯，並再送交潤色模型完成潤色。</li>
-          <li><strong>每批句數 &amp; 併發數</strong>：一般建議每批 <code>20</code> 句、併發 <code>10–15</code>；若您輸入多組 API Key，輪詢加速效果最明顯；若頻繁遇 429 限速可將併發調降至 <code>5–8</code>。</li>
-          <li><strong>防汙染品質守衛 &amp; 補譯缺漏</strong>：自動攔截 AI 拒答句、Prompt 外洩、控制碼遺失與殘留日文假名，被攔截句會標記為失敗且絕不寫入遊戲，完成後點擊紅色 <strong>「補譯缺漏」</strong> 即可一鍵重翻所有缺漏句。</li>
-        </ul>
       </div>
     `,
   },
   {
-    id: "editor",
-    tab: "3. 校對與術語表",
-    title: "專有名詞術語表與雙欄校對編輯",
-    quickAction: { label: "前往校對編輯", run: "closeModal(); switchTab('editor', document.querySelector('.nav-link[data-tab=editor]')); loadEditor();" },
-    render: () => `
-      <div class="guide-grid2">
-        <div class="guide-card">
-          <h4 class="guide-card-title">遊戲專屬術語表（人名／技能統一）</h4>
-          <ul class="guide-list">
-            <li>在 <strong>「術語與風格 → 遊戲術語表」</strong> 管理目前遊戲的專有名詞，格式為每行一筆 <code>原文=譯文</code>（<code>#</code> 開頭為註解）。</li>
-            <li>點擊 <strong>「AI 生成術語」</strong>（或在工作台開啟「自動術語」），系統會自動提取資料庫中的角色名、職業、道具與地名並生成對照表。</li>
-            <li>術語表獨立儲存於每款遊戲資料夾內，切換其他遊戲時會自動載入對應作品的詞條。</li>
-          </ul>
-        </div>
-        <div class="guide-card">
-          <h4 class="guide-card-title">雙欄校對編輯器操作</h4>
-          <ul class="guide-list">
-            <li>上方可依 <strong>「全部」／「未譯與失敗」／「已翻譯」</strong> 快速篩選，搜尋框支援同時比對原文與譯文（自動忽略控制碼與全半形差異）。</li>
-            <li>點選任一句子後，右側會顯示失敗或遭防汙染攔截的具體原因，可直接手動修訂並按「儲存譯文」。</li>
-            <li>點擊 <strong>「AI 潤色」</strong> 會依您目前啟用的翻譯風格單句重寫並通過品質驗證後自動存檔。</li>
-          </ul>
-        </div>
-      </div>
-      <div class="guide-callout">
-        <strong>修改完譯文別忘了寫回：</strong>在「校對編輯」修改或單句 AI 潤色後的內容會立即存進快取，回到「工作台」再按一次 <strong>「寫回遊戲」</strong> 即可更新遊戲本體檔案。
-      </div>
-    `,
-  },
-  {
-    id: "patch",
-    tab: "4. 寫回、字型與外掛",
-    title: "安全寫回、繁體字型與 7 項 QoL 快捷熱鍵",
+    id: "qol",
+    tab: "3. 外掛、字型與小說 PDF",
+    title: "安全外掛熱鍵、KiriKiri 全 CG 與 ADV 小說輸出",
     quickAction: null,
     render: () => `
-      <div class="guide-card">
-        <h4 class="guide-card-title">寫回選項與非破壞式保護</h4>
-        <ul class="guide-list">
-          <li><strong>自動備份與還原</strong>：首次寫回會自動建立 <code>data_backup/</code>；隨時點擊「還原備份」即可完整復原原始日文檔案、原字型與 <code>plugins.js</code>。</li>
-          <li><strong>自動字型（預設開啟）</strong>：自動套用繁體思源黑體解決缺字變「口口」的問題，亦可展開「自訂字型路徑」指定本機 <code>.ttf / .otf</code>。</li>
-          <li><strong>選單插件（預設開啟）</strong>：以唯讀方式提取第三方插件內的日文選單文字，透過執行期攔截外掛動態替換顯示，<strong>絕不修改原插件程式碼</strong>，避免遊戲崩潰。</li>
-          <li><strong>匯出補丁 / 匯出 JSON</strong>：一鍵打包已寫回的 <code>data/</code>、字型與外掛成補丁 ZIP（自動帶入 RJ 編號檔名），方便留存或分享。</li>
-        </ul>
+      <div class="guide-grid2">
+        <div class="guide-card">
+          <h4 class="guide-card-title">寫回附帶功能</h4>
+          <ul class="guide-list">
+            <li><strong>自動字型 &amp; 選單插件</strong>：自動換繁體黑體防「口口」，並唯讀翻譯第三方插件選單不改原碼。</li>
+            <li><strong>ADV 小說 PDF</strong>：支援自動整理章節、過濾日文與腳本指令，在遊戲資料夾輸出排版清晰的繁體小說 PDF。</li>
+            <li><strong>匯出補丁／JSON</strong>：一鍵打包已寫回檔案，方便備份或分享。</li>
+          </ul>
+        </div>
+        <div class="guide-card">
+          <h4 class="guide-card-title">KiriKiri 全開 CG（F8）</h4>
+          <ul class="guide-list">
+            <li>寫回時自動掃描遊戲 CG／回想／通關旗標並注入 <code>Override.tjs</code>。</li>
+            <li>遊戲內按 <span class="guide-kbd">F8</span>（或手機 Q 選單）即可一鍵全開 CG／回想；<strong>再按一次完整還原</strong>原本進度。</li>
+          </ul>
+        </div>
       </div>
       <div class="guide-card">
-        <h4 class="guide-card-title">內建安全版外掛熱鍵速查表（勾選「加入外掛」即生效，遠端遊玩同步支援）</h4>
+        <h4 class="guide-card-title">遊戲內安全外掛熱鍵（勾選「加入外掛」生效）</h4>
         <table class="guide-hotkey-table">
           <thead>
-            <tr><th style="width:92px">熱鍵</th><th style="width:150px">功能名稱</th><th>說明</th></tr>
+            <tr><th style="width:76px">熱鍵</th><th style="width:136px">功能</th><th>說明</th></tr>
           </thead>
           <tbody>
-            <tr><td><span class="guide-kbd">Ins</span></td><td>穿牆模式</td><td>開啟／關閉角色穿牆通行，快速跳過繁瑣迷宮障礙。</td></tr>
-            <tr><td><span class="guide-kbd">F6</span></td><td>倍速與瞬顯</td><td>切換移動加速與對話文字瞬間顯示，大幅節省跑圖時間。</td></tr>
-            <tr><td><span class="guide-kbd">F7</span></td><td>智慧回想房傳送</td><td>自動偵測回想地圖與安全室內落點避免卡牆；再按可切換下一個回想房或返回原位。</td></tr>
-            <tr><td><span class="guide-kbd">F8</span></td><td>安全全開 CG／回想</td><td>解鎖回想與 CG 開關，並<strong>自動排除自動／並列事件開關</strong>防止卡死無限動畫；再按可還原。</td></tr>
-            <tr><td><span class="guide-kbd">F9</span></td><td>無敵模式</td><td>戰鬥與探索中不受傷害，安心體驗劇情。</td></tr>
-            <tr><td><span class="guide-kbd">F10</span></td><td>戰鬥一鍵秒勝</td><td>戰鬥中按下立即判定勝利並取得正常戰利品與經驗值。</td></tr>
-            <tr><td><span class="guide-kbd">F11</span></td><td>滿血滿魔加錢</td><td>立即回復全隊 HP／MP 並補充大量金幣。</td></tr>
+            <tr><td><span class="guide-kbd">Ins</span></td><td>穿牆模式</td><td>開關角色穿牆移動（MV／MZ）。</td></tr>
+            <tr><td><span class="guide-kbd">F6</span></td><td>移動／戰鬥倍速</td><td>僅在<strong>人物移動</strong>與<strong>戰鬥時</strong>加速（1x~3x），任何情況下對話文字皆直接顯示。</td></tr>
+            <tr><td><span class="guide-kbd">F7</span></td><td>回想房傳送</td><td>自動傳送至回想地圖安全點，再按切下一個或回原位。</td></tr>
+            <tr><td><span class="guide-kbd">F8</span></td><td>安全全開 CG</td><td>MV／MZ 與 KiriKiri 皆支援，自動防卡死且再按可還原。</td></tr>
+            <tr><td><span class="guide-kbd">F9</span></td><td>主角無敵</td><td>開關不扣血模式（MV／MZ）。</td></tr>
+            <tr><td><span class="guide-kbd">F10</span></td><td>戰鬥秒勝</td><td>戰鬥中直接勝利並正常結算獎勵（MV／MZ）。</td></tr>
+            <tr><td><span class="guide-kbd">F11</span></td><td>滿血加錢</td><td>全隊滿狀態並補充金幣（MV／MZ）。</td></tr>
           </tbody>
         </table>
       </div>
@@ -1217,69 +1181,54 @@ const USAGE_GUIDE_CHAPTERS = [
   },
   {
     id: "remote",
-    tab: "5. 遠端連線遊玩",
-    title: "電腦零畫面背景串流、外網 HTTPS 與跨裝置存檔同步",
-    quickAction: { label: "開啟遠端連線設定", run: "closeModal(); openMobileConnectModal();" },
+    tab: "4. 手機與遠端遊玩",
+    title: "全引擎遠端遊玩、一鍵外網與自動收尾",
+    quickAction: { label: "開啟遠端連線", run: "closeModal(); openMobileConnectModal();" },
     render: () => `
-      <p class="guide-lead">無需安裝遠端桌面或暴露主機螢幕——FapTool 以背景伺服將 MV／MZ 遊戲直接串流至手機或另一台電腦的瀏覽器，<strong>電腦主機全程不顯示遊戲視窗</strong>，且存檔即時雙向同步。</p>
       <div class="guide-grid2">
         <div class="guide-card">
-          <h4 class="guide-card-title">方案 B：一鍵外網 HTTPS（推薦，出門也能連）</h4>
+          <h4 class="guide-card-title">連線與安全白名單</h4>
           <ul class="guide-list">
-            <li>點擊右上角 <strong>「遠端連線」</strong>（或書庫的「一鍵開外網」），按下「一鍵開啟外網 HTTPS 通道」，免開終端機自動建立 Cloudflare 加密網址。</li>
-            <li>啟動時會<strong>自動強制開啟「裝置白名單鎖定」</strong>並產生限時 5 分鐘的一次性配對 QR Code 與 6 位數配對碼，防陌生人連線。</li>
-            <li>也支援進階填入您自己的固定外網網址（如 Tailscale Serve 或自有網域）。</li>
+            <li><strong>區網直連</strong>：同 Wi-Fi 下掃碼零延遲連線。</li>
+            <li><strong>一鍵外網 HTTPS</strong>：點右上角「遠端連線」自動建立 Cloudflare 加密網址，出門用 5G 也能玩。</li>
+            <li><strong>裝置鎖定</strong>：配對後 365 天免重複驗證，可在書庫隨時踢除裝置。</li>
           </ul>
         </div>
         <div class="guide-card">
-          <h4 class="guide-card-title">方案 A：家中同 Wi-Fi 區網直連</h4>
+          <h4 class="guide-card-title">全引擎串流與存檔同步</h4>
           <ul class="guide-list">
-            <li>手機與電腦連同一個 Wi-Fi 時可選方案 A，零延遲直連電腦區網 IP，亦提供 <code>mkcert</code> 本機 HTTPS 憑證指令參考。</li>
-            <li><strong>手機遊玩</strong>：掃描一次性配對 QR 即完成授權，建議「加入主畫面」享全螢幕 PWA、虛擬方向鍵與單鍵 Q 外掛選單。</li>
-            <li><strong>另一台電腦遊玩</strong>：輸入 6 位數配對碼即可信任該電腦，支援完整鍵盤操作與雙欄遠端書庫（按 <code>/</code> 快速搜尋）。</li>
+            <li><strong>MV／MZ／網頁引擎</strong>：電腦零畫面背景伺服，存檔自動雙向同步主機。</li>
+            <li><strong>KiriKiri／WOLF 等桌面遊戲</strong>：主機免轉區啟動並等比滿版即時串流至手機（單指左鍵、雙指右鍵、左上角 Q 選單）。</li>
+            <li><strong>自動關閉主機遊戲</strong>：關閉手機頁面 15 秒未重連（或斷線逾時）會自動關閉串流啟動的主機遊戲，杜絕下次防雙開重啟失敗。</li>
           </ul>
         </div>
-      </div>
-      <div class="guide-card">
-        <h4 class="guide-card-title">已驗證裝置白名單與雙向存檔安全</h4>
-        <ul class="guide-list">
-          <li><strong>驗證一次，365 天免重複驗證</strong>：配對成功後會核發獨立 <code>HttpOnly</code> 加密憑證，伺服器僅存雜湊值。您隨時可在 <strong>「遊戲書庫 → 已驗證的裝置」</strong> 改名、單台踢除或一鍵移除其他全部裝置。</li>
-          <li><strong>MV／MZ 雙向存檔自動同步</strong>：遊玩啟動時自動載入主機硬碟最新存檔，遊戲內存檔時即時原子寫回主機 <code>save/</code> 目錄，並帶主機隔離 ID 與衝突版本保護，避免多裝置誤覆蓋。</li>
-        </ul>
       </div>
     `,
   },
   {
-    id: "portable",
-    tab: "6. 隨身版、更新與排錯",
-    title: "免安裝資料隔離、私人雙軌自動更新與常見 Q&A",
-    quickAction: { label: "開啟私人更新中心", run: "closeModal(); openUpdateModal();" },
+    id: "update",
+    tab: "5. 更新與排錯",
+    title: "隨身資料隔離、雙軌更新與常見問題",
+    quickAction: { label: "開啟更新中心", run: "closeModal(); openUpdateModal();" },
     render: () => `
       <div class="guide-grid2">
         <div class="guide-card">
-          <h4 class="guide-card-title">私人 GitHub 雙軌自動更新設定</h4>
+          <h4 class="guide-card-title">隨身版與自動更新</h4>
           <ul class="guide-list">
-            <li><strong>步驟 1</strong>：在 GitHub 建立 Fine-grained Token，僅授權您的私人 FapTool 倉庫與 <code>Contents: Read-only</code> 唯讀權限。</li>
-            <li><strong>步驟 2</strong>：點擊右上角 <strong>「檢查更新」</strong>，填入 <code>帳號/倉庫名</code> 與 Token 儲存（僅存在本機 <code>./data/config.json</code>，絕不外洩）。</li>
-            <li><strong>步驟 3</strong>：偵測到新版時會先跳出通知由您決定是否更新——平日改功能走<strong>軌道 1（約 2 MB 核心熱更新，3 秒自動重啟）</strong>；升級執行環境時自動走<strong>軌道 2（完整隨身版更新並完整保留 <code>./data/</code>）</strong>。</li>
+            <li>所有設定、金鑰與書庫皆存在 <code>./data/</code>，整個資料夾可直接備份搬移。</li>
+            <li>於右上角「更新」填入私人 GitHub 倉庫與唯讀 Token，即可 3 秒核心熱更新（保留 <code>./data/</code>）。</li>
+            <li>右鍵右下角系統匣圖示可開啟「開機背景待命」，讓手機隨時可連。</li>
           </ul>
         </div>
         <div class="guide-card">
-          <h4 class="guide-card-title">系統匣與資料儲存位置</h4>
+          <h4 class="guide-card-title">常見問題速解</h4>
           <ul class="guide-list">
-            <li>所有設定、金鑰、書庫清單與裝置白名單皆存放在隨身版資料夾內的 <code>./data/</code>，整個資料夾可直接備份或搬到別台電腦。</li>
-            <li>右鍵點擊 Windows 右下角 FapTool 系統匣圖示，可勾選 <strong>「開機自動背景啟動」</strong>，電腦開機即靜默待命讓手機隨時連線。</li>
+            <li><strong>Windows 藍框警告</strong>：點「其他資訊 → 仍要執行」即可（未簽章隨身檔正常現象）。</li>
+            <li><strong>翻譯常遇到 429 限速</strong>：在 API 金鑰欄換行多貼幾組 Key，或把併發調低至 5–8。</li>
+            <li><strong>中文字缺字變口口</strong>：勾選「自動字型」後重新按一次「寫回遊戲」。</li>
+            <li><strong>串流畫面異常或想重開</strong>：點手機左上角 <strong>Q → 重啟主機遊戲</strong> 即可乾淨重啟。</li>
           </ul>
         </div>
-      </div>
-      <div class="guide-card">
-        <h4 class="guide-card-title">常見問題快速排錯</h4>
-        <ul class="guide-list">
-          <li><strong>首次雙擊 FapTool.exe 出現 Windows SmartScreen 藍框？</strong>：因為個人編譯執行檔未購買商業簽章，點擊「其他資訊 → 仍要執行」即可正常啟動。</li>
-          <li><strong>翻譯時遇到大量重試或速度變慢？</strong>：通常是單組 Gemini API Key 觸發每分鐘限速（HTTP 429），建議在「API 金鑰」換行多加幾組 Key，或把「併發數」調低至 5–8。</li>
-          <li><strong>遊戲內中文字變「口口」或換行跑出對話框？</strong>：確認「自動字型」已勾選並重新按「寫回遊戲」；若對話框過寬，將「單行字數」調整為 <code>20–24</code> 後重新寫回即可。</li>
-          <li><strong>遠端手機無法連線或顯示未授權？</strong>：請確認電腦端 FapTool 仍在系統匣執行，若開啟外網通道則重新點擊「遠端連線」掃描最新的 5 分鐘單次配對 QR Code。</li>
-        </ul>
       </div>
     `,
   },
@@ -1291,7 +1240,7 @@ function openUsageGuideModal(chapterIdx = 0) {
   const ch = USAGE_GUIDE_CHAPTERS[safeIdx];
   const ver = (typeof UPDATE_STATE !== "undefined" && UPDATE_STATE && UPDATE_STATE.current_version)
     ? `v${UPDATE_STATE.current_version}`
-    : "v2.10.15";
+    : "v3.0.0";
 
   const navHtml = USAGE_GUIDE_CHAPTERS.map((c, idx) => `
     <button type="button" class="guide-tab ${idx === safeIdx ? "active" : ""}" data-guide-idx="${idx}" onclick="openUsageGuideModal(${idx})">${escapeHtml(c.tab)}</button>

@@ -31,6 +31,9 @@ export const FRAME_MAGIC = Buffer.from('FTFR', 'ascii');
 const FRAME_HEADER_BYTES = 16; // 4 magic + 4 width + 4 height + 4 payloadLen
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 const IDLE_STOP_MS = 15 * 60 * 1000;
+const CLIENT_LEAVE_GRACE_MS = 15_000;
+const HEARTBEAT_TIMEOUT_MS = 45_000;
+const REAPER_INTERVAL_MS = 3_000;
 
 export type RemoteStreamPhase =
   | 'idle'
@@ -72,6 +75,8 @@ export interface RemoteStreamStatus {
   has_frame: boolean;
   started_at: number;
   last_frame_at: number;
+  launched_by_faptool: boolean;
+  auto_close_on_leave: boolean;
   detail: string;
   error: string;
 }
@@ -114,6 +119,7 @@ export type RemoteWorkerFactory = (opts: {
   onFrame: (width: number, height: number, jpeg: Buffer) => void;
   onStatus: (phase: RemoteStreamPhase, message?: string) => void;
   onNoWindowYet?: () => void;
+  onBoundPid?: (pid: number) => void;
   onExit: (code: number | null, errMsg?: string) => void;
 }) => RemoteWorkerHandle;
 
@@ -414,6 +420,9 @@ public static class FapRemoteHost {
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern int GetAwarenessFromDpiAwarenessContext(IntPtr dpiContext);
 
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
@@ -671,6 +680,155 @@ public static class FapRemoteHost {
     return true;
   }
 
+  private static double QueryWindowDpiScale(IntPtr hWnd) {
+    uint dpi = GetDpiForWindow(hWnd);
+    if (dpi <= 96) return 1.0;
+    IntPtr ctx = GetWindowDpiAwarenessContext(hWnd);
+    int awareness = GetAwarenessFromDpiAwarenessContext(ctx);
+    if (awareness == 0) return (double)dpi / 96.0;
+    return 1.0;
+  }
+
+  private static double GetWindowUnawareScale(IntPtr hWnd) {
+    try { return QueryWindowDpiScale(hWnd); } catch { return 1.0; }
+  }
+
+  private static bool IsPixelDark(Color c) {
+    return c.R <= 5 && c.G <= 5 && c.B <= 5;
+  }
+
+  private static bool IsSubRectMostlyBlack(Bitmap bmp, int rw, int rh) {
+    if (rw <= 8 || rh <= 8) return true;
+    int nonBlack = 0;
+    for (int gy = 1; gy <= 5; gy++) {
+      int py = Math.Min(bmp.Height - 1, (rh * gy) / 6);
+      for (int gx = 1; gx <= 5; gx++) {
+        int px = Math.Min(bmp.Width - 1, (rw * gx) / 6);
+        if (!IsPixelDark(bmp.GetPixel(px, py))) {
+          nonBlack++;
+          if (nonBlack >= 2) return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  private static bool IsLDeadzoneDark(Bitmap bmp, int activeW, int activeH) {
+    int w = bmp.Width;
+    int h = bmp.Height;
+    int startX = Math.Min(w - 1, activeW + 4);
+    int startY = Math.Min(h - 1, activeH + 4);
+    if (startX >= w - 2 || startY >= h - 2) return false;
+    for (int i = 0; i < 8; i++) {
+      int rx = startX + ((w - 2 - startX) * i) / 7;
+      int ry = 2 + ((h - 5) * i) / 7;
+      if (!IsPixelDark(bmp.GetPixel(rx, ry))) return false;
+      int bx = 2 + ((w - 5) * i) / 7;
+      int by = startY + ((h - 2 - startY) * i) / 7;
+      if (!IsPixelDark(bmp.GetPixel(bx, by))) return false;
+    }
+    return true;
+  }
+
+  private static bool DetectTopLeftDpiClippedBounds(Bitmap bmp, double expectedScale, out int activeW, out int activeH) {
+    int w = bmp.Width;
+    int h = bmp.Height;
+    activeW = w;
+    activeH = h;
+    if (w < 240 || h < 180) return false;
+
+    // Fast exit: check right edge & bottom edge; if any edge pixel is lit, PrintWindow already filled the rect
+    int[] edgeX = new int[] { w - 3, (w * 96) / 100 };
+    int[] edgeY = new int[] { h - 3, (h * 96) / 100 };
+    for (int i = 0; i < 12; i++) {
+      int py = 4 + ((h - 9) * i) / 11;
+      for (int k = 0; k < 2; k++) {
+        if (!IsPixelDark(bmp.GetPixel(edgeX[k], py))) return false;
+      }
+      int px = 4 + ((w - 9) * i) / 11;
+      for (int k = 0; k < 2; k++) {
+        if (!IsPixelDark(bmp.GetPixel(px, edgeY[k]))) return false;
+      }
+    }
+
+    if (expectedScale > 1.05) {
+      int logW = (int)Math.Round(w / expectedScale);
+      int logH = (int)Math.Round(h / expectedScale);
+      if (logW >= 160 && logH >= 120 && logW <= (int)(w * 0.93) && logH <= (int)(h * 0.93)) {
+        if (IsLDeadzoneDark(bmp, logW, logH) && !IsSubRectMostlyBlack(bmp, logW, logH)) {
+          activeW = logW;
+          activeH = logH;
+          return true;
+        }
+      }
+    }
+
+    // Sparse scan fallback: locate exact top-left bright rectangle bounded by dark L-deadzone
+    int maxX = -1;
+    for (int r = 0; r < 18; r++) {
+      int py = 4 + ((h - 9) * r) / 17;
+      for (int x = w - 2; x > Math.Max(0, maxX); x -= 4) {
+        if (!IsPixelDark(bmp.GetPixel(x, py))) {
+          int rx = Math.Min(w - 2, x + 3);
+          while (rx > maxX && IsPixelDark(bmp.GetPixel(rx, py))) rx--;
+          if (rx > maxX) maxX = rx;
+          break;
+        }
+      }
+    }
+    if (maxX < 159 || maxX >= (int)(w * 0.93)) return false;
+
+    int maxY = -1;
+    for (int c = 0; c < 18; c++) {
+      int px = 4 + ((maxX - 4) * c) / 17;
+      for (int y = h - 2; y > Math.Max(0, maxY); y -= 4) {
+        if (!IsPixelDark(bmp.GetPixel(px, y))) {
+          int ry = Math.Min(h - 2, y + 3);
+          while (ry > maxY && IsPixelDark(bmp.GetPixel(px, ry))) ry--;
+          if (ry > maxY) maxY = ry;
+          break;
+        }
+      }
+    }
+    if (maxY < 119 || maxY >= (int)(h * 0.93)) return false;
+
+    int candW = maxX + 1;
+    int candH = maxY + 1;
+    double fullRatio = (double)w / Math.Max(1, h);
+    double subRatio = (double)candW / Math.Max(1, candH);
+    if (Math.Abs(subRatio - fullRatio) / fullRatio > 0.14) return false;
+    if (!IsLDeadzoneDark(bmp, candW, candH)) return false;
+
+    double[] stdScales = new double[] { 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0 };
+    for (int s = 0; s < stdScales.Length; s++) {
+      int sw = (int)Math.Round(w / stdScales[s]);
+      int sh = (int)Math.Round(h / stdScales[s]);
+      if (candW <= sw + 4 && candH <= sh + 4 && candW >= (int)(sw * 0.86) && candH >= (int)(sh * 0.86)) {
+        if (IsLDeadzoneDark(bmp, sw, sh)) {
+          activeW = sw;
+          activeH = sh;
+          return true;
+        }
+      }
+    }
+
+    activeW = candW;
+    activeH = candH;
+    return true;
+  }
+
+  private static bool CanUseForegroundScreenCapture(IntPtr hWnd, POINT tl, int cw, int ch) {
+    if (GetForegroundWindow() != hWnd) return false;
+    int vx = GetSystemMetrics(76);
+    int vy = GetSystemMetrics(77);
+    int vw = GetSystemMetrics(78);
+    int vh = GetSystemMetrics(79);
+    if (vw <= 0 || vh <= 0) {
+      vx = 0; vy = 0; vw = GetSystemMetrics(0); vh = GetSystemMetrics(1);
+    }
+    return tl.X >= vx && tl.Y >= vy && (tl.X + cw) <= (vx + vw) && (tl.Y + ch) <= (vy + vh);
+  }
+
   public static byte[] CaptureWindowJpeg(IntPtr hWnd, int maxWidth, long quality, out int outW, out int outH) {
     outW = 0; outH = 0;
     if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) return null;
@@ -691,7 +849,9 @@ public static class FapRemoteHost {
     int wh = Math.Max(ch, wrc.Bottom - wrc.Top);
     int cropX = Math.Max(0, tl.X - wrc.Left);
     int cropY = Math.Max(0, tl.Y - wrc.Top);
+    double dpiScale = GetWindowUnawareScale(hWnd);
 
+    Bitmap dpiCropBmp = null;
     using (var clientBmp = new Bitmap(cw, ch, PixelFormat.Format24bppRgb)) {
       bool copied = false;
       try {
@@ -711,12 +871,32 @@ public static class FapRemoteHost {
               cg.DrawImage(fullBmp, new Rectangle(0, 0, cw, ch), new Rectangle(cropX, cropY, cw, ch), GraphicsUnit.Pixel);
             }
             copied = !IsMostlyBlack(clientBmp);
+            int activeW, activeH;
+            if (copied && DetectTopLeftDpiClippedBounds(clientBmp, dpiScale, out activeW, out activeH)) {
+              // PrintWindow rendered a DPI-unaware window at 1x into the top-left corner of a 2x/1.5x buffer
+              // (shrinking content & clipping titlebar). Prefer DWM CopyFromScreen when foreground,
+              // otherwise crop fullBmp with DPI-unscaled border/client offsets.
+              if (CanUseForegroundScreenCapture(hWnd, tl, cw, ch)) {
+                copied = false;
+              } else {
+                double usedScale = dpiScale > 1.05 ? dpiScale : ((double)cw / Math.Max(1, activeW));
+                int lcx = Math.Max(0, (int)Math.Round(cropX / usedScale));
+                int lcy = Math.Max(0, (int)Math.Round(cropY / usedScale));
+                int lcw = Math.Max(64, Math.Min(ww - lcx, (int)Math.Round(cw / usedScale)));
+                int lch = Math.Max(64, Math.Min(wh - lcy, (int)Math.Round(ch / usedScale)));
+                dpiCropBmp = new Bitmap(lcw, lch, PixelFormat.Format24bppRgb);
+                using (var dcg = Graphics.FromImage(dpiCropBmp)) {
+                  dcg.DrawImage(fullBmp, new Rectangle(0, 0, lcw, lch), new Rectangle(lcx, lcy, lcw, lch), GraphicsUnit.Pixel);
+                }
+              }
+            }
           }
         }
       } catch {}
 
       if (!copied) {
-        // Direct3D9 / DXLib (WOLF RPG) / OpenGL / DirectDraw fallback: screen-clamped CopyFromScreen
+        if (dpiCropBmp != null) { dpiCropBmp.Dispose(); dpiCropBmp = null; }
+        // Direct3D9 / DXLib (WOLF RPG) / OpenGL / DirectDraw / DPI-unaware foreground fallback: screen-clamped CopyFromScreen
         try {
           int vx = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
           int vy = GetSystemMetrics(77); // SM_YVIRTUALSCREEN
@@ -740,24 +920,30 @@ public static class FapRemoteHost {
         } catch {}
       }
 
-      if (!copied) return null;
+      if (!copied) {
+        if (dpiCropBmp != null) dpiCropBmp.Dispose();
+        return null;
+      }
 
-      int tw = cw;
-      int th = ch;
-      if (maxWidth > 0 && cw > maxWidth) {
+      Bitmap srcBmp = dpiCropBmp != null ? dpiCropBmp : clientBmp;
+      int srcW = srcBmp.Width;
+      int srcH = srcBmp.Height;
+      int tw = srcW;
+      int th = srcH;
+      if (maxWidth > 0 && srcW > maxWidth) {
         tw = maxWidth;
-        th = Math.Max(64, (int)Math.Round((double)ch * maxWidth / cw));
+        th = Math.Max(64, (int)Math.Round((double)srcH * maxWidth / srcW));
       }
       outW = tw;
       outH = th;
-      Bitmap encodeSrc = clientBmp;
+      Bitmap encodeSrc = srcBmp;
       Bitmap resized = null;
       try {
-        if (tw != cw || th != ch) {
+        if (tw != srcW || th != srcH) {
           resized = new Bitmap(tw, th, PixelFormat.Format24bppRgb);
           using (var rg = Graphics.FromImage(resized)) {
             rg.InterpolationMode = InterpolationMode.Bilinear;
-            rg.DrawImage(clientBmp, 0, 0, tw, th);
+            rg.DrawImage(srcBmp, 0, 0, tw, th);
           }
           encodeSrc = resized;
         }
@@ -771,6 +957,7 @@ public static class FapRemoteHost {
         }
       } finally {
         if (resized != null) resized.Dispose();
+        if (dpiCropBmp != null) dpiCropBmp.Dispose();
       }
     }
   }
@@ -866,9 +1053,85 @@ public static class FapRemoteHost {
     }
   }
 
-  public static void CloseWindow(IntPtr hWnd) {
-    if (hWnd == IntPtr.Zero) return;
-    PostMessage(hWnd, 0x0010, IntPtr.Zero, IntPtr.Zero);
+  private static void TerminateProcessTreeByPid(uint rootPid) {
+    if (rootPid == 0) return;
+    try {
+      var psi = new ProcessStartInfo("taskkill.exe", "/PID " + rootPid.ToString() + " /T /F");
+      psi.UseShellExecute = false;
+      psi.CreateNoWindow = true;
+      psi.WindowStyle = ProcessWindowStyle.Hidden;
+      using (var tk = Process.Start(psi)) {
+        if (tk != null) tk.WaitForExit(2500);
+      }
+    } catch {}
+    try {
+      using (var proc = Process.GetProcessById((int)rootPid)) {
+        if (!proc.HasExited) proc.Kill();
+      }
+    } catch {}
+  }
+
+  public static void CloseWindow(IntPtr hWnd, uint fallbackPid) {
+    uint pid = fallbackPid;
+    if (hWnd != IntPtr.Zero && IsWindow(hWnd)) {
+      uint winPid = 0;
+      GetWindowThreadProcessId(hWnd, out winPid);
+      if (winPid != 0) pid = winPid;
+      // Stage 1: Polite WM_CLOSE so the game can flush system/CG saves cleanly
+      PostMessage(hWnd, 0x0010, IntPtr.Zero, IntPtr.Zero);
+      if (pid != 0) {
+        int waited = 0;
+        while (waited < 2400) {
+          Thread.Sleep(120);
+          waited += 120;
+          try {
+            using (var proc = Process.GetProcessById((int)pid)) {
+              if (proc.HasExited) return;
+            }
+          } catch {
+            return; // Process already exited
+          }
+        }
+      }
+    }
+    // Stage 2: Still alive (e.g. stuck on "Are you sure you want to exit?" modal or unresponsive) -> force terminate process tree
+    if (pid != 0) {
+      TerminateProcessTreeByPid(pid);
+    }
+  }
+
+  private static void CleanupOrphanGameProcesses(string[] normDirs, HashSet<string> exeSet) {
+    if ((normDirs == null || normDirs.Length == 0) && (exeSet == null || exeSet.Count == 0)) return;
+    int selfPid = Process.GetCurrentProcess().Id;
+    int killed = 0;
+    try {
+      var procs = Process.GetProcesses();
+      for (int i = 0; i < procs.Length; i++) {
+        var p = procs[i];
+        try {
+          if (p.Id == selfPid || p.Id <= 4) continue;
+          string pName = (p.ProcessName ?? "").Trim().ToLowerInvariant();
+          if (IsExcludedProcName(pName)) continue;
+          string img = GetProcessImagePath(p.Id).ToLowerInvariant();
+          bool pathMatch = false;
+          if (!string.IsNullOrEmpty(img) && normDirs != null) {
+            for (int d = 0; d < normDirs.Length; d++) {
+              string nd = normDirs[d];
+              if (!string.IsNullOrEmpty(nd) && img.StartsWith(nd)) { pathMatch = true; break; }
+            }
+          }
+          bool exeMatch = (exeSet != null && exeSet.Contains(pName));
+          if (!pathMatch && !(exeMatch && string.IsNullOrEmpty(img))) continue;
+          TerminateProcessTreeByPid((uint)p.Id);
+          killed++;
+        } catch {} finally {
+          try { p.Dispose(); } catch {}
+        }
+      }
+    } catch {}
+    if (killed > 0) {
+      Thread.Sleep(350);
+    }
   }
 
   public static void RunLoop(string dirsPipe, string exesPipe, string titleHint, int fps, int quality, int maxWidth) {
@@ -894,11 +1157,20 @@ public static class FapRemoteHost {
     byte[] hdr = new byte[16];
     Array.Copy(magic, 0, hdr, 0, 4);
 
+    uint lastKnownPid = 0;
     IntPtr hWnd = FindGameWindow(normDirs, exeSet, normHint);
     if (hWnd == IntPtr.Zero) {
+      // Self-heal: terminate any headless/zombie process left behind from a prior single-instance run before launching
+      CleanupOrphanGameProcesses(normDirs, exeSet);
       Console.Error.WriteLine("FAP_STATUS:no_window");
       Console.Error.WriteLine("FAP_STATUS:waiting_window");
     } else {
+      uint initPid = 0;
+      GetWindowThreadProcessId(hWnd, out initPid);
+      if (initPid != 0) {
+        lastKnownPid = initPid;
+        Console.Error.WriteLine("FAP_PID:" + initPid.ToString());
+      }
       FocusWindow(hWnd);
     }
 
@@ -915,6 +1187,14 @@ public static class FapRemoteHost {
           string[] parts = cmdLine.Split('\\t');
           string tp = parts[0];
           if (tp == "stop") { running = false; break; }
+          if (tp == "close_game") {
+            CloseWindow(hWnd, lastKnownPid);
+            if (hWnd == IntPtr.Zero && lastKnownPid == 0) {
+              CleanupOrphanGameProcesses(normDirs, exeSet);
+            }
+            running = false;
+            break;
+          }
           if (tp == "set_quality" && parts.Length >= 4) {
             int nFps, nQ, nMw;
             if (int.TryParse(parts[1], out nFps)) fps = Math.Max(4, Math.Min(30, nFps));
@@ -924,7 +1204,6 @@ public static class FapRemoteHost {
           }
           if (hWnd != IntPtr.Zero) {
             if (tp == "focus") { FocusWindow(hWnd); }
-            else if (tp == "close_game") { CloseWindow(hWnd); running = false; break; }
             else if ((tp == "key_down" || tp == "key_up" || tp == "key_tap") && parts.Length >= 2) {
               int vk;
               if (int.TryParse(parts[1], out vk)) SendKey(hWnd, tp, vk);
@@ -950,6 +1229,12 @@ public static class FapRemoteHost {
         IntPtr candidate = FindGameWindow(normDirs, exeSet, normHint);
         if (candidate != IntPtr.Zero && candidate != hWnd) {
           hWnd = candidate;
+          uint candPid = 0;
+          GetWindowThreadProcessId(hWnd, out candPid);
+          if (candPid != 0 && candPid != lastKnownPid) {
+            lastKnownPid = candPid;
+            Console.Error.WriteLine("FAP_PID:" + candPid.ToString());
+          }
           FocusWindow(hWnd);
         } else if (candidate == IntPtr.Zero && invalidWin) {
           hWnd = IntPtr.Zero;
@@ -1006,6 +1291,7 @@ function createWindowsPowerShellWorker(opts: {
   onFrame: (width: number, height: number, jpeg: Buffer) => void;
   onStatus: (phase: RemoteStreamPhase, message?: string) => void;
   onNoWindowYet?: () => void;
+  onBoundPid?: (pid: number) => void;
   onExit: (code: number | null, errMsg?: string) => void;
 }): RemoteWorkerHandle {
   let realTargetDir = opts.gameDir;
@@ -1072,6 +1358,11 @@ function createWindowsPowerShellWorker(opts: {
       if (!line) continue;
       if (line === 'FAP_STATUS:no_window') {
         opts.onNoWindowYet?.();
+      } else if (line.startsWith('FAP_PID:')) {
+        const pidNum = Number.parseInt(line.slice('FAP_PID:'.length).trim(), 10);
+        if (Number.isFinite(pidNum) && pidNum > 0) {
+          opts.onBoundPid?.(pidNum);
+        }
       } else if (line.startsWith('FAP_STATUS:')) {
         const st = line.slice('FAP_STATUS:'.length).trim() as RemoteStreamPhase;
         if (st === 'waiting_window' || st === 'streaming') {
@@ -1118,6 +1409,7 @@ function createWindowsPowerShellWorker(opts: {
       } catch {
         // ignore
       }
+      // Allow up to 3.2s when close_game is performing two-stage WM_CLOSE -> taskkill cleanup
       setTimeout(() => {
         try {
           if (child.exitCode === null) child.kill('SIGTERM');
@@ -1125,7 +1417,7 @@ function createWindowsPowerShellWorker(opts: {
           // ignore
         }
         cleanupScriptFile();
-      }, 350);
+      }, 3200);
     },
   };
 }
@@ -1143,6 +1435,11 @@ interface ActiveSession {
   seq: number;
   startedAt: number;
   lastActivityAt: number;
+  lastClientHeartbeatAt: number;
+  clientLeftAt: number;
+  launchedByFapTool: boolean;
+  autoCloseOnLeave: boolean;
+  boundPid: number;
   detail: string;
   error: string;
   stopping: boolean;
@@ -1155,6 +1452,8 @@ export class RemoteDesktopStreamManager {
   private readonly onLog?: (msg: string) => void;
   private readonly workerFactory?: RemoteWorkerFactory;
   private readonly platformOverride?: string;
+  private readonly leaveGraceMs: number;
+  private readonly heartbeatTimeoutMs: number;
   private session: ActiveSession | null = null;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -1163,18 +1462,44 @@ export class RemoteDesktopStreamManager {
     onLog?: (msg: string) => void;
     workerFactory?: RemoteWorkerFactory;
     platformOverride?: string;
+    leaveGraceMs?: number;
+    heartbeatTimeoutMs?: number;
+    reaperIntervalMs?: number;
   }) {
     this.toolsDir = opts.toolsDir || path.join(os.tmpdir(), 'faptool-tools');
     this.onLog = opts.onLog;
     this.workerFactory = opts.workerFactory;
     this.platformOverride = opts.platformOverride;
+    this.leaveGraceMs = Math.max(50, Number(opts.leaveGraceMs ?? CLIENT_LEAVE_GRACE_MS));
+    this.heartbeatTimeoutMs = Math.max(100, Number(opts.heartbeatTimeoutMs ?? HEARTBEAT_TIMEOUT_MS));
+    const reaperMs = Math.max(25, Number(opts.reaperIntervalMs ?? REAPER_INTERVAL_MS));
 
     this.idleTimer = setInterval(() => {
-      if (this.session && Date.now() - this.session.lastActivityAt > IDLE_STOP_MS) {
-        this.onLog?.(`遠端桌面串流已閒置超過 15 分鐘，自動停止畫面擷取：${this.session.gameId}`);
-        this.stopSession(this.session.gameId, false);
+      const sess = this.session;
+      if (!sess || sess.stopping) return;
+      const now = Date.now();
+      if (sess.clientLeftAt > 0 && now - sess.clientLeftAt >= this.leaveGraceMs) {
+        const shouldCloseGame = sess.launchedByFapTool && sess.autoCloseOnLeave;
+        this.onLog?.(
+          shouldCloseGame
+            ? `手機／遠端頁面已離開且寬限期內未重連，自動結束串流並關閉主機遊戲：${sess.exeName || sess.gameId}`
+            : `手機／遠端頁面已離開，自動停止遠端串流：${sess.gameId}`,
+        );
+        this.stopSession(sess.gameId, shouldCloseGame);
+        return;
       }
-    }, 60_000);
+      if (sess.launchedByFapTool && sess.autoCloseOnLeave && now - sess.lastClientHeartbeatAt >= this.heartbeatTimeoutMs) {
+        this.onLog?.(
+          `遠端裝置已中斷連線逾時，自動結束串流並關閉主機遊戲：${sess.exeName || sess.gameId}`,
+        );
+        this.stopSession(sess.gameId, true);
+        return;
+      }
+      if (now - sess.lastActivityAt > IDLE_STOP_MS) {
+        this.onLog?.(`遠端桌面串流已閒置超過 15 分鐘，自動停止畫面擷取：${sess.gameId}`);
+        this.stopSession(sess.gameId, false);
+      }
+    }, reaperMs);
     this.idleTimer.unref?.();
   }
 
@@ -1184,6 +1509,15 @@ export class RemoteDesktopStreamManager {
 
   private isSupportedHost(): boolean {
     return Boolean(this.workerFactory) || this.getPlatform() === 'win32';
+  }
+
+  private touchClientHeartbeat(sess: ActiveSession): void {
+    const now = Date.now();
+    sess.lastActivityAt = now;
+    sess.lastClientHeartbeatAt = now;
+    if (sess.clientLeftAt > 0) {
+      sess.clientLeftAt = 0;
+    }
   }
 
   private notifyWaiters(sess: ActiveSession): void {
@@ -1197,7 +1531,7 @@ export class RemoteDesktopStreamManager {
     }
   }
 
-  getStatus(gameId: string, engine = ''): RemoteStreamStatus {
+  getStatus(gameId: string, engine = '', opts?: { isClientHeartbeat?: boolean }): RemoteStreamStatus {
     const plat = this.getPlatform();
     const supported = this.isSupportedHost();
     if (!this.session || this.session.gameId !== gameId) {
@@ -1219,12 +1553,17 @@ export class RemoteDesktopStreamManager {
         has_frame: false,
         started_at: 0,
         last_frame_at: 0,
+        launched_by_faptool: false,
+        auto_close_on_leave: true,
         detail: supported ? '' : '目前主機非 Windows 環境',
         error: supported ? '' : '目前主機非 Windows 環境，遠端桌面串流需於 Windows 本機主機啟動遊戲視窗',
       };
     }
 
     const s = this.session;
+    if (opts?.isClientHeartbeat) {
+      this.touchClientHeartbeat(s);
+    }
     const elapsedSec = Math.max(0, Math.round((Date.now() - s.startedAt) / 1000));
     const computedDetail =
       s.phase === 'streaming'
@@ -1252,6 +1591,8 @@ export class RemoteDesktopStreamManager {
       has_frame: Boolean(s.latestFrame),
       started_at: s.startedAt,
       last_frame_at: s.latestFrame?.capturedAt || 0,
+      launched_by_faptool: s.launchedByFapTool,
+      auto_close_on_leave: s.autoCloseOnLeave,
       detail: computedDetail,
       error: s.error,
     };
@@ -1264,6 +1605,8 @@ export class RemoteDesktopStreamManager {
     gameTitle?: string;
     quality?: Partial<RemoteStreamQuality>;
     skipAutoLaunch?: boolean;
+    forceRestart?: boolean;
+    autoCloseOnLeave?: boolean;
   }): Promise<RemoteStreamStatus> {
     const resolvedDir = path.resolve(opts.gameDir);
     if (!fs.existsSync(resolvedDir) || !fs.statSync(resolvedDir).isDirectory()) {
@@ -1274,8 +1617,9 @@ export class RemoteDesktopStreamManager {
       return this.getStatus(opts.gameId, opts.engine);
     }
 
-    // Reuse existing healthy running session for the same game
+    // Reuse existing healthy running session for the same game unless forceRestart requested
     if (
+      !opts.forceRestart &&
       this.session &&
       this.session.gameId === opts.gameId &&
       this.session.worker &&
@@ -1283,16 +1627,28 @@ export class RemoteDesktopStreamManager {
         this.session.phase === 'waiting_window' ||
         this.session.phase === 'streaming')
     ) {
-      this.session.lastActivityAt = Date.now();
+      this.touchClientHeartbeat(this.session);
+      if (opts.autoCloseOnLeave !== undefined) {
+        this.session.autoCloseOnLeave = Boolean(opts.autoCloseOnLeave);
+      }
       if (opts.quality) {
         this.updateQuality(opts.gameId, opts.quality);
       }
       return this.getStatus(opts.gameId, opts.engine);
     }
 
-    // Stop any previous session first
+    // Stop any previous session first; close host game cleanly on forceRestart or when switching games launched by FapTool
     if (this.session) {
-      this.stopSession(this.session.gameId, false);
+      const shouldClosePrev = Boolean(
+        opts.forceRestart ||
+          (this.session.gameId !== opts.gameId &&
+            this.session.launchedByFapTool &&
+            this.session.autoCloseOnLeave),
+      );
+      this.stopSession(this.session.gameId, shouldClosePrev);
+      if (shouldClosePrev && !this.workerFactory) {
+        await new Promise((r) => setTimeout(r, 450));
+      }
     }
 
     const detectedExe = findPrimaryGameExe(resolvedDir);
@@ -1308,6 +1664,7 @@ export class RemoteDesktopStreamManager {
     }
     extraMatchDirs.push(path.resolve(this.toolsDir, 'junctions'));
 
+    const now = Date.now();
     const sess: ActiveSession = {
       gameId: opts.gameId,
       gameDir: resolvedDir,
@@ -1319,8 +1676,13 @@ export class RemoteDesktopStreamManager {
       worker: null,
       latestFrame: null,
       seq: 0,
-      startedAt: Date.now(),
-      lastActivityAt: Date.now(),
+      startedAt: now,
+      lastActivityAt: now,
+      lastClientHeartbeatAt: now,
+      clientLeftAt: 0,
+      launchedByFapTool: false,
+      autoCloseOnLeave: opts.autoCloseOnLeave !== false,
+      boundPid: 0,
       detail: `正在檢查主機是否已開啟 ${exeName} 或自動免轉區啟動...`,
       error: '',
       stopping: false,
@@ -1331,8 +1693,9 @@ export class RemoteDesktopStreamManager {
 
     const triggerHostGameLaunchIfNeeded = () => {
       if (sess.launchTriggered || sess.stopping || this.session !== sess) return;
-      if (this.workerFactory || opts.skipAutoLaunch || this.getPlatform() !== 'win32') return;
       sess.launchTriggered = true;
+      sess.launchedByFapTool = true;
+      if (this.workerFactory || opts.skipAutoLaunch || this.getPlatform() !== 'win32') return;
       sess.detail = `主機正在免轉區啟動 ${sess.exeName}，等待遊戲視窗開啟...`;
       void launchGameWithLocaleEmulator(resolvedDir, this.toolsDir, {
         autoInstall: true,
@@ -1392,6 +1755,10 @@ export class RemoteDesktopStreamManager {
       onNoWindowYet: () => {
         triggerHostGameLaunchIfNeeded();
       },
+      onBoundPid: (pid) => {
+        if (this.session !== sess || sess.stopping) return;
+        sess.boundPid = pid;
+      },
       onExit: (code, errMsg) => {
         if (this.session !== sess) return;
         sess.worker = null;
@@ -1409,6 +1776,25 @@ export class RemoteDesktopStreamManager {
     });
 
     return this.getStatus(opts.gameId, opts.engine);
+  }
+
+  markClientLeave(gameId: string): RemoteStreamStatus {
+    if (!this.session || this.session.gameId !== gameId || this.session.stopping) {
+      return this.getStatus(gameId);
+    }
+    if (this.session.clientLeftAt === 0) {
+      this.session.clientLeftAt = Date.now();
+    }
+    return this.getStatus(gameId);
+  }
+
+  setAutoCloseOnLeave(gameId: string, enabled: boolean): RemoteStreamStatus {
+    if (!this.session || this.session.gameId !== gameId) {
+      return this.getStatus(gameId);
+    }
+    this.session.autoCloseOnLeave = Boolean(enabled);
+    this.touchClientHeartbeat(this.session);
+    return this.getStatus(gameId);
   }
 
   stopSession(gameId?: string, closeGameWindow = false): void {
@@ -1438,7 +1824,7 @@ export class RemoteDesktopStreamManager {
       maxWidth: patch.maxWidth ?? this.session.quality.maxWidth,
     });
     this.session.quality = merged;
-    this.session.lastActivityAt = Date.now();
+    this.touchClientHeartbeat(this.session);
     this.session.worker?.sendCommand({
       type: 'set_quality',
       fps: merged.fps,
@@ -1452,7 +1838,7 @@ export class RemoteDesktopStreamManager {
     if (!this.session || this.session.gameId !== gameId || !this.session.worker) {
       return false;
     }
-    this.session.lastActivityAt = Date.now();
+    this.touchClientHeartbeat(this.session);
 
     if (ev.type === 'focus' || ev.type === 'close_game') {
       this.session.worker.sendCommand({ type: ev.type });
@@ -1485,7 +1871,7 @@ export class RemoteDesktopStreamManager {
 
   getLatestFrame(gameId: string): RemoteFramePacket | null {
     if (!this.session || this.session.gameId !== gameId) return null;
-    this.session.lastActivityAt = Date.now();
+    this.touchClientHeartbeat(this.session);
     return this.session.latestFrame;
   }
 
@@ -1496,7 +1882,7 @@ export class RemoteDesktopStreamManager {
   ): Promise<RemoteFramePacket | null> {
     if (!this.session || this.session.gameId !== gameId) return null;
     const sess = this.session;
-    sess.lastActivityAt = Date.now();
+    this.touchClientHeartbeat(sess);
     if (sess.latestFrame && sess.latestFrame.seq > afterSeq) {
       return sess.latestFrame;
     }
@@ -1528,6 +1914,7 @@ export class RemoteDesktopStreamManager {
       clearInterval(this.idleTimer);
       this.idleTimer = null;
     }
-    this.stopSession(undefined, false);
+    const shouldCloseGame = Boolean(this.session?.launchedByFapTool && this.session?.autoCloseOnLeave);
+    this.stopSession(undefined, shouldCloseGame);
   }
 }

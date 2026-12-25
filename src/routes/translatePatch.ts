@@ -297,6 +297,7 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
         const advStats = patchAdvGame(gameDir, mapping, {
           createBackup: true,
           applyLocaleFix: true,
+          enableCgUnlock: installQol,
           managedLeProcPath: leStatus.le_proc_path || undefined,
         });
         ctx.invalidateGameEntryCache(gameDir);
@@ -310,10 +311,14 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
           : advStats.patch_xp3
             ? `（已生成 ${advStats.patch_xp3}，UTF-16LE BOM 編碼）`
             : '';
+        const cgDesc = advStats.cg_unlock_enabled
+          ? `；已啟用 KiriKiri 安全全開 CG (F8，偵測 ${advStats.cg_flags_detected || 0} 項旗標)`
+          : '';
         ctx.appendLog(
           `ADV 寫回完成 [${advStats.engine}]：修改 ${advStats.files_modified} 個劇本檔，替換 ${advStats.strings_replaced} 處字串` +
             xp3Desc +
             (advStats.locale_fixed ? '；已自動套用商業作免轉區／繁體字型修正' : '') +
+            cgDesc +
             (pollutedBlocked > 0 ? `（已攔截 ${pollutedBlocked} 句汙染內容）` : '') +
             (summary.untranslatedCount > 0 ? `；尚有 ${summary.untranslatedCount} 句未譯` : ''),
         );
@@ -555,6 +560,7 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
           const advStats = patchAdvGame(rawDir, mapping, {
             createBackup: true,
             applyLocaleFix: true,
+            enableCgUnlock: cfg.install_qol_plugin !== false,
             managedLeProcPath: leStatus.le_proc_path || undefined,
           });
           autoPatchedStats = advStats as unknown as Record<string, unknown>;

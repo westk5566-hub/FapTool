@@ -17,6 +17,11 @@ on:
         type: boolean
         required: false
         default: true
+      delete_old_runs:
+        description: '同時刪除舊版 Actions 執行紀錄（Workflow Runs）'
+        type: boolean
+        required: false
+        default: true
       dry_run:
         description: '僅預覽將刪除項目（不實際執行刪除）'
         type: boolean
@@ -43,6 +48,7 @@ jobs:
           KEEP_COUNT: ${{ github.event.inputs.keep_count || '1' }}
           DELETE_TAGS: ${{ github.event.inputs.delete_tags }}
           DELETE_OLD_ARTIFACTS: ${{ github.event.inputs.delete_old_artifacts }}
+          DELETE_OLD_RUNS: ${{ github.event.inputs.delete_old_runs }}
           DRY_RUN: ${{ github.event.inputs.dry_run }}
         with:
           script: |
@@ -50,6 +56,7 @@ jobs:
             const keepCount = Math.max(1, Number.parseInt(process.env.KEEP_COUNT || '1', 10) || 1);
             const deleteTags = process.env.DELETE_TAGS !== 'false';
             const deleteOldArtifacts = process.env.DELETE_OLD_ARTIFACTS !== 'false';
+            const deleteOldRuns = process.env.DELETE_OLD_RUNS !== 'false';
             const dryRun = process.env.DRY_RUN === 'true';
 
             const releases = await github.paginate(github.rest.repos.listReleases, {
@@ -194,6 +201,38 @@ jobs:
               }
             }
 
+            let deletedRuns = 0;
+            if (deleteOldRuns) {
+              try {
+                const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+                  owner,
+                  repo,
+                  per_page: 100,
+                });
+                for (const run of runs) {
+                  if (run.id === context.runId) continue;
+                  if (run.status !== 'completed') continue;
+                  if (dryRun) {
+                    core.info(`[DRY RUN] Would delete workflow run: ${run.name} (#${run.id})`);
+                  } else {
+                    try {
+                      await github.rest.actions.deleteWorkflowRun({
+                        owner,
+                        repo,
+                        run_id: run.id,
+                      });
+                      deletedRuns++;
+                      core.info(`Deleted workflow run: ${run.name} (#${run.id})`);
+                    } catch (err) {
+                      core.warning(`Failed to delete workflow run #${run.id}: ${err.message}`);
+                    }
+                  }
+                }
+              } catch (err) {
+                core.warning(`Skipping old workflow run cleanup: ${err.message}`);
+              }
+            }
+
             core.summary
               .addHeading(dryRun ? '舊版本清理預覽 (Dry Run)' : '舊版本清理完成', 3)
               .addList([
@@ -202,5 +241,6 @@ jobs:
                 `清理舊版 Git Tag：${deletedTags} 個`,
                 `清理舊版 Artifacts：${deletedArtifacts} 個`,
                 `清理 Actions Caches：${deletedCaches} 個`,
+                `清理舊版 Actions 執行紀錄：${deletedRuns} 筆`,
               ]);
             await core.summary.write();

@@ -252,7 +252,7 @@ jobs:
             release/update-manifest.json
             release/SHA256SUMS.txt
 
-      - name: Prune Previous GitHub Releases, Tags & Old Artifacts
+      - name: Prune Previous GitHub Releases, Tags, Artifacts & Old Actions Runs
         if: ${{ github.event.inputs.draft != 'true' && github.event.inputs.prerelease != 'true' }}
         uses: actions/github-script@v7
         env:
@@ -369,13 +369,41 @@ jobs:
               core.warning(`Skipping old artifact cleanup: ${err.message}`);
             }
 
+            // Prune all previous completed GitHub Actions workflow runs (keep only this active run)
+            let deletedRuns = 0;
+            try {
+              const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+                owner,
+                repo,
+                per_page: 100,
+              });
+              for (const run of runs) {
+                if (run.id === context.runId) continue;
+                if (run.status !== 'completed') continue;
+                try {
+                  await github.rest.actions.deleteWorkflowRun({
+                    owner,
+                    repo,
+                    run_id: run.id,
+                  });
+                  deletedRuns++;
+                } catch (err) {
+                  core.warning(`Failed to delete workflow run #${run.id}: ${err.message}`);
+                }
+              }
+            } catch (err) {
+              core.warning(`Skipping old workflow run cleanup: ${err.message}`);
+            }
+
             core.summary
-              .addHeading('舊版本自動清理完成', 3)
+              .addHeading('舊版本與舊版 Actions 自動清理完成', 3)
               .addList([
                 `保留目前最新發行版：\`${currentTag}\``,
                 `已刪除舊版 Release：${deletedReleases} 個`,
                 `已刪除舊版 Git Tag：${deletedTags} 個`,
                 `已清理舊版建置產物 (Artifacts)：${deletedArtifacts} 個`,
+                `已刪除舊版 Actions 執行紀錄：${deletedRuns} 筆`,
               ]);
             await core.summary.write();
+
 

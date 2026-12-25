@@ -506,6 +506,11 @@ function renderUnifiedRemotePlayShellHtml(
   </div>`
     : `<iframe id="game-frame" src="/game/${safeGid}/" allow="autoplay; fullscreen; gamepad" allowfullscreen tabindex="0"></iframe>`;
 
+  const kirikiriCgBtnHtml =
+    isDesktopStream && opts.engine === 'KiriKiri'
+      ? `<button class="qol-btn qol-span2" type="button" id="btn-act-krkr-cg" title="切換 KiriKiri 安全全開 CG／回想（F8，再按一次還原）">安全全開 CG／回想 (F8)</button>`
+      : '';
+
   const engineControlsHtml = isDesktopStream
     ? `
       <div class="sync-card" id="stream-meta-box">
@@ -517,13 +522,15 @@ function renderUnifiedRemotePlayShellHtml(
         <button type="button" class="qol-btn quality-btn active" data-fps="15" data-q="68" data-w="960">標準 960p</button>
         <button type="button" class="qol-btn quality-btn" data-fps="24" data-q="80" data-w="1280">高畫質</button>
       </div>
+      ${kirikiriCgBtnHtml}
       <button class="qol-btn" type="button" id="btn-act-rightclick" title="傳送滑鼠右鍵開啟選單或存檔畫面">右鍵選單</button>
       <button class="qol-btn" type="button" id="btn-act-skip" title="切換按住 Ctrl 快進對話">快進：關 (Ctrl)</button>
       <button class="qol-btn" type="button" id="btn-act-space" title="傳送空白鍵或確定鍵前進對話">繼續／空白鍵</button>
       <button class="qol-btn" type="button" id="btn-act-esc" title="開啟遊戲選單或取消 (ESC)">選單 (ESC)</button>
       <button class="qol-btn" type="button" id="btn-act-focus" title="將主機遊戲視窗喚醒至最前景">喚醒視窗</button>
-      <button class="qol-btn" type="button" id="btn-act-restart" title="重新啟動主機遊戲並重連串流">啟動／重連</button>
-      <button class="qol-btn qol-span2 danger-btn" type="button" id="btn-act-close-host" title="關閉主機端的遊戲視窗並停止串流">關閉主機遊戲視窗</button>`
+      <button class="qol-btn" type="button" id="btn-act-restart" title="安全關閉舊程序並重新啟動主機遊戲">重啟主機遊戲</button>
+      <button class="qol-btn qol-span2 active" type="button" id="btn-act-autoclose" title="關閉手機分頁或離開 15 秒未重連時，自動關閉由串流啟動的主機遊戲">離開自動關遊戲：開</button>
+      <button class="qol-btn qol-span2 danger-btn" type="button" id="btn-act-close-host" title="立即關閉主機端的遊戲視窗並停止串流">關閉主機遊戲視窗</button>`
     : `
       <button class="qol-btn" type="button" id="btn-act-skip" title="切換按住 Ctrl 快進對話">快進：關 (Ctrl)</button>
       <button class="qol-btn" type="button" id="btn-act-esc" title="開啟遊戲選單或取消 (ESC)">選單 (ESC)</button>
@@ -553,7 +560,7 @@ function renderUnifiedRemotePlayShellHtml(
   <style>
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     html, body {
-      margin: 0; padding: 0; width: 100%; height: 100%;
+      margin: 0; padding: 0; width: 100%; height: 100%; height: 100dvh;
       overflow: hidden; overscroll-behavior: none; background: #000;
       user-select: none; -webkit-user-select: none;
       font-family: "Plus Jakarta Sans", "Noto Sans TC", system-ui, sans-serif;
@@ -563,7 +570,7 @@ function renderUnifiedRemotePlayShellHtml(
       border: none; background: #000; z-index: 1;
     }
     #stream-stage {
-      position: fixed; inset: 0; width: 100%; height: 100%;
+      position: fixed; inset: 0; width: 100%; height: 100%; height: 100dvh;
       display: flex; align-items: center; justify-content: center;
       background: #05070b; z-index: 1; touch-action: none; outline: none;
     }
@@ -879,6 +886,9 @@ function renderUnifiedRemotePlayShellHtml(
         if (vpadPanelToggleBtn) vpadPanelToggleBtn.textContent = vpadVisible ? "隱藏虛擬手把" : "顯示虛擬手把";
         if (vpadOpacityRow) vpadOpacityRow.style.display = vpadVisible ? "flex" : "none";
         try { localStorage.setItem("faptool_vpad_visible", vpadVisible ? "1" : "0"); } catch (_) {}
+        if (IS_DESKTOP_STREAM && typeof fitStreamCanvasToViewport === "function") {
+          fitStreamCanvasToViewport();
+        }
       }
       applyVpadVisibility();
 
@@ -1244,6 +1254,39 @@ function renderUnifiedRemotePlayShellHtml(
       }
 
       // Desktop stream controls in Q panel
+      var autoCloseOnLeave = true;
+      try {
+        var savedAc = localStorage.getItem("faptool_stream_autoclose");
+        if (savedAc !== null) autoCloseOnLeave = savedAc === "1";
+      } catch (_) {}
+      var btnAutoClose = document.getElementById("btn-act-autoclose");
+      function renderAutoCloseBtn() {
+        if (!btnAutoClose) return;
+        btnAutoClose.classList.toggle("active", autoCloseOnLeave);
+        btnAutoClose.textContent = autoCloseOnLeave ? "離開自動關遊戲：開" : "離開自動關遊戲：關";
+      }
+      renderAutoCloseBtn();
+      if (btnAutoClose) {
+        btnAutoClose.addEventListener("click", function () {
+          autoCloseOnLeave = !autoCloseOnLeave;
+          try { localStorage.setItem("faptool_stream_autoclose", autoCloseOnLeave ? "1" : "0"); } catch (_) {}
+          renderAutoCloseBtn();
+          postRemote("/settings", { auto_close_on_leave: autoCloseOnLeave }).catch(function () {});
+          showOuterToast(autoCloseOnLeave ? "手機關閉／離開後將自動關閉主機遊戲" : "已關閉自動關遊戲（主機將保持開啟）");
+          focusPlaySurface();
+        });
+      }
+
+      var btnKrkrCg = document.getElementById("btn-act-krkr-cg");
+      if (btnKrkrCg) {
+        btnKrkrCg.addEventListener("click", function () {
+          panel.classList.remove("open");
+          sendRemoteInput({ type: "key_tap", key: "F8", code: "F8" });
+          showOuterToast("已觸發 KiriKiri 全CG切換 (F8，再按一次可還原)");
+          focusPlaySurface();
+        });
+      }
+
       var btnRightClick = document.getElementById("btn-act-rightclick");
       if (btnRightClick) {
         btnRightClick.addEventListener("click", function () {
@@ -1264,12 +1307,12 @@ function renderUnifiedRemotePlayShellHtml(
       if (btnRestart) {
         btnRestart.addEventListener("click", function () {
           panel.classList.remove("open");
-          startRemoteHostStream();
+          startRemoteHostStream(true);
         });
       }
       var btnRetry = document.getElementById("btn-stream-retry");
       if (btnRetry) {
-        btnRetry.addEventListener("click", function () { startRemoteHostStream(); });
+        btnRetry.addEventListener("click", function () { startRemoteHostStream(false); });
       }
       var manualHostClosed = false;
       var btnCloseHost = document.getElementById("btn-act-close-host");
@@ -1297,16 +1340,71 @@ function renderUnifiedRemotePlayShellHtml(
         });
       });
 
+      function fitStreamCanvasToViewport() {
+        if (!stage || !canvas) return;
+        var vw = window.innerWidth || document.documentElement.clientWidth || 1;
+        var vh = window.innerHeight || document.documentElement.clientHeight || 1;
+        var padTop = 0;
+        var padBottom = 0;
+
+        if (vh > vw && vpadVisible) {
+          try {
+            var dockRow = document.querySelector("#outer-qol .dock-row");
+            if (dockRow) {
+              var dr = dockRow.getBoundingClientRect();
+              if (dr.bottom > 0 && dr.bottom < vh * 0.35) padTop = Math.ceil(dr.bottom + 6);
+            }
+            var dpad = vpadLayer ? vpadLayer.querySelector(".dpad") : null;
+            var apad = vpadLayer ? vpadLayer.querySelector(".action-pad") : null;
+            var minVpadTop = vh;
+            if (dpad) {
+              var dpR = dpad.getBoundingClientRect();
+              if (dpR.height > 0) minVpadTop = Math.min(minVpadTop, dpR.top);
+            }
+            if (apad) {
+              var apR = apad.getBoundingClientRect();
+              if (apR.height > 0) minVpadTop = Math.min(minVpadTop, apR.top);
+            }
+            if (minVpadTop > padTop + 120 && minVpadTop < vh) {
+              padBottom = Math.max(0, Math.ceil(vh - minVpadTop + 6));
+            }
+          } catch (_) {}
+        }
+
+        stage.style.paddingTop = padTop + "px";
+        stage.style.paddingBottom = padBottom + "px";
+
+        var availW = Math.max(1, vw);
+        var availH = Math.max(1, vh - padTop - padBottom);
+        var aspect = frameW / Math.max(1, frameH);
+        var drawW = availW;
+        var drawH = drawW / aspect;
+        if (drawH > availH) {
+          drawH = availH;
+          drawW = drawH * aspect;
+        }
+        canvas.style.width = Math.max(1, Math.round(drawW)) + "px";
+        canvas.style.height = Math.max(1, Math.round(drawH)) + "px";
+      }
+
+      window.addEventListener("resize", fitStreamCanvasToViewport);
+      window.addEventListener("orientationchange", function () {
+        setTimeout(fitStreamCanvasToViewport, 80);
+      });
+      fitStreamCanvasToViewport();
+
       function drawBlobToCanvas(blob) {
         if (!canvas || !ctx2d) return Promise.resolve();
         if (typeof createImageBitmap === "function") {
           return createImageBitmap(blob).then(function (bmp) {
+            var dimsChanged = (canvas.width !== bmp.width || canvas.height !== bmp.height || frameW !== bmp.width || frameH !== bmp.height);
             if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
               canvas.width = bmp.width;
               canvas.height = bmp.height;
             }
             frameW = bmp.width;
             frameH = bmp.height;
+            if (dimsChanged) fitStreamCanvasToViewport();
             ctx2d.drawImage(bmp, 0, 0);
             if (typeof bmp.close === "function") bmp.close();
           });
@@ -1315,12 +1413,14 @@ function renderUnifiedRemotePlayShellHtml(
           var url = URL.createObjectURL(blob);
           var img = new Image();
           img.onload = function () {
+            var dimsChanged = (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight || frameW !== img.naturalWidth || frameH !== img.naturalHeight);
             if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
               canvas.width = img.naturalWidth;
               canvas.height = img.naturalHeight;
             }
             frameW = img.naturalWidth;
             frameH = img.naturalHeight;
+            if (dimsChanged) fitStreamCanvasToViewport();
             ctx2d.drawImage(img, 0, 0);
             URL.revokeObjectURL(url);
             resolve();
@@ -1372,11 +1472,22 @@ function renderUnifiedRemotePlayShellHtml(
       }
 
       var pollStarted = false;
-      function startRemoteHostStream() {
+      function startRemoteHostStream(forceRestart) {
         manualHostClosed = false;
         lastSeq = 0;
-        setOverlayState(true, "正在主機電腦免轉區啟動遊戲並建立遠端畫面串流...");
-        postRemote("/start", { fps: 15, quality: 68, maxWidth: 960 })
+        setOverlayState(
+          true,
+          forceRestart
+            ? "正在安全關閉舊程序並重新啟動主機遊戲..."
+            : "正在主機電腦免轉區啟動遊戲並建立遠端畫面串流..."
+        );
+        postRemote("/start", {
+          fps: 15,
+          quality: 68,
+          maxWidth: 960,
+          force_restart: Boolean(forceRestart),
+          auto_close_on_leave: autoCloseOnLeave
+        })
           .then(function (st) {
             updateStreamHud(st);
             if (st.error && !st.platform_supported) {
@@ -1420,12 +1531,37 @@ function renderUnifiedRemotePlayShellHtml(
           .catch(function () {});
       }, 2500);
 
-      window.addEventListener("beforeunload", function () {
+      var leaveNotified = false;
+      function notifyClientLeaveBeacon() {
+        if (leaveNotified || manualHostClosed) return;
+        leaveNotified = true;
         streamStopped = true;
         clearInterval(metaTimer);
+        var url = API_BASE + "/leave";
+        try {
+          if (navigator.sendBeacon) {
+            navigator.sendBeacon(url, new Blob(["{}"], { type: "application/json" }));
+            return;
+          }
+        } catch (_) {}
+        try {
+          fetch(url, {
+            method: "POST",
+            credentials: "same-origin",
+            keepalive: true,
+            headers: { "Content-Type": "application/json", "X-Requested-With": "FapTool" },
+            body: "{}"
+          }).catch(function () {});
+        } catch (_) {}
+      }
+
+      window.addEventListener("pagehide", notifyClientLeaveBeacon);
+      window.addEventListener("beforeunload", notifyClientLeaveBeacon);
+      document.querySelectorAll('a[href="/lan/"]').forEach(function (lnk) {
+        lnk.addEventListener("click", notifyClientLeaveBeacon);
       });
 
-      startRemoteHostStream();
+      startRemoteHostStream(false);
     })();
   </script>
 </body>
@@ -1801,7 +1937,7 @@ export function renderPlayShellHtml(
   <div id="outer-qol">
     <div class="dock-row">
       <button id="qol-toggle" class="dock-btn" type="button" aria-label="展開外掛與存檔選單" title="展開 FapTool 外掛、存檔同步與快捷鍵選單">Q</button>
-      <button id="speed-toggle" class="dock-btn" type="button" aria-label="切換遊戲倍速 (F6)" title="一鍵切換遊戲倍速 1x / 1.5x / 2x / 3x (F6)">1x</button>
+      <button id="speed-toggle" class="dock-btn" type="button" aria-label="切換移動與戰鬥倍速 (F6)" title="一鍵切換移動／戰鬥倍速 1x / 1.5x / 2x / 3x (F6，文字恆直接顯示)">1x</button>
       <button id="vpad-toggle" class="dock-btn" type="button" aria-label="切換虛擬手把" title="顯示或隱藏觸控虛擬手把">手把</button>
     </div>
     <div id="qol-panel">
@@ -1811,7 +1947,7 @@ export function renderPlayShellHtml(
       </div>
       <button class="qol-btn qol-span2" type="button" id="btn-sync-now">立即同步主機存檔</button>
       <button class="qol-btn" type="button" id="btn-qol-walk" data-act="toggleWalkThrough" title="切換穿牆移動 (Ins)">穿牆開關</button>
-      <button class="qol-btn" type="button" id="btn-qol-speed" data-act="cycleSpeed" title="切換 1x~3x 倍速與快顯對話 (F6)">倍速 1x (F6)</button>
+      <button class="qol-btn" type="button" id="btn-qol-speed" data-act="cycleSpeed" title="僅於人物移動與戰鬥時加速 1x~3x，任何情況下文字皆直接顯示 (F6)">倍速 1x (F6)</button>
       <button class="qol-btn" type="button" id="btn-qol-warp" data-act="warpRecollection" title="智慧傳送回想房內部安全點，再按返回原地圖 (F7)">回想傳送</button>
       <button class="qol-btn" type="button" id="btn-qol-cg" data-act="unlockAllSwitches" title="安全解鎖回想開關，排除自動事件防卡死，再按可還原 (F8)">安全全CG</button>
       <button class="qol-btn" type="button" id="btn-qol-god" data-act="toggleGodMode" title="切換主角無敵不扣血 (F9)">主角無敵</button>

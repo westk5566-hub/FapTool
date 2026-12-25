@@ -1636,12 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v2.10.15 release readiness: version alignment, Usage Guide chapters, and GitHub Release Actions workflow', async () => {
+test('v3.0.0 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.10.15');
-  assert.equal(APP_VERSION, '2.10.15');
+  assert.equal(pkg.version, '3.0.0');
+  assert.equal(APP_VERSION, '3.0.0');
   assert.equal(RUNTIME_VERSION, '2');
+
+  const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
+  assert.match(readme, /^\s*-\s+.*v3\.0\.0/m, 'README.md must include a v3.0.0 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.0-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -1649,11 +1653,10 @@ test('v2.10.15 release readiness: version alignment, Usage Guide chapters, and G
   assert.ok(html.includes('btn-guide'));
   assert.ok(html.includes('openUsageGuideModal'));
   assert.ok(html.includes('1. 快速上手'));
-  assert.ok(html.includes('2. 翻譯與風格庫'));
-  assert.ok(html.includes('3. 校對與術語表'));
-  assert.ok(html.includes('4. 寫回、字型與外掛'));
-  assert.ok(html.includes('5. 遠端連線遊玩'));
-  assert.ok(html.includes('6. 隨身版、更新與排錯'));
+  assert.ok(html.includes('2. 翻譯、潤色與校對'));
+  assert.ok(html.includes('3. 外掛、字型與小說 PDF'));
+  assert.ok(html.includes('4. 手機與遠端遊玩'));
+  assert.ok(html.includes('5. 更新與排錯'));
 
   const workflow = fs
     .readFileSync(path.resolve(process.cwd(), '.github', 'workflows', 'build-windows.yml'), 'utf8')
@@ -1668,23 +1671,35 @@ test('v2.10.15 release readiness: version alignment, Usage Guide chapters, and G
   assert.ok(workflow.includes('release/SHA256SUMS.txt'));
   assert.ok(workflow.includes('RELEASE_NOTES_INPUT'));
   assert.ok(workflow.includes('actions: write'));
-  assert.ok(workflow.includes('Prune Previous GitHub Releases, Tags & Old Artifacts'));
+  assert.ok(workflow.includes('Prune Previous GitHub Releases, Tags, Artifacts & Old Actions Runs'));
   assert.ok(workflow.includes('Free GitHub Actions Artifact & Cache Storage Quota'));
   assert.equal(workflow.includes('actions/upload-artifact'), false);
   assert.ok(workflow.includes('github.rest.actions.deleteArtifact'));
+  assert.ok(workflow.includes('github.rest.actions.listWorkflowRunsForRepo'));
+  assert.ok(workflow.includes('github.rest.actions.deleteWorkflowRun'));
   assert.ok(workflow.includes('github.rest.repos.deleteRelease'));
   assert.ok(workflow.includes('github.rest.git.deleteRef'));
+
+  // Old redundant CI workflow must be removed
+  assert.equal(
+    fs.existsSync(path.resolve(process.cwd(), '.github', 'workflows', 'ci.yml')),
+    false,
+    'Redundant .github/workflows/ci.yml should be removed',
+  );
 
   const cleanupWorkflow = fs
     .readFileSync(path.resolve(process.cwd(), '.github', 'workflows', 'cleanup-old-releases.yml'), 'utf8')
     .replace(/\r\n/g, '\n');
   assert.ok(cleanupWorkflow.includes('workflow_dispatch:'));
   assert.ok(cleanupWorkflow.includes('keep_count:'));
+  assert.ok(cleanupWorkflow.includes('delete_old_runs:'));
   assert.ok(cleanupWorkflow.includes('dry_run:'));
   assert.ok(cleanupWorkflow.includes('contents: write'));
   assert.ok(cleanupWorkflow.includes('actions: write'));
   assert.ok(cleanupWorkflow.includes('github.rest.repos.deleteRelease'));
   assert.ok(cleanupWorkflow.includes('github.rest.git.deleteRef'));
+  assert.ok(cleanupWorkflow.includes('github.rest.actions.listWorkflowRunsForRepo'));
+  assert.ok(cleanupWorkflow.includes('github.rest.actions.deleteWorkflowRun'));
 });
 
 test('DeepSeek fallback model rescues failed main translations and hands off to Pass 2 Polish Model cleanly', async () => {
@@ -2021,7 +2036,46 @@ test('mobile F6 speed-up attaches asynchronously for RPG Maker MZ, survives late
         return false;
       }
     }
+    class MockBattle {
+      isStarted() {
+        return true;
+      }
+      isBusy() {
+        return false;
+      }
+    }
+    class MockMenu {
+      isStarted() {
+        return true;
+      }
+      isBusy() {
+        return false;
+      }
+    }
+    let mzPlayerMoving = false;
+    let mzCanMove = true;
+    let mzCanPass = true;
+    let mzInputDir4 = 0;
+    let mzMessageBusy = false;
     sandbox.Scene_Boot = MockBoot;
+    sandbox.Scene_Map = MockMap;
+    sandbox.Scene_Battle = MockBattle;
+    sandbox.Scene_MenuBase = MockMenu;
+    sandbox.$gamePlayer = {
+      x: 5,
+      y: 5,
+      isMoving: () => mzPlayerMoving,
+      canMove: () => mzCanMove,
+      canPass: () => mzCanPass,
+    };
+    sandbox.Input = {
+      get dir4() {
+        return mzInputDir4;
+      },
+    };
+    sandbox.$gameMessage = {
+      isBusy: () => mzMessageBusy,
+    };
     sandbox.SceneManager = {
       _scene: null as unknown,
       _nextScene: null as unknown,
@@ -2033,13 +2087,42 @@ test('mobile F6 speed-up attaches asynchronously for RPG Maker MZ, survives late
     };
     sandbox.Window_Message = function () {};
     (sandbox.Window_Message as unknown as { prototype: Record<string, unknown> }).prototype = {
+      clearFlags(this: { _showFast?: boolean; _lineShowFast?: boolean; _pauseSkip?: boolean }) {
+        this._showFast = false;
+        this._lineShowFast = false;
+        this._pauseSkip = false;
+      },
       updateShowFast() {},
+      updateMessage(this: { _showFast?: boolean }) {
+        return Boolean(this._showFast);
+      },
     };
     assert.equal(api.ensureHooks(), false, 'Must not hook before SceneManager._scene is booted');
 
     // 3. Game boots Scene_Boot -> hooks attach ONCE in native MZ mode (mz_repeat),
-    // but Scene_Boot itself is NEVER accelerated!
+    // and Window_Message ALREADY displays text immediately even at 1x speed!
     (sandbox.SceneManager as { _scene: unknown })._scene = new MockBoot();
+    assert.equal(api.ensureHooks(), true);
+    assert.equal(api.getState().speed, 1);
+
+    const msgProto = (sandbox.Window_Message as unknown as {
+      prototype: {
+        clearFlags: (this: Record<string, unknown>) => void;
+        updateShowFast: (this: Record<string, unknown>) => void;
+        updateMessage: (this: Record<string, unknown>) => boolean;
+      };
+    }).prototype;
+    const msgAt1x = { _showFast: false, _lineShowFast: false, _pauseSkip: false, _waitCount: 12, _textState: { index: 0 } };
+    msgProto.clearFlags.call(msgAt1x);
+    assert.equal(msgAt1x._showFast, true, 'clearFlags must force instant text display even at 1x speed');
+    assert.equal(msgAt1x._pauseSkip, false, 'Must never auto-skip player reading pause');
+    msgAt1x._showFast = false;
+    msgProto.updateShowFast.call(msgAt1x);
+    assert.equal(msgAt1x._showFast, true, 'updateShowFast must force instant text display even at 1x speed');
+    assert.equal(msgAt1x._waitCount, 12, 'Must not mutate _waitCount');
+    msgAt1x._showFast = false;
+    assert.equal(msgProto.updateMessage.call(msgAt1x), true, 'updateMessage must force instant text display in all situations');
+
     assert.equal(api.cycleSpeed(), 1.5);
     assert.equal(api.getState().hooksInstalled, true);
     assert.equal(api.getState().speedHookMode, 'mz_repeat');
@@ -2051,17 +2134,60 @@ test('mobile F6 speed-up attaches asynchronously for RPG Maker MZ, survives late
       'Must NOT accelerate during Scene_Boot',
     );
 
-    // 4. Transition to active Scene_Map -> determineRepeatNumber cleanly returns 3 at 3x,
-    // returns 0 on 120Hz idle frame (dt=0), and drops to 1 whenever _nextScene is queued!
+    // 4. Active Scene_Map: MUST NOT accelerate when standing still, in menus, or when dialogue is open;
+    // MUST accelerate ONLY during (1) character movement or (2) battle!
     (sandbox.SceneManager as { _scene: unknown })._scene = new MockMap();
+    mzPlayerMoving = false;
+    mzInputDir4 = 0;
+    assert.equal(
+      (sandbox.SceneManager as { determineRepeatNumber: (dt: number) => number }).determineRepeatNumber(1),
+      1,
+      'Must NOT accelerate on Scene_Map when character is standing still',
+    );
+
+    // Character moving on map -> accelerates to 3x!
+    mzPlayerMoving = true;
     assert.equal(
       (sandbox.SceneManager as { determineRepeatNumber: (dt: number) => number }).determineRepeatNumber(1),
       3,
+      'Must accelerate to 3x when character is moving on map',
     );
     assert.equal(
       (sandbox.SceneManager as { determineRepeatNumber: (dt: number) => number }).determineRepeatNumber(0),
       0,
     );
+
+    // Tile-boundary seamless movement (isMoving briefly false between tiles while holding D-pad and canMove=true & canPass=true) -> accelerates!
+    mzPlayerMoving = false;
+    mzCanMove = true;
+    mzCanPass = true;
+    mzInputDir4 = 6;
+    assert.equal(
+      (sandbox.SceneManager as { determineRepeatNumber: (dt: number) => number }).determineRepeatNumber(1),
+      3,
+      'Must maintain smooth acceleration across tile boundaries while directional input is held on passable tile',
+    );
+    // Holding D-pad against an impassable wall (canPass=false, walkThrough=false) -> does NOT accelerate stationary map!
+    mzCanPass = false;
+    assert.equal(
+      (sandbox.SceneManager as { determineRepeatNumber: (dt: number) => number }).determineRepeatNumber(1),
+      1,
+      'Must NOT accelerate when player holds direction against an impassable wall',
+    );
+    mzCanPass = true;
+    mzInputDir4 = 0;
+
+    // Open dialogue box on map -> immediately pauses frame acceleration (1x) while text itself renders instantly!
+    mzPlayerMoving = true;
+    mzMessageBusy = true;
+    assert.equal(
+      (sandbox.SceneManager as { determineRepeatNumber: (dt: number) => number }).determineRepeatNumber(1),
+      1,
+      'Must NOT accelerate map frames while dialogue message box is open',
+    );
+    mzMessageBusy = false;
+
+    // Scene transition (_nextScene) -> pauses acceleration!
     (sandbox.SceneManager as { _nextScene: unknown })._nextScene = new MockMap();
     assert.equal(
       (sandbox.SceneManager as { determineRepeatNumber: (dt: number) => number }).determineRepeatNumber(1),
@@ -2069,6 +2195,23 @@ test('mobile F6 speed-up attaches asynchronously for RPG Maker MZ, survives late
       'Must pause acceleration during scene transition (_nextScene)',
     );
     (sandbox.SceneManager as { _nextScene: unknown })._nextScene = null;
+    mzPlayerMoving = false;
+
+    // Menu scene -> NEVER accelerates even at 3x!
+    (sandbox.SceneManager as { _scene: unknown })._scene = new MockMenu();
+    assert.equal(
+      (sandbox.SceneManager as { determineRepeatNumber: (dt: number) => number }).determineRepeatNumber(1),
+      1,
+      'Must NOT accelerate inside menu scenes',
+    );
+
+    // Battle scene -> accelerates to 3x even when $gamePlayer is not moving!
+    (sandbox.SceneManager as { _scene: unknown })._scene = new MockBattle();
+    assert.equal(
+      (sandbox.SceneManager as { determineRepeatNumber: (dt: number) => number }).determineRepeatNumber(1),
+      3,
+      'Must accelerate during Scene_Battle',
+    );
 
     // Verify outer mobile toast & parent postMessage received the state update
     assert.ok(outerToasts.some((t) => t.includes('3x')));
@@ -2078,14 +2221,14 @@ test('mobile F6 speed-up attaches asynchronously for RPG Maker MZ, survives late
       ),
     );
 
-    // Window_Message sets _showFast at 3x without mutating _waitCount
+    // Window_Message continues to set _showFast at 3x without mutating _waitCount
     const msgWin = { _showFast: false, _waitCount: 12 };
-    ((sandbox.Window_Message as unknown as { prototype: Record<string, (this: typeof msgWin) => void> }).prototype).updateShowFast.call(msgWin);
+    msgProto.updateShowFast.call(msgWin);
     assert.equal(msgWin._showFast, true);
     assert.equal(msgWin._waitCount, 12);
 
-    // 5. Verify RPG Maker MV path (no determineRepeatNumber): NEVER calls changeScene(),
-    // stops immediately on scene transition, and self-heals to 1x if a plugin throws!
+    // 5. Verify RPG Maker MV path (no determineRepeatNumber): accelerates ONLY when moving/in-battle,
+    // NEVER calls changeScene(), stops immediately on scene transition, and self-heals to 1x if a plugin throws!
     const mvSandbox: Record<string, unknown> = {
       document: {
         title: 'MV Test',
@@ -2117,9 +2260,14 @@ test('mobile F6 speed-up attaches asynchronously for RPG Maker MZ, survives late
     let mvChangeSceneCalls = 0;
     let mvThrowOnSecondTick = false;
     let mvQueueTransitionOnFirstTick = false;
-    const mvScene = {
-      isStarted: () => true,
-      isBusy: () => false,
+    let mvPlayerMoving = false;
+    class MockMvMap {
+      isStarted() {
+        return true;
+      }
+      isBusy() {
+        return false;
+      }
       update() {
         mvSceneUpdates++;
         if (mvQueueTransitionOnFirstTick && mvSceneUpdates === 1) {
@@ -2128,7 +2276,13 @@ test('mobile F6 speed-up attaches asynchronously for RPG Maker MZ, survives late
         if (mvThrowOnSecondTick && mvSceneUpdates === 2) {
           throw new Error('Third-party plugin error during extra tick');
         }
-      },
+      }
+    }
+    const mvScene = new MockMvMap();
+    mvSandbox.Scene_Map = MockMvMap;
+    mvSandbox.$gamePlayer = {
+      isMoving: () => mvPlayerMoving,
+      canMove: () => true,
     };
     mvSandbox.SceneManager = {
       _scene: mvScene,
@@ -2151,7 +2305,14 @@ test('mobile F6 speed-up attaches asynchronously for RPG Maker MZ, survives late
     mvApi.cycleSpeed(); // 2x
     mvApi.cycleSpeed(); // 3x
 
-    // Normal MV frame at 3x runs 3 scene updates and ZERO changeScene() calls!
+    // Standing still on MV map at 3x runs ONLY 1 scene update (no idle acceleration!)
+    mvPlayerMoving = false;
+    (mvSandbox.SceneManager as { updateScene: () => void }).updateScene();
+    assert.equal(mvSceneUpdates, 1);
+
+    // Moving on MV map at 3x runs 3 scene updates and ZERO changeScene() calls!
+    mvSceneUpdates = 0;
+    mvPlayerMoving = true;
     (mvSandbox.SceneManager as { updateScene: () => void }).updateScene();
     assert.equal(mvSceneUpdates, 3);
     assert.equal(mvChangeSceneCalls, 0);
@@ -2400,10 +2561,16 @@ var $plugins = [
       clearInterval,
     };
     vm.runInNewContext(mzCode, mzSandbox);
-    const missingMz = await (mzSm.loadFromForage as (k: string) => Promise<unknown>)('config');
-    assert.equal(missingMz, null);
-    const corruptMz = await (mzSm.loadFromForage as (k: string) => Promise<unknown>)('corrupt');
-    assert.equal(corruptMz, null);
+    await assert.rejects(
+      () => (mzSm.loadFromForage as (k: string) => Promise<unknown>)('config'),
+      /Savefile not found/,
+      'Missing MZ save must reject with "Savefile not found" matching rmmz_managers.js so loadObject triggers .catch()',
+    );
+    await assert.rejects(
+      () => (mzSm.loadFromForage as (k: string) => Promise<unknown>)('corrupt'),
+      /Savefile not found/,
+      'Corrupt "undefined" MZ save must reject with "Savefile not found" instead of poisoning JSON.parse or resolving null',
+    );
 
     // MV missing/corrupt save returns "" (never "undefined")
     const mvCode = renderSaveSyncBridgeJs('g_mv', 'MV');
@@ -8371,6 +8538,445 @@ test('KiriKiri pure code/macro tag filtering, glossary-less ADV character name e
   }
 });
 
+test('v2.10.16 MZ UskAchievementSave.js (Scene_UskTitle Game_System.checkAchievement) null.includes crash prevention & dotted/case-insensitive custom save sync', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-v21016-'));
+  const timers: Array<ReturnType<typeof setInterval>> = [];
+  try {
+    // 1. Dotted & mixed-case custom plugin save files on PC disk hydrate cleanly and match case-insensitively
+    const mzDir = path.join(tmpRoot, 'UskMzGame');
+    fs.mkdirSync(path.join(mzDir, 'data'), { recursive: true });
+    fs.mkdirSync(path.join(mzDir, 'js'), { recursive: true });
+    fs.mkdirSync(path.join(mzDir, 'save'), { recursive: true });
+    fs.writeFileSync(path.join(mzDir, 'index.html'), '<html></html>', 'utf8');
+    fs.writeFileSync(path.join(mzDir, 'data', 'System.json'), JSON.stringify({ gameTitle: 'UskMZ' }), 'utf8');
+    fs.writeFileSync(path.join(mzDir, 'js', 'rmmz_core.js'), '// MZ', 'utf8');
 
+    writeSaveSlot(mzDir, 'Usk.Achievement', '[\"ach_clear_01\"]');
+    assert.throws(() => writeSaveSlot(mzDir, '../escape', 'bad'));
+    const bundleOnDisk = readSaveBundle(mzDir);
+    assert.ok(bundleOnDisk.slots['Usk.Achievement']);
 
+    // 2. Simulate stock RPG Maker MZ StorageManager.loadObject -> loadZip -> loadFromForage -> zipToJson -> jsonToObject
+    //    together with UskAchievementSave.js + SceneCustomMenu.js (Scene_UskTitle.updateInterpreter -> $gameSystem.checkAchievement)
+    const bridgeJs = renderSaveSyncBridgeJs('0f498301d3', 'MZ');
+
+    const mzStorage: Record<string, unknown> = {
+      _forageKeys: [] as string[],
+      forageKey: (name: string) => `rmmzsave.usk.${name}`,
+      saveToForage: async () => undefined,
+      loadFromForage: async () => {
+        throw new Error('Savefile not found');
+      },
+      forageExists: () => false,
+      removeForage: async () => undefined,
+      loadZip(this: Record<string, (n: string) => Promise<unknown>>, saveName: string) {
+        return this.loadFromForage(saveName);
+      },
+      zipToJson(zip: unknown) {
+        return Promise.resolve(zip ? String(zip) : 'null');
+      },
+      jsonToObject(json: string) {
+        return Promise.resolve(JSON.parse(json));
+      },
+      loadObject(this: {
+        loadZip: (n: string) => Promise<unknown>;
+        zipToJson: (z: unknown) => Promise<string>;
+        jsonToObject: (j: string) => Promise<unknown>;
+      }, saveName: string) {
+        return this.loadZip(saveName)
+          .then((zip) => this.zipToJson(zip))
+          .then((json) => this.jsonToObject(json));
+      },
+    };
+
+    function Game_System(this: Record<string, unknown>) {
+      this._uskAchievement = null; // e.g. JSON.parse(localStorage.getItem('missing')) === null
+    }
+    let moduleAchievementCache: string[] | null = ['default_init'];
+    (Game_System as unknown as { prototype: Record<string, unknown> }).prototype.checkAchievement = function (
+      this: { _uskAchievement: string[] | null },
+      id: string,
+    ) {
+      // Exact pattern from UskAchievementSave.js:319:29 — calls .includes() on module cache AND/OR $gameSystem property!
+      return Boolean(moduleAchievementCache!.includes(id) || this._uskAchievement!.includes(id));
+    };
+
+    let createdSystem: Record<string, unknown> | null = null;
+    const dataManager = {
+      createGameObjects() {
+        createdSystem = new (Game_System as unknown as new () => Record<string, unknown>)();
+      },
+    };
+
+    class EmptyFreshGameBundleXHR {
+      status = 200;
+      responseText = JSON.stringify({
+        engine: 'MZ',
+        ext: '.rmmzsave',
+        slots: {
+          'Usk.Achievement': {
+            slot: 'Usk.Achievement',
+            fileName: 'Usk.Achievement.rmmzsave',
+            data: '["ach_clear_01"]',
+            mtimeMs: 2000,
+          },
+        },
+      });
+      open() {}
+      setRequestHeader() {}
+      send() {}
+    }
+
+    const sandbox: Record<string, unknown> = {
+      window: {
+        location: { origin: 'http://127.0.0.1:3000' },
+        addEventListener() {},
+        StorageManager: mzStorage,
+        DataManager: dataManager,
+        Game_System,
+      },
+      document: { addEventListener() {}, visibilityState: 'visible' },
+      XMLHttpRequest: EmptyFreshGameBundleXHR,
+      fetch: async () => ({ ok: true, json: async () => ({ ok: true, mtimeMs: 3000 }) }),
+      StorageManager: mzStorage,
+      DataManager: dataManager,
+      Game_System,
+      setTimeout,
+      clearTimeout,
+      setInterval: (fn: () => void, ms: number) => {
+        const id = setInterval(fn, ms);
+        timers.push(id);
+        return id;
+      },
+      clearInterval,
+    };
+
+    vm.runInNewContext(bridgeJs, sandbox);
+
+    // Case A: Missing achievement save file ("usk_new_achievement") MUST trigger .catch() instead of resolving `null`!
+    await (mzStorage.loadObject as (n: string) => Promise<string[] | null>)('usk_new_achievement')
+      .then((loaded) => {
+        moduleAchievementCache = loaded; // Would become `null` if loadFromForage resolved null!
+      })
+      .catch(() => {
+        moduleAchievementCache = [];
+      });
+    assert.ok(Array.isArray(moduleAchievementCache), 'Missing MZ save must enter .catch() and keep achievement list as [] (never null)');
+
+    // Case B: Case-insensitive lookup of existing PC save ("usk.achievement" vs "Usk.Achievement")
+    const loadedExisting = await (mzStorage.loadObject as (n: string) => Promise<string[]>)('usk.achievement');
+    assert.deepEqual(loadedExisting, ['ach_clear_01']);
+
+    // Case C: Even when $gameSystem._uskAchievement (or moduleAchievementCache during async boot) is `null`,
+    //         DataManager.createGameObjects + wrapGameSystemPrototype heals $gameSystem._uskAchievement to [] and never throws!
+    dataManager.createGameObjects();
+    assert.ok(createdSystem);
+    const checkFn = (createdSystem as { checkAchievement: (id: string) => boolean }).checkAchievement;
+    assert.equal(checkFn.call(createdSystem, 'ach_01'), false);
+    assert.ok(Array.isArray((createdSystem as { _uskAchievement: unknown })._uskAchievement), 'Null achievement property on $gameSystem must self-heal to []');
+
+    // Case D: Even if module-closure cache is still null on Frame 1 of Scene_UskTitle before Promise settles, checkAchievement returns false cleanly
+    moduleAchievementCache = null;
+    assert.doesNotThrow(() => {
+      assert.equal(checkFn.call(createdSystem, 'ach_01'), false);
+    });
+
+    // 3. Remote stream HiDPI (150%/200%) unaware-app L-deadzone crop & mobile aspect-preserving viewport fit
+    const rdsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src', 'lib', 'remoteDesktopStream.ts'), 'utf8');
+    assert.ok(rdsSrc.includes('GetDpiForWindow'));
+    assert.ok(rdsSrc.includes('DetectTopLeftDpiClippedBounds'));
+    assert.ok(rdsSrc.includes('CanUseForegroundScreenCapture'));
+    assert.ok(rdsSrc.includes('dpiCropBmp'));
+
+    const krPlayHtml = renderPlayShellHtml('kr_hidpi', '監獄戦艦', { engine: 'KiriKiri' });
+    assert.ok(krPlayHtml.includes('100dvh'));
+    assert.ok(krPlayHtml.includes('fitStreamCanvasToViewport'));
+    const scriptMatches = krPlayHtml.match(/<script>([\s\S]*?)<\/script>/i);
+    assert.ok(scriptMatches && scriptMatches[1]);
+    assert.doesNotThrow(() => new Function(scriptMatches[1]));
+  } finally {
+    for (const id of timers) clearInterval(id);
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('v3.0.0 KiriKiri safe CG unlock (F8 toggle + restore) & remote stream auto-close / self-healing relaunch', async () => {
+  const { scanKiriKiriCgFlagsFromScripts, buildKiriKiriTcFontOverrideTjs } = await import('./localeFixer');
+  const { RemoteDesktopStreamManager } = await import('./remoteDesktopStream');
+
+  // 1. Static sf.* CG flag scanner extracts scalar/array/bracket/threshold flags while strictly excluding settings
+  const scanned = scanKiriKiriCgFlagsFromScripts([
+    {
+      name: 'data/system/cgmode.ks',
+      content: [
+        '[if exp="sf.cg_01 == 1"][button graphic="cg01"][endif]',
+        '[if exp="sf.ev_flag[3] >= 2"][button graphic="ev03"][endif]',
+        '[if exp="sf[\'scene_boss_h\']"][button graphic="sc01"][endif]',
+        '[if exp="sf.clear_end > 0"][button graphic="extra"][endif]',
+        '[eval exp="sf.bgmvol = 80"]',
+        '[eval exp="sf.voice_mute = 0"]',
+        '[if exp="sf.window_mode == 1"][endif]',
+        '[eval exp="sf.text_speed = 3"]',
+        '[eval exp="sf.font_face = \'MS Gothic\'"]',
+      ].join('\n'),
+    },
+    {
+      name: 'data/scenario/01_ep1.ks',
+      content: [
+        '[eval exp="sf.hscene_02 = 1"]',
+        '[eval exp="sf.replay_05 = true"]',
+        '[eval exp="sf.sys_sevol = 70"]',
+        '[eval exp="sf.random_counter = 5"]',
+      ].join('\n'),
+    },
+  ]);
+
+  const byKey = new Map(scanned.map((f) => [f.key, f]));
+  assert.ok(byKey.has('cg_01'), 'Should detect gallery scalar sf.cg_01');
+  assert.equal(byKey.get('cg_01')?.value, 1);
+  assert.ok(byKey.has('ev_flag'), 'Should detect gallery array sf.ev_flag[3]');
+  assert.equal(byKey.get('ev_flag')?.isArray, true);
+  assert.equal(byKey.get('ev_flag')?.arrayLen, 4);
+  assert.equal(byKey.get('ev_flag')?.value, 2);
+  assert.ok(byKey.has('scene_boss_h'), 'Should detect bracket sf["scene_boss_h"]');
+  assert.ok(byKey.has('clear_end'), 'Should detect sf.clear_end > 0');
+  assert.ok(byKey.has('hscene_02'), 'Should detect scenario sf.hscene_02');
+  assert.ok(byKey.has('replay_05'), 'Should detect scenario sf.replay_05');
+
+  // Blacklisted system/audio/display/font settings MUST NOT be touched
+  for (const forbidden of ['bgmvol', 'voice_mute', 'window_mode', 'text_speed', 'font_face', 'sys_sevol', 'random_counter']) {
+    assert.equal(byKey.has(forbidden), false, `Must reject system/non-CG flag sf.${forbidden}`);
+  }
+
+  // Override.tjs code generation includes reversible F8 toggle, backup/restore, and encrypted-XP3 runtime fallback
+  const overrideTjs = buildKiriKiriTcFontOverrideTjs({
+    enableCgUnlock: true,
+    cgFlags: scanned,
+  });
+  assert.ok(overrideTjs.includes('__ft_toggleKiriKiriCgUnlock'));
+  assert.ok(overrideTjs.includes('__ft_cgBackup'));
+  assert.ok(overrideTjs.includes('__ft_cgExisted'));
+  assert.ok(overrideTjs.includes('VK_F8'));
+  assert.ok(overrideTjs.includes('saveSystemVariables'));
+  assert.ok(overrideTjs.includes('cg_01'));
+  assert.ok(overrideTjs.includes('ev_flag'));
+
+  // 2. End-to-end KiriKiri patchAdvGame + restoreAdvGame with enableCgUnlock (including data/system/cgmode.ks)
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-v300-'));
+  try {
+    const krDir = path.join(tmpRoot, 'KrCgGame');
+    fs.mkdirSync(path.join(krDir, 'data', 'scenario'), { recursive: true });
+    fs.mkdirSync(path.join(krDir, 'data', 'system'), { recursive: true });
+    fs.writeFileSync(path.join(krDir, 'game.exe'), 'MZ', 'utf8');
+    fs.writeFileSync(
+      path.join(krDir, 'data', 'scenario', 'first.ks'),
+      '*start\n[eval exp="sf.cg_intro = 1"]\nこんにちは世界[p]\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(krDir, 'data', 'system', 'cgmode.ks'),
+      '*cg\n[if exp="sf.cg_gallery_1 == 1"][endif]\n[eval exp="sf.bgmvol = 90"]\n',
+      'utf8',
+    );
+
+    const patchStats = patchAdvGame(
+      krDir,
+      { 'こんにちは世界': '你好世界' },
+      { enableCgUnlock: true },
+    );
+    assert.equal(patchStats.cg_unlock_enabled, true);
+    assert.ok((patchStats.cg_flags_detected || 0) >= 2);
+    const injectedOverride = decodeScriptBuffer(fs.readFileSync(path.join(krDir, 'Override.tjs'))).text;
+    assert.ok(injectedOverride.includes('__ft_toggleKiriKiriCgUnlock'));
+    assert.ok(injectedOverride.includes('cg_intro'));
+    assert.ok(injectedOverride.includes('cg_gallery_1'));
+    assert.equal(injectedOverride.includes('bgmvol'), false);
+
+    restoreAdvGame(krDir);
+    assert.equal(fs.existsSync(path.join(krDir, 'Override.tjs')), false);
+
+    // 3. RemoteDesktopStreamManager auto-close on leave, reconnect cancel, heartbeat timeout,
+    //    autoCloseOnLeave=false safety, pre-existing game safety, forceRestart, and shutdown()
+    const gameDir = path.join(tmpRoot, 'KrRemote');
+    fs.mkdirSync(gameDir, { recursive: true });
+    const exePath = path.join(gameDir, 'Game.exe');
+    fs.writeFileSync(exePath, 'MZ', 'utf8');
+
+    const sentByWorker: Array<Array<Record<string, unknown>>> = [];
+    const killedWorkers: number[] = [];
+
+    const createMgr = (opts: { emitNoWindowOnStart?: boolean } = {}) =>
+      new RemoteDesktopStreamManager({
+        toolsDir: path.join(tmpRoot, 'tools'),
+        leaveGraceMs: 80,
+        heartbeatTimeoutMs: 180,
+        reaperIntervalMs: 25,
+        workerFactory: (params) => {
+          const workerIdx = sentByWorker.length;
+          const cmds: Array<Record<string, unknown>> = [];
+          sentByWorker.push(cmds);
+          setTimeout(() => {
+            if (opts.emitNoWindowOnStart !== false) {
+              params.onNoWindowYet?.();
+            }
+            params.onBoundPid?.(9000 + workerIdx);
+            params.onFrame(800, 600, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+          }, 5);
+          return {
+            sendCommand: (cmd) => {
+              cmds.push(cmd);
+              return true;
+            },
+            kill: () => {
+              killedWorkers.push(workerIdx);
+            },
+          };
+        },
+      });
+
+    // Case A: FapTool launched the game -> mobile pagehide calls markClientLeave() -> after grace period, host game gets close_game!
+    const mgrA = createMgr({ emitNoWindowOnStart: true });
+    await mgrA.startSession({
+      gameId: 'kr_a',
+      gameTitle: 'KrA',
+      engine: 'KiriKiri',
+      gameDir,
+      autoCloseOnLeave: true,
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const stA = mgrA.getStatus('kr_a', 'KiriKiri', { isClientHeartbeat: true });
+    assert.equal(stA.running, true);
+    assert.equal(stA.launched_by_faptool, true);
+    assert.equal(stA.auto_close_on_leave, true);
+
+    // Reconnect before grace expires cancels pending leave auto-close
+    mgrA.markClientLeave('kr_a');
+    await new Promise((r) => setTimeout(r, 25));
+    mgrA.getStatus('kr_a', 'KiriKiri', { isClientHeartbeat: true });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(mgrA.getStatus('kr_a').running, true, 'Heartbeat before leave grace expiry must cancel auto-close');
+
+    // Now leave and do NOT reconnect -> auto-closes host game cleanly!
+    mgrA.markClientLeave('kr_a');
+    await new Promise((r) => setTimeout(r, 140));
+    assert.equal(mgrA.getStatus('kr_a').running, false, 'Session must stop after leave grace expires');
+    assert.ok(
+      sentByWorker[0].some((c) => c.type === 'close_game'),
+      'Must send close_game to host worker when FapTool launched the game and autoCloseOnLeave is true',
+    );
+    mgrA.shutdown();
+
+    // Case B: Heartbeat timeout (e.g. phone killed / network dropped without sendBeacon) -> auto-closes host game
+    const mgrB = createMgr({ emitNoWindowOnStart: true });
+    await mgrB.startSession({
+      gameId: 'kr_b',
+      gameTitle: 'KrB',
+      engine: 'WOLF',
+      gameDir,
+      autoCloseOnLeave: true,
+    });
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(mgrB.getStatus('kr_b').running, false, 'Session must auto-close after heartbeat timeout');
+    const bWorkerIdx = sentByWorker.length - 1;
+    assert.ok(sentByWorker[bWorkerIdx].some((c) => c.type === 'close_game'));
+    mgrB.shutdown();
+
+    // Case C: Pre-existing game already running on PC (onNoWindowYet never fired -> launchedByFapTool === false)
+    //         -> leaving stops stream WITHOUT sending close_game so user's PC session isn't killed!
+    const mgrC = createMgr({ emitNoWindowOnStart: false });
+    await mgrC.startSession({
+      gameId: 'kr_c',
+      gameTitle: 'KrC',
+      engine: 'KiriKiri',
+      gameDir,
+      autoCloseOnLeave: true,
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(mgrC.getStatus('kr_c').launched_by_faptool, false);
+    mgrC.markClientLeave('kr_c');
+    await new Promise((r) => setTimeout(r, 140));
+    assert.equal(mgrC.getStatus('kr_c').running, false);
+    const cWorkerIdx = sentByWorker.length - 1;
+    assert.equal(
+      sentByWorker[cWorkerIdx].some((c) => c.type === 'close_game'),
+      false,
+      'Must NOT kill a game that was already running on PC before FapTool attached',
+    );
+    mgrC.shutdown();
+
+    // Case D: forceRestart closes previous session cleanly with close_game & starts fresh worker;
+    //         shutdown() also closes launchedByFapTool game
+    const mgrD = createMgr({ emitNoWindowOnStart: true });
+    await mgrD.startSession({
+      gameId: 'kr_d',
+      gameTitle: 'KrD',
+      engine: 'KiriKiri',
+      gameDir,
+      autoCloseOnLeave: true,
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const dFirstWorker = sentByWorker.length - 1;
+    await mgrD.startSession({
+      gameId: 'kr_d',
+      gameTitle: 'KrD',
+      engine: 'KiriKiri',
+      gameDir,
+      forceRestart: true,
+      autoCloseOnLeave: true,
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const dSecondWorker = sentByWorker.length - 1;
+    assert.ok(dSecondWorker > dFirstWorker);
+    assert.ok(sentByWorker[dFirstWorker].some((c) => c.type === 'close_game'), 'forceRestart must close previous host game');
+    mgrD.shutdown();
+    assert.ok(sentByWorker[dSecondWorker].some((c) => c.type === 'close_game'), 'shutdown() must close FapTool-launched game');
+
+    // Case E: setAutoCloseOnLeave(false) prevents auto-close even when launched by FapTool
+    const mgrE = createMgr({ emitNoWindowOnStart: true });
+    await mgrE.startSession({
+      gameId: 'kr_e',
+      gameTitle: 'KrE',
+      engine: 'KiriKiri',
+      gameDir,
+      autoCloseOnLeave: true,
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    mgrE.setAutoCloseOnLeave('kr_e', false);
+    assert.equal(mgrE.getStatus('kr_e').auto_close_on_leave, false);
+    mgrE.markClientLeave('kr_e');
+    await new Promise((r) => setTimeout(r, 140));
+    const eWorkerIdx = sentByWorker.length - 1;
+    assert.equal(mgrE.getStatus('kr_e').running, false);
+    assert.equal(
+      sentByWorker[eWorkerIdx].some((c) => c.type === 'close_game'),
+      false,
+      'Must respect autoCloseOnLeave=false toggle',
+    );
+    mgrE.shutdown();
+
+    // 4. Verify C# script source contains reliable two-stage close + orphan process cleanup + PID reporting
+    const rdsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src', 'lib', 'remoteDesktopStream.ts'), 'utf8');
+    assert.ok(rdsSrc.includes('TerminateProcessTreeByPid'));
+    assert.ok(rdsSrc.includes('CleanupOrphanGameProcesses'));
+    assert.ok(rdsSrc.includes('FAP_PID:'));
+    assert.ok(rdsSrc.includes('taskkill.exe'));
+
+    // 5. Remote play-only firewall allows /leave and /settings POST endpoints
+    assert.equal(classifyRemotePlayOnlyRequest('POST', '/api/remote_play/abc123/leave'), 'allow');
+    assert.equal(classifyRemotePlayOnlyRequest('POST', '/api/remote_play/abc123/settings'), 'allow');
+
+    // 6. KiriKiri mobile play shell exposes F8 CG unlock button, auto-close toggle, and pagehide sendBeacon
+    const krShell = renderPlayShellHtml('kr_v3', '監獄戦艦', { engine: 'KiriKiri' });
+    assert.ok(krShell.includes('id="btn-act-krkr-cg"'));
+    assert.ok(krShell.includes('安全全開 CG／回想 (F8)'));
+    assert.ok(krShell.includes('id="btn-act-autoclose"'));
+    assert.ok(krShell.includes('notifyClientLeaveBeacon'));
+    assert.ok(krShell.includes('sendBeacon'));
+    const krScripts = krShell.match(/<script>([\s\S]*?)<\/script>/i);
+    assert.ok(krScripts && krScripts[1]);
+    assert.doesNotThrow(() => new Function(krScripts[1]));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
 

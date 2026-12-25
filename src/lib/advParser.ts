@@ -20,6 +20,7 @@ import {
   KIRIKIRI_AFTERINIT2_TJS_NAME,
   KIRIKIRI_OVERRIDE_TJS_NAME,
   patchTjsLocaleChecks,
+  scanKiriKiriCgFlagsFromScripts,
   writeWindowsLocaleSupportFiles,
 } from './localeFixer';
 import { isR18Text } from './prompts';
@@ -113,6 +114,8 @@ export interface AdvPatchStats {
   tjs_locale_guards_patched?: number;
   locale_launcher?: string;
   le_config?: string;
+  cg_unlock_enabled?: boolean;
+  cg_flags_detected?: number;
 }
 
 export function isAdvEngine(engine: string | undefined | null): boolean {
@@ -2048,7 +2051,12 @@ function writeOrAppendLooseOverrideTjs(
 export function patchAdvGame(
   gameDir: string,
   translations: Record<string, string>,
-  options: { createBackup?: boolean; applyLocaleFix?: boolean; managedLeProcPath?: string } = {},
+  options: {
+    createBackup?: boolean;
+    applyLocaleFix?: boolean;
+    enableCgUnlock?: boolean;
+    managedLeProcPath?: string;
+  } = {},
 ): AdvPatchStats {
   const info = inspectAdvGame(gameDir);
   if (!info) {
@@ -2056,6 +2064,7 @@ export function patchAdvGame(
   }
   const createBackup = options.createBackup !== false;
   const applyLocaleFix = options.applyLocaleFix !== false;
+  const enableCgUnlock = options.enableCgUnlock !== false;
   const root = info.rootDir;
   const transMap = new Map<string, string>(Object.entries(translations));
 
@@ -2081,6 +2090,7 @@ export function patchAdvGame(
   let stringsReplaced = 0;
   let tjsLocaleGuardsPatched = 0;
   let overrideTjsApplied = false;
+  let cgFlagsDetected = 0;
 
   const xp3PatchEntries = new Map<string, Buffer>();
   const perXp3Overrides = new Map<string, Map<string, Buffer>>();
@@ -2225,11 +2235,51 @@ export function patchAdvGame(
   let overrideBufForXp3: Buffer | null = null;
   if (applyLocaleFix && info.engine === 'KiriKiri') {
     const fapCreatedFullSet = new Set(manifest.createdFiles.map((rel) => path.resolve(root, rel)));
+    const cgScanSources: Array<{ name: string; content: string }> = [];
+    const seenCgSourceNames = new Set<string>();
+    const pushCgSource = (name: string, content: string) => {
+      const norm = name.replace(/\\/g, '/').toLowerCase();
+      if (seenCgSourceNames.has(norm)) return;
+      seenCgSourceNames.add(norm);
+      cgScanSources.push({ name, content });
+    };
+
+    if (enableCgUnlock) {
+      for (const sc of collectedScripts) {
+        try {
+          const decoded = decodeScriptBuffer(sc.buf).text;
+          if (!looksLikeBinaryOrGarbledText(decoded)) {
+            pushCgSource(sc.filePath, decoded);
+          }
+        } catch {
+          // ignore unreadable script
+        }
+      }
+      // Also include loose .ks files skipped by dialogue extraction (e.g. data/system/cgmode.ks, replay.ks, omake.ks)
+      const allLooseKs = listFilesRecursive(
+        root,
+        4,
+        (full, n) => /\.ks$/i.test(n) && !fapCreatedFullSet.has(path.resolve(full)),
+      );
+      for (const ksFile of allLooseKs) {
+        try {
+          const relKs = path.relative(root, ksFile).replace(/\\/g, '/');
+          if (seenCgSourceNames.has(relKs.toLowerCase())) continue;
+          const origBuf = readOriginalLooseBuffer(root, ksFile);
+          const decoded = decodeScriptBuffer(origBuf).text;
+          if (!looksLikeBinaryOrGarbledText(decoded)) {
+            pushCgSource(relKs, decoded);
+          }
+        } catch {
+          // ignore unreadable .ks
+        }
+      }
+    }
 
     // 1. Neutralize explicit Japanese-only Windows locale checks in loose .tjs files
     const looseTjsFiles = listFilesRecursive(
       root,
-      3,
+      4,
       (full, n) =>
         /\.tjs$/i.test(n) &&
         n.toLowerCase() !== 'override.tjs' &&
@@ -2241,6 +2291,9 @@ export function patchAdvGame(
         const origBuf = readOriginalLooseBuffer(root, tjsFile);
         const { text } = decodeScriptBuffer(origBuf);
         if (looksLikeBinaryOrGarbledText(text)) continue;
+        if (enableCgUnlock) {
+          pushCgSource(path.relative(root, tjsFile), text);
+        }
         const tjsRes = patchTjsLocaleChecks(text);
         if (tjsRes.replacements > 0) {
           if (createBackup) backupLooseFileOnce(root, tjsFile, manifest);
@@ -2258,16 +2311,24 @@ export function patchAdvGame(
     }
 
     // 2. Neutralize explicit Japanese-only Windows locale checks inside unencrypted .xp3 .tjs files
+    //    (and scan unencrypted .xp3 .ks/.tjs entries for CG/gallery flags, including system/cgmode.ks)
     for (const xp3Path of info.unencryptedXp3Files) {
       const snap = xp3Snaps.get(path.resolve(xp3Path));
       const parsed = inspectXp3Archive(xp3Path, snap);
       if (!parsed.valid) continue;
       for (const entry of parsed.entries) {
-        if (!/\.tjs$/i.test(entry.name)) continue;
+        const isTjs = /\.tjs$/i.test(entry.name);
+        const isKs = /\.ks$/i.test(entry.name);
+        if (!isTjs && !(enableCgUnlock && isKs)) continue;
+        if (isKs && !isTjs && seenCgSourceNames.has(entry.name.replace(/\\/g, '/').toLowerCase())) continue;
         const bytes = extractXp3EntryBytes(xp3Path, entry, snap);
         if (!bytes) continue;
         const { text } = decodeScriptBuffer(bytes);
         if (looksLikeBinaryOrGarbledText(text)) continue;
+        if (enableCgUnlock) {
+          pushCgSource(entry.name, text);
+        }
+        if (!isTjs) continue;
         const tjsRes = patchTjsLocaleChecks(text);
         if (tjsRes.replacements > 0) {
           const encoded = encodeUtf16LeBom(tjsRes.patched);
@@ -2300,7 +2361,13 @@ export function patchAdvGame(
       }
     }
 
-    const overrideText = buildKiriKiriTcFontOverrideTjs({ autoPathMounts });
+    const scannedCgFlags = enableCgUnlock ? scanKiriKiriCgFlagsFromScripts(cgScanSources) : [];
+    cgFlagsDetected = scannedCgFlags.length;
+    const overrideText = buildKiriKiriTcFontOverrideTjs({
+      autoPathMounts,
+      enableCgUnlock,
+      cgFlags: scannedCgFlags,
+    });
     overrideBufForXp3 = encodeUtf16LeBom(overrideText);
 
     if (!hasEncryptedXp3 && patchXp3Rel) {
@@ -2434,6 +2501,9 @@ export function patchAdvGame(
     ...(tjsLocaleGuardsPatched > 0 ? { tjs_locale_guards_patched: tjsLocaleGuardsPatched } : {}),
     ...(localeLauncherRel ? { locale_launcher: localeLauncherRel } : {}),
     ...(leConfigRel ? { le_config: leConfigRel } : {}),
+    ...(info.engine === 'KiriKiri' && overrideTjsApplied
+      ? { cg_unlock_enabled: enableCgUnlock, cg_flags_detected: cgFlagsDetected }
+      : {}),
   };
 }
 

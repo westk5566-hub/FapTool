@@ -268,6 +268,8 @@ const REMOTE_POST_ALLOW_PATTERNS: RegExp[] = [
   /^\/api\/remote_play\/[a-z0-9_-]+\/input$/,
   /^\/api\/remote_play\/[a-z0-9_-]+\/quality$/,
   /^\/api\/remote_play\/[a-z0-9_-]+\/focus$/,
+  /^\/api\/remote_play\/[a-z0-9_-]+\/leave$/,
+  /^\/api\/remote_play\/[a-z0-9_-]+\/settings$/,
 ];
 
 const REMOTE_SAVE_MUTATE_RE = /^\/api\/saves\/[a-z0-9_-]+\/[a-z0-9._-]+$/;

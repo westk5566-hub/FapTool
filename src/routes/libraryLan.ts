@@ -576,7 +576,7 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
       }
       const saveInfo = listUniversalSaves(game.game_dir, game.engine);
       res.json({
-        ...ctx.remoteStream.getStatus(gid, game.engine),
+        ...ctx.remoteStream.getStatus(gid, game.engine, { isClientHeartbeat: true }),
         save_count: saveInfo.count,
         has_novel_pdf: Boolean(findLatestNovelPdfInDir(game.game_dir)),
       });
@@ -606,6 +606,11 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
             maxWidth: req.body?.maxWidth !== undefined ? Number(req.body.maxWidth) : undefined,
           },
           skipAutoLaunch: Boolean(req.body?.skip_auto_launch),
+          forceRestart: Boolean(req.body?.force_restart),
+          autoCloseOnLeave:
+            req.body?.auto_close_on_leave !== undefined
+              ? Boolean(req.body.auto_close_on_leave)
+              : undefined,
         });
         res.json({ ok: true, ...status });
       } catch (err) {
@@ -623,6 +628,29 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
       const closeGame = Boolean(req.body?.close_game);
       ctx.remoteStream.stopSession(gid, closeGame);
       res.json({ ok: true, ...ctx.remoteStream.getStatus(gid) });
+    },
+  );
+
+  app.post(
+    '/api/remote_play/:gid/leave',
+    ctx.requireMobileAuth('json'),
+    ctx.requireLanEnabled('json'),
+    (req: Request, res: Response) => {
+      const gid = String(req.params.gid || '').trim();
+      const status = ctx.remoteStream.markClientLeave(gid);
+      res.json({ ok: true, ...status });
+    },
+  );
+
+  app.post(
+    '/api/remote_play/:gid/settings',
+    ctx.requireMobileAuth('json'),
+    ctx.requireLanEnabled('json'),
+    (req: Request, res: Response) => {
+      const gid = String(req.params.gid || '').trim();
+      const autoClose = req.body?.auto_close_on_leave !== false;
+      const status = ctx.remoteStream.setAutoCloseOnLeave(gid, autoClose);
+      res.json({ ok: true, ...status });
     },
   );
 
