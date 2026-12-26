@@ -374,7 +374,13 @@ function visitEventList(commands: unknown, visitor: Visitor): void {
       // 320: Change Name, 324: Change Nickname, 325: Change Profile
       const newVal = visitor(params[1], 'ui');
       if (newVal !== null) params[1] = newVal;
-    } else if (code === 357 && params.length >= 4 && params[3] && typeof params[3] === 'object') {
+    } else if (
+      code === 357 &&
+      params.length >= 4 &&
+      params[3] &&
+      typeof params[3] === 'object' &&
+      !/externmessage/i.test(String(params[0] || ''))
+    ) {
       // 357: RPG Maker MZ Plugin Command (e.g. DTextPicture, TextPicture, custom text/choice plugins)
       visitPluginCommandArgs(params[3], '', visitor, 0);
     } else if (code === 356 && params.length >= 1 && typeof params[0] === 'string') {

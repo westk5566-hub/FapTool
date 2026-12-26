@@ -88,6 +88,10 @@ const SAFE_TEXT_KEY_RE =
 const DANGEROUS_KEY_RE =
   /(?:^|_|-)(?:id|uid|uuid|key|code|symbol|sym|file|filename|filepath|path|dir|folder|url|uri|img|image|pic|picture|bg|background|icon|face|char|character|sprite|motion|audio|bgm|bgs|me|se|sound|voice|vo|cv|font|switch|sw|var|variable|script|eval|formula|cond|condition|expr|expression|regex|regexp|type|kind|tag|meta|note|command|cmd|event|map|common|flag|color|colour|align|width|height|size|x|y|z|ox|oy|pos|opacity|alpha|vol|volume|pitch|pan|rate|ratio|min|max|num|count|index|idx|order|sort|priority|param|params|anim|animation|effect|se_name|bgm_name)(?:$|_|-)|(?:ファイル|画像|音声|効果音|ボイス|スイッチ|変数|シンボル|タグ|スクリプト|計算式|条件|座標|幅|高さ|番号|識別子)/i;
 
+// Case-sensitive camelCase/PascalCase suffix check (e.g. MessageID, messageId, textId, voiceFile, bgmName)
+const CAMEL_DANGEROUS_KEY_RE =
+  /[a-z0-9](?:Id|ID|Uid|UUID|Key|Code|File|Path|Url|Uri|Tag|Cmd|Flag|Var|Switch|Expr|Formula|Script|Symbol|Index|Idx|Type|Kind)$/;
+
 export interface ExtraDocEntry {
   text: string;
   category: 'ui' | 'dialogue' | 'r18';
@@ -131,13 +135,13 @@ export function isSafeExtraTextValue(val: unknown): val is string {
 
 export function isSafeTextKeyName(key: string): boolean {
   if (!key) return false;
-  if (DANGEROUS_KEY_RE.test(key)) return false;
+  if (DANGEROUS_KEY_RE.test(key) || CAMEL_DANGEROUS_KEY_RE.test(key)) return false;
   return SAFE_TEXT_KEY_RE.test(key);
 }
 
 export function isDangerousKeyName(key: string): boolean {
   if (!key) return false;
-  return DANGEROUS_KEY_RE.test(key);
+  return DANGEROUS_KEY_RE.test(key) || CAMEL_DANGEROUS_KEY_RE.test(key);
 }
 
 /**
@@ -326,7 +330,7 @@ export function discoverRpgmExtraDocs(webRoot: string, dataDir: string): ExtraDo
         const isTextSubdir =
           insideDataOrTextDir ||
           path.resolve(full) === normData ||
-          /^(?:data|csv|text|texts|scenario|scenarios|script|scripts|lang|language|languages|locale|locales|term|terms|story|table|tables|db|database)$/i.test(
+          /^(?:data|csv|text|texts|message|messages|msg|extern|externmessage|external|scenario|scenarios|script|scripts|lang|language|languages|locale|locales|term|terms|story|table|tables|db|database)$/i.test(
             low,
           );
         walk(full, depth + 1, isTextSubdir);
@@ -433,6 +437,92 @@ function visitCustomJsonNode(
   return node;
 }
 
+/**
+ * Sanitizes translated text written into external RPG Maker `.txt` / `.csv` files (especially
+ * `ExternMessage.js` `.txt` message databases where lines starting with `[` are parsed as
+ * `[MessageID]` headers and throw `ExternalMessage: Do not use '[',']' in MessageID.` if any
+ * inner `[` or `]` such as `\C[2]...\C[0]` appears on a line starting with `[`).
+ *
+ * Preserves all RPG Maker escape/control codes (`\C[2]`, `\N[1]`, `\V[10]`, `\I[5]`, `\tx[id]`, etc.)
+ * while converting AI-hallucinated half-width `[...]` tags (not preceded by `\Letters` and not present
+ * verbatim in the original Japanese text) into safe full-width `【...】`.
+ */
+export function sanitizeExtraTxtTranslatedLine(originalLine: string, translated: string, eol: '\r\n' | '\n' = '\n'): string {
+  if (!translated) return translated;
+  const origTrim = originalLine.trim();
+  const origStartedWithDirective = /^(?:\/\/|#|;|@|\*|<|\/\*)/.test(origTrim);
+
+  const sanitizeSingleLine = (rawSub: string): string => {
+    let s = rawSub;
+    // 1. Convert non-control-code half-width `[inner]` into full-width `【inner】`
+    //    (skip `\Code[...]` RPG Maker escape sequences and literal `[inner]` present in originalLine)
+    let out = '';
+    let idx = 0;
+    while (idx < s.length) {
+      if (s[idx] === '[') {
+        // Check if preceded by an RPG Maker escape command `\Letters` (e.g. `\C[2]`, `\N[1]`, `\tx[id]`, `\px[10]`)
+        const before = s.slice(0, idx);
+        const isRpgmCode = /\\[A-Za-z_][A-Za-z0-9_]*$/.test(before);
+        if (!isRpgmCode) {
+          const closeIdx = s.indexOf(']', idx + 1);
+          if (closeIdx > idx) {
+            const inner = s.slice(idx + 1, closeIdx);
+            const token = s.slice(idx, closeIdx + 1);
+            // Convert if nested `[` inside, OR if not verbatim in originalLine, OR if at line start
+            const isAtLineStart = before.trim().length === 0;
+            if (isAtLineStart || inner.includes('[') || !originalLine.includes(token)) {
+              if (!inner.includes('[')) {
+                out += `【${inner}】`;
+                idx = closeIdx + 1;
+                continue;
+              }
+            }
+          }
+          // Unclosed or nested `[` at line start (or non-code `[` at line start): force full-width `［`
+          if (before.trim().length === 0) {
+            out += '［';
+            idx++;
+            continue;
+          }
+        }
+      }
+      out += s[idx];
+      idx++;
+    }
+    s = out;
+
+    // 2. Final ironclad guarantee: a translated dialogue line in `.txt` MUST NEVER start with `[`
+    if (/^\s*\[/.test(s)) {
+      s = s.replace(/^(\s*)\[/, '$1［');
+    }
+
+    // 3. Guard accidental leading comment/command symbols when original did not start with them
+    if (!origStartedWithDirective && /^\s*(?:\/\/|#|;|@|\*|<|\/\*)/.test(s)) {
+      s = s.replace(/^(\s*)/, '$1\u3000');
+    }
+
+    return s;
+  };
+
+  if (translated.includes('\n') || translated.includes('\r')) {
+    return translated.split(/\r?\n/).map(sanitizeSingleLine).join(eol);
+  }
+  return sanitizeSingleLine(translated);
+}
+
+function encodeExtraDocText(
+  outStr: string,
+  encoding: 'utf8' | 'utf16le' | 'shift_jis',
+  hasBom: boolean,
+): Buffer {
+  if (encoding === 'utf16le') {
+    return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(outStr, 'utf16le')]);
+  }
+  return hasBom
+    ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(outStr, 'utf8')])
+    : Buffer.from(outStr, 'utf8');
+}
+
 function visitCsvDocument(
   filePath: string,
   buf: Buffer,
@@ -451,23 +541,31 @@ function visitCsvDocument(
   for (let r = startRow; r < rows.length; r++) {
     const row = rows[r];
     if (!row || row.length === 0) continue;
-    // Skip comment lines (e.g. // comment or # comment)
+    // Skip comment lines and ExternMessage `[MessageID]` section header lines
     const firstTrim = (row[0] || '').trim();
-    if (firstTrim.startsWith('//') || firstTrim.startsWith('#')) continue;
+    if (
+      firstTrim.startsWith('//') ||
+      firstTrim.startsWith('#') ||
+      firstTrim.startsWith('[') ||
+      firstTrim.startsWith('<')
+    ) {
+      continue;
+    }
 
     for (let c = 0; c < row.length; c++) {
       const colHeader = headerRow[c] || '';
       if (colHeader && isDangerousKeyName(colHeader)) continue;
-      // In multi-column CSVs, column 0 is almost always the lookup ID (`\TX[id]` / `\TERM[id]`).
+      // In multi-column CSVs, column 0 is almost always the lookup ID (`\TX[id]` / `\TERM[id]` / `MessageID`).
       // Only translate column 0 if header explicitly marks it as a text column.
       if (c === 0 && row.length >= 2 && !(colHeader && isSafeTextKeyName(colHeader))) {
         continue;
       }
       const val = row[c];
+      if (c === 0 && val.trim().startsWith('[')) continue;
       if (!isSafeExtraTextValue(val)) continue;
       const next = visitor(val, classifyExtraText(val));
       if (next !== null && next !== val) {
-        row[c] = next;
+        row[c] = c === 0 ? sanitizeExtraTxtTranslatedLine(val, next, decoded.eol) : next;
         changed = true;
       }
     }
@@ -476,13 +574,7 @@ function visitCsvDocument(
   if (!changed) return { modified: false };
   const trailingNewline = decoded.text.endsWith('\n') || decoded.text.endsWith('\r');
   const outStr = serializeDelimitedTable(rows, delimiter, decoded.eol, trailingNewline);
-  if (decoded.encoding === 'utf16le') {
-    return { modified: true, serialized: Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(outStr, 'utf16le')]) };
-  }
-  const outBuf = decoded.hasBom
-    ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(outStr, 'utf8')])
-    : Buffer.from(outStr, 'utf8');
-  return { modified: true, serialized: outBuf };
+  return { modified: true, serialized: encodeExtraDocText(outStr, decoded.encoding, decoded.hasBom) };
 }
 
 function visitTxtDocument(
@@ -492,19 +584,36 @@ function visitTxtDocument(
   const decoded = decodeExtraDocBuffer(buf);
   const lines = decoded.text.split(/\r?\n/);
   let changed = false;
+  let inBlockComment = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const trimmed = line.trim();
     if (!trimmed) continue;
-    // Skip comments, labels, command directives, pure tag lines, and key=value config entries
+
+    if (inBlockComment) {
+      if (trimmed.includes('*/')) {
+        inBlockComment = false;
+      }
+      continue;
+    }
+    if (trimmed.startsWith('/*')) {
+      if (!trimmed.includes('*/')) {
+        inBlockComment = true;
+      }
+      continue;
+    }
+
+    // Skip comments, labels, command directives, ExternMessage `[MessageID]` headers (even with trailing comments),
+    // `<tag>` headers, and key=value config entries
     if (
       trimmed.startsWith('//') ||
       trimmed.startsWith('#') ||
       trimmed.startsWith(';') ||
       trimmed.startsWith('@') ||
       trimmed.startsWith('*') ||
-      /^[<\[].*[>\]]$/.test(trimmed) ||
+      trimmed.startsWith('[') ||
+      trimmed.startsWith('<') ||
       /^[A-Za-z0-9_.-]+\s*[:=]\s*/.test(trimmed)
     ) {
       continue;
@@ -512,22 +621,140 @@ function visitTxtDocument(
     if (!isSafeExtraTextValue(trimmed)) continue;
     const next = visitor(trimmed, classifyExtraText(trimmed));
     if (next !== null && next !== trimmed) {
-      const lead = line.slice(0, line.indexOf(trimmed));
-      const trail = line.slice(line.indexOf(trimmed) + trimmed.length);
-      lines[i] = lead + next + trail;
-      changed = true;
+      const safeNext = sanitizeExtraTxtTranslatedLine(trimmed, next, decoded.eol);
+      if (safeNext !== trimmed) {
+        const lead = line.slice(0, line.indexOf(trimmed));
+        const trail = line.slice(line.indexOf(trimmed) + trimmed.length);
+        lines[i] = lead + safeNext + trail;
+        changed = true;
+      }
     }
   }
 
   if (!changed) return { modified: false };
   const outStr = lines.join(decoded.eol);
-  if (decoded.encoding === 'utf16le') {
-    return { modified: true, serialized: Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(outStr, 'utf16le')]) };
+  return { modified: true, serialized: encodeExtraDocText(outStr, decoded.encoding, decoded.hasBom) };
+}
+
+/**
+ * Self-heals an already-patched `.txt` external message file (e.g. `ExternMessage.js`) by comparing
+ * against its pristine backup in `<webRoot>/faptool_extra_backup/<relPath>`:
+ * - Restores any original `[MessageID]` / `<tag>` header lines verbatim if they were ever mutated.
+ * - Converts any rogue leading `[` / non-control-code `[...]` on translated dialogue lines into safe `【...】` / `［`.
+ * Returns true if the file on disk was repaired.
+ */
+export function healMutatedExtraTxtIfNeeded(webRoot: string, absTxtPath: string): boolean {
+  try {
+    const normWeb = path.resolve(webRoot);
+    const resolved = path.resolve(absTxtPath);
+    if (!resolved.startsWith(normWeb + path.sep)) return false;
+    const relPath = path.relative(normWeb, resolved).replace(/\\/g, '/');
+    const bakPath = getExtraBackupPath(normWeb, relPath);
+    if (!fs.existsSync(bakPath) || !fs.statSync(bakPath).isFile()) return false;
+
+    const origDecoded = decodeExtraDocBuffer(fs.readFileSync(bakPath));
+    const curDecoded = decodeExtraDocBuffer(fs.readFileSync(resolved));
+    const origLines = origDecoded.text.split(/\r?\n/);
+    const curLines = curDecoded.text.split(/\r?\n/);
+    let healed = false;
+
+    if (origLines.length === curLines.length) {
+      for (let i = 0; i < curLines.length; i++) {
+        const oTrim = origLines[i].trim();
+        const cTrim = curLines[i].trim();
+        if (oTrim.startsWith('[') || oTrim.startsWith('<')) {
+          if (curLines[i] !== origLines[i]) {
+            curLines[i] = origLines[i];
+            healed = true;
+          }
+          continue;
+        }
+        if (curLines[i] !== origLines[i] && cTrim.includes('[')) {
+          const fixed = sanitizeExtraTxtTranslatedLine(origLines[i], curLines[i], curDecoded.eol);
+          if (fixed !== curLines[i]) {
+            curLines[i] = fixed;
+            healed = true;
+          }
+        }
+      }
+    } else {
+      const origHeaders = new Set(
+        origLines
+          .map((l) => l.trim())
+          .filter((t) => t.startsWith('[') || t.startsWith('<')),
+      );
+      for (let i = 0; i < curLines.length; i++) {
+        const cTrim = curLines[i].trim();
+        if (cTrim.startsWith('[') && !origHeaders.has(cTrim)) {
+          const fixed = sanitizeExtraTxtTranslatedLine('', curLines[i], curDecoded.eol);
+          if (fixed !== curLines[i]) {
+            curLines[i] = fixed;
+            healed = true;
+          }
+        }
+      }
+    }
+
+    if (!healed) return false;
+    const outBuf = encodeExtraDocText(curLines.join(curDecoded.eol), curDecoded.encoding, curDecoded.hasBom);
+    const tmpPath = `${resolved}.heal.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpPath, outBuf);
+    fs.renameSync(tmpPath, resolved);
+    return true;
+  } catch {
+    return false;
   }
-  const outBuf = decoded.hasBom
-    ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(outStr, 'utf8')])
-    : Buffer.from(outStr, 'utf8');
-  return { modified: true, serialized: outBuf };
+}
+
+/**
+ * Self-heals an already-patched custom `.json` file by restoring any dangerous identifier fields
+ * (such as camelCase `MessageID` / `messageId`) verbatim from its pristine backup.
+ */
+export function healMutatedExtraJsonIfNeeded(webRoot: string, absJsonPath: string): boolean {
+  try {
+    const normWeb = path.resolve(webRoot);
+    const resolved = path.resolve(absJsonPath);
+    if (!resolved.startsWith(normWeb + path.sep)) return false;
+    const relPath = path.relative(normWeb, resolved).replace(/\\/g, '/');
+    const bakPath = getExtraBackupPath(normWeb, relPath);
+    if (!fs.existsSync(bakPath) || !fs.statSync(bakPath).isFile()) return false;
+
+    const orig = JSON.parse(decodeExtraDocBuffer(fs.readFileSync(bakPath)).text);
+    const cur = JSON.parse(decodeExtraDocBuffer(fs.readFileSync(resolved)).text);
+    let healed = false;
+
+    const syncDangerous = (oNode: unknown, cNode: unknown, depth = 0) => {
+      if (depth > 14 || !oNode || !cNode || typeof oNode !== 'object' || typeof cNode !== 'object') return;
+      if (Array.isArray(oNode) && Array.isArray(cNode)) {
+        const len = Math.min(oNode.length, cNode.length);
+        for (let i = 0; i < len; i++) syncDangerous(oNode[i], cNode[i], depth + 1);
+        return;
+      }
+      if (!Array.isArray(oNode) && !Array.isArray(cNode)) {
+        const oRec = oNode as Record<string, unknown>;
+        const cRec = cNode as Record<string, unknown>;
+        for (const k of Object.keys(oRec)) {
+          if (isDangerousKeyName(k)) {
+            if (typeof oRec[k] === 'string' && cRec[k] !== oRec[k]) {
+              cRec[k] = oRec[k];
+              healed = true;
+            }
+          } else if (k in cRec) {
+            syncDangerous(oRec[k], cRec[k], depth + 1);
+          }
+        }
+      }
+    };
+
+    syncDangerous(orig, cur, 0);
+    if (!healed) return false;
+    const tmpPath = `${resolved}.heal.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(cur, null, 2), 'utf8');
+    fs.renameSync(tmpPath, resolved);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

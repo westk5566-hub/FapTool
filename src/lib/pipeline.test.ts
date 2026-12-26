@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.4 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.5 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.4');
-  assert.equal(APP_VERSION, '3.0.4');
+  assert.equal(pkg.version, '3.0.5');
+  assert.equal(APP_VERSION, '3.0.5');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.4/m, 'README.md must include a v3.0.4 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.4-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.5/m, 'README.md must include a v3.0.5 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.5-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -10640,6 +10640,135 @@ test('KiriKiri speaker name extraction, strict glossary enforcement across all K
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('ExternMessage.js crash fix: [MessageID] header & camelCase MessageID protection, .txt bracket sanitization, and self-healing of already-patched files', async () => {
+  const {
+    extractRpgmExtraDocEntries,
+    patchRpgmExtraDocs,
+    healMutatedExtraTxtIfNeeded,
+    healMutatedExtraJsonIfNeeded,
+    isDangerousKeyName,
+  } = await import('./rpgmExtraDocs');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-externmsg-'));
+  try {
+    const dataDir = path.join(tmpRoot, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'System.json'), JSON.stringify({ gameTitle: 'ExternMsgDemo' }), 'utf8');
+
+    // 1. Case-sensitive camelCase dangerous key check (blocks MessageID/messageId without false-positiving word/field)
+    assert.equal(isDangerousKeyName('MessageID'), true);
+    assert.equal(isDangerousKeyName('messageId'), true);
+    assert.equal(isDangerousKeyName('textId'), true);
+    assert.equal(isDangerousKeyName('word'), false);
+    assert.equal(isDangerousKeyName('field'), false);
+
+    // 2. ExternMessage.txt with [MessageID] headers (including Japanese ID + trailing comment), /* block comments */, and dialogue with \C[2]...\C[0]
+    const externTxt = [
+      '/* コメントブロック',
+      '   ここは無視される',
+      '*/',
+      '[イベント_01] // 導入イベント',
+      '【注意】\\C[2]危険です！\\C[0]',
+      '【ミラ】「\\N[1]、行くよ！」',
+      '[イベント_02]',
+      '宝箱を見つけた！',
+      '',
+    ].join('\r\n');
+    const txtPath = path.join(dataDir, 'ExternMessage.txt');
+    fs.writeFileSync(txtPath, externTxt, 'utf8');
+
+    // Custom JSON with camelCase MessageID
+    const customJsonPath = path.join(dataDir, 'CustomMsgs.json');
+    fs.writeFileSync(
+      customJsonPath,
+      JSON.stringify([{ MessageID: 'プロローグ_01', text: '迷宮へようこそ' }], null, 2),
+      'utf8',
+    );
+
+    // Extraction MUST skip [イベント_01] // 導入イベント, [イベント_02], block comments, and MessageID!
+    const extracted = extractRpgmExtraDocEntries(tmpRoot, dataDir);
+    const extractedSet = new Set(extracted.map((e) => e.text));
+    assert.equal(extractedSet.has('[イベント_01] // 導入イベント'), false, 'Header with trailing comment must NEVER be extracted');
+    assert.equal(extractedSet.has('[イベント_02]'), false, 'Header [MessageID] must NEVER be extracted');
+    assert.equal(extractedSet.has('プロローグ_01'), false, 'camelCase MessageID must NEVER be extracted');
+    assert.equal(extractedSet.has('ここは無視される'), false, 'Block comment line must NEVER be extracted');
+    assert.ok(extractedSet.has('【注意】\\C[2]危険です！\\C[0]'));
+    assert.ok(extractedSet.has('【ミラ】「\\N[1]、行くよ！」'));
+    assert.ok(extractedSet.has('迷宮へようこそ'));
+
+    // Patch with AI translations that mistakenly use half-width `[注意]` / `[米菈]` (which previously crashed ExternMessage.js:283!)
+    patchRpgmExtraDocs(tmpRoot, dataDir, {
+      '【注意】\\C[2]危険です！\\C[0]': '[注意]\\C[2]很危險！\\C[0]',
+      '【ミラ】「\\N[1]、行くよ！」': '[米菈]「\\N[1]，出發吧！」',
+      '宝箱を見つけた！': '發現了 [聖劍]！',
+      迷宮へようこそ: '歡迎來到迷宮',
+    });
+
+    const patchedTxt = fs.readFileSync(txtPath, 'utf8');
+    assert.ok(patchedTxt.includes('[イベント_01] // 導入イベント'), 'Original [MessageID] header MUST stay intact');
+    assert.ok(patchedTxt.includes('【注意】\\C[2]很危險！\\C[0]'), 'Leading [注意] must become 【注意】 while preserving \\C[2]...\\C[0]');
+    assert.ok(patchedTxt.includes('【米菈】「\\N[1]，出發吧！」'), 'Leading [米菈] must become 【米菈】 while preserving \\N[1]');
+    assert.ok(patchedTxt.includes('發現了 【聖劍】！'), 'Non-control-code [聖劍] must become 【聖劍】');
+
+    // Simulate ExternMessage.js Object.setup() parser: MUST NOT throw "Do not use '[',']' in MessageID."!
+    const simulateExternMessageSetup = (raw: string) => {
+      const map: Record<string, string[]> = {};
+      let curId = '';
+      for (const ln of raw.split(/\r?\n/)) {
+        const t = ln.trim();
+        if (t.startsWith('[')) {
+          const clean = t.replace(/\s*\/\/.*$/, '').trim();
+          const id = clean.slice(1, -1);
+          if (id.includes('[') || id.includes(']')) {
+            throw new Error("ExternalMessage: Do not use '[',']' in MessageID.");
+          }
+          curId = id;
+          map[curId] = [];
+        } else if (curId && t) {
+          map[curId].push(t);
+        }
+      }
+      return map;
+    };
+    const parsedMap = simulateExternMessageSetup(patchedTxt);
+    assert.deepEqual(parsedMap['イベント_01'], ['【注意】\\C[2]很危險！\\C[0]', '【米菈】「\\N[1]，出發吧！」']);
+    assert.deepEqual(parsedMap['イベント_02'], ['發現了 【聖劍】！']);
+
+    // 3. Simulate an already-corrupted v3.0.4 patched file on disk -> healMutatedExtraTxtIfNeeded & healMutatedExtraJsonIfNeeded MUST repair it!
+    const brokenTxt = [
+      '/* コメントブロック',
+      '   ここは無視される',
+      '*/',
+      '[事件_01] // [導入]',
+      '[注意]\\C[2]很危險！\\C[0]',
+      '[米菈]「\\N[1]，出發吧！」',
+      '[イベント_02]',
+      '發現了寶箱！',
+      '',
+    ].join('\r\n');
+    fs.writeFileSync(txtPath, brokenTxt, 'utf8');
+    assert.throws(() => simulateExternMessageSetup(fs.readFileSync(txtPath, 'utf8')), /Do not use '\[','\]' in MessageID/);
+    assert.equal(healMutatedExtraTxtIfNeeded(tmpRoot, txtPath), true);
+    const healedMap = simulateExternMessageSetup(fs.readFileSync(txtPath, 'utf8'));
+    assert.ok('イベント_01' in healedMap, 'Mutated header [事件_01] // [導入] must be restored to [イベント_01]');
+    assert.deepEqual(healedMap['イベント_01'], ['【注意】\\C[2]很危險！\\C[0]', '【米菈】「\\N[1]，出發吧！」']);
+
+    // Simulate corrupted camelCase MessageID in custom JSON on disk -> healMutatedExtraJsonIfNeeded MUST restore it!
+    fs.writeFileSync(
+      customJsonPath,
+      JSON.stringify([{ MessageID: '[序章_01]', text: '歡迎來到迷宮' }], null, 2),
+      'utf8',
+    );
+    assert.equal(healMutatedExtraJsonIfNeeded(tmpRoot, customJsonPath), true);
+    const healedJson = JSON.parse(fs.readFileSync(customJsonPath, 'utf8'));
+    assert.equal(healedJson[0].MessageID, 'プロローグ_01');
+    assert.equal(healedJson[0].text, '歡迎來到迷宮');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 
 
 

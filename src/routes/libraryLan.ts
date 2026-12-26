@@ -34,6 +34,7 @@ import {
 } from '../lib/pluginsConfig';
 import { renderQolPluginJs } from '../lib/qolPlugin';
 import { isDesktopRemoteStreamEngine, type RemoteInputEvent } from '../lib/remoteDesktopStream';
+import { healMutatedExtraJsonIfNeeded, healMutatedExtraTxtIfNeeded } from '../lib/rpgmExtraDocs';
 import { detectRpgmEngine, findDataDir, hasBackupDir } from '../lib/rpgmParser';
 import {
   backupUniversalSaves,
@@ -980,6 +981,23 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
     if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
       res.status(404).send('File not found');
       return;
+    }
+
+    if (/\.txt$/i.test(relRaw)) {
+      try {
+        healMutatedExtraTxtIfNeeded(normalizedRoot, target);
+      } catch {
+        // Non-fatal
+      }
+      res.setHeader('Cache-Control', 'no-store');
+    } else if (/\.(?:csv|tsv)$/i.test(relRaw)) {
+      res.setHeader('Cache-Control', 'no-store');
+    } else if (/\.json$/i.test(relRaw)) {
+      try {
+        healMutatedExtraJsonIfNeeded(normalizedRoot, target);
+      } catch {
+        // Non-fatal
+      }
     }
 
     if (/^js\/plugins\/.+\.js$/i.test(relRaw)) {
