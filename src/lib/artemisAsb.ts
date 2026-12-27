@@ -364,6 +364,7 @@ export function processArtemisAsbBuffer(
   speakers: string[];
   patchedBuffer: Buffer;
   replaced: number;
+  detectedEncoding?: 'utf8' | 'shift_jis';
 } {
   const parsed = parseArtemisAsb(buf);
   if (!parsed) {
@@ -592,6 +593,86 @@ export function processArtemisAsbBuffer(
     speakers: Array.from(speakersSet),
     patchedBuffer: mode === 'patch' && replaced > 0 ? buildArtemisAsbBuffer(items) : buf,
     replaced,
+    detectedEncoding: parsed.encoding,
+  };
+}
+
+/**
+ * Re-encodes a Shift-JIS (CP932) Artemis `.asb` / `.iet` buffer into UTF-8 while keeping
+ * `items.length` and every command/attribute structurally identical. Returns `changed: false`
+ * if the binary was already UTF-8.
+ */
+export function transcodeArtemisAsbToUtf8(buf: Buffer): { changed: boolean; buffer: Buffer } {
+  const parsed = parseArtemisAsb(buf);
+  if (!parsed || parsed.encoding !== 'shift_jis') {
+    return { changed: false, buffer: buf };
+  }
+  return { changed: true, buffer: buildArtemisAsbBuffer(parsed.items) };
+}
+
+/**
+ * Scales font `size` / `fontsize` / `linespace` attributes inside an Artemis `.asb` / `.iet`
+ * binary (e.g. `system/msg.iet`, `system/font.iet`, or scenario inline `[font size="26"]`)
+ * and optionally replaces Japanese font faces with `tcFontFace`, without altering `items.length`.
+ */
+export function patchArtemisAsbFontAndScale(
+  buf: Buffer,
+  options: { fontScalePct?: number; tcFontFace?: string; forceUtf8?: boolean } = {},
+): { changed: boolean; buffer: Buffer; scaledCount: number } {
+  const parsed = parseArtemisAsb(buf);
+  if (!parsed) return { changed: false, buffer: buf, scaledCount: 0 };
+
+  const scalePct = Math.max(75, Math.min(180, Math.round(options.fontScalePct ?? 100)));
+  const factor = scalePct / 100;
+  const tcFace = options.tcFontFace || '';
+  const jpFaceRe = /(?:gothic|mincho|meiryo|yugoth|msgoth|ゴシック|明朝|メイリオ)/i;
+  let scaledCount = 0;
+  let mutated = Boolean(options.forceUtf8 && parsed.encoding === 'shift_jis');
+
+  for (const item of parsed.items) {
+    if (item.kind !== 'command') continue;
+    const cmdLow = item.name.toLowerCase();
+    const isFontCmd = /^(?:font|deffont|textfont|mw_font|msg_font|text|msg|mw|log|backlog|name|sel|select|choice)$/.test(
+      cmdLow,
+    );
+    if (!isFontCmd) continue;
+
+    for (let idx = 0; idx < item.attrs.length; idx++) {
+      const [k, v] = item.attrs[idx];
+      const kl = k.toLowerCase();
+      if (
+        scalePct !== 100 &&
+        (kl === 'size' ||
+          kl === 'fontsize' ||
+          kl === 'font_size' ||
+          kl === 'spacemiddle' ||
+          kl === 'linespace' ||
+          kl === 'lineheight')
+      ) {
+        const num = Number.parseFloat(v);
+        if (Number.isFinite(num) && num >= 8 && num <= 96) {
+          const next = Math.max(10, Math.min(120, Math.round(num * factor)));
+          if (next !== Math.round(num)) {
+            item.attrs[idx] = [k, String(next)];
+            scaledCount++;
+            mutated = true;
+          }
+        }
+      } else if (
+        tcFace &&
+        (kl === 'face' || kl === 'font' || kl === 'fontname') &&
+        jpFaceRe.test(v)
+      ) {
+        item.attrs[idx] = [k, tcFace];
+        mutated = true;
+      }
+    }
+  }
+
+  return {
+    changed: mutated,
+    buffer: mutated ? buildArtemisAsbBuffer(parsed.items) : buf,
+    scaledCount,
   };
 }
 

@@ -534,6 +534,11 @@ export interface KiriKiriOverrideTjsOptions {
    * evaluated KAG3 speaker names (`[emb exp="f.name"]`, `[ch text="..."]`, `MessageLayer.drawText`) also obey the glossary.
    */
   nameGlossary?: Record<string, string>;
+  /**
+   * Dialogue & UI font size scale percentage (75–180, default 100). Designed for mobile remote play
+   * (e.g. 125%–140% enlarges text & proportional line spacing; F9 cycles live in-game).
+   */
+  fontScalePct?: number;
 }
 
 const KIRIKIRI_GALLERY_FILE_RE =
@@ -1582,8 +1587,10 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
     );
   }
 
+  const clampedFontScale = Math.max(75, Math.min(180, Math.round(options.fontScalePct ?? 100)));
+
   return [
-    '// FapTool Traditional Chinese Font, AutoPath Priority, CG Unlock (F8) & Locale Compatibility Override (UTF-16LE BOM)',
+    '// FapTool Traditional Chinese Font, AutoPath Priority, Font Scale (F9), CG Unlock (F8) & Locale Compatibility Override (UTF-16LE BOM)',
     '// 100% Pure TJS2 (no JS-only closures or lowercase typeof) — safe for KiriKiri2 / KiriKiri-Z / KAG3 / custom engines.',
     'try {',
     ...autoPathLines,
@@ -1591,10 +1598,21 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
     ...cgUnlockLines,
     '  if (typeof global.__ft_tcFont == "undefined") {',
     '    global.__ft_tcFont = "Microsoft JhengHei";',
+    `    global.__ft_fontScalePct = ${clampedFontScale};`,
+    '    global.__ft_f9PrevDown = 0;',
+    '    global.__ft_lastFontTick = 0;',
     '    global.__ft_fontsApplied = 0;',
     '    global.__ft_bootStartTick = (typeof System != "undefined" && typeof System.getTickCount != "undefined") ? System.getTickCount() : 0;',
+    '    global.__ft_scaleInt = function(val, minV, maxV) {',
+    '      var pct = (typeof global.__ft_fontScalePct == "Integer" || typeof global.__ft_fontScalePct == "Real") ? global.__ft_fontScalePct : 100;',
+    '      var out = Math.round(val * pct / 100.0);',
+    '      if (out < minV) out = minV;',
+    '      if (out > maxV) out = maxV;',
+    '      return out;',
+    '    };',
     '    global.__ft_applyLayerFontList = function(layers) {',
     '      if (layers === void || layers === null || typeof layers != "Object") return;',
+    '      var pct = global.__ft_fontScalePct;',
     '      for (var i = 0; i < layers.count; i++) {',
     '        try {',
     '          var ml = layers[i];',
@@ -1605,14 +1623,93 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
     '            try { if (typeof ml.font.unmapPrerenderedFont != "undefined") ml.font.unmapPrerenderedFont(); } catch (e) {}',
     '            ml.font.face = global.__ft_tcFont;',
     '          }',
+    '          if (typeof ml.defaultFontSize != "undefined" && (typeof ml.defaultFontSize == "Integer" || typeof ml.defaultFontSize == "Real") && ml.defaultFontSize >= 10) {',
+    '            if (typeof ml.__ft_baseFontSize == "undefined") ml.__ft_baseFontSize = ml.defaultFontSize;',
+    '            if (pct != 100 || ml.defaultFontSize != ml.__ft_baseFontSize) {',
+    '              var nextSz = global.__ft_scaleInt(ml.__ft_baseFontSize, 12, 72);',
+    '              ml.defaultFontSize = nextSz;',
+    '              if (typeof ml.userFontSize != "undefined") ml.userFontSize = nextSz;',
+    '              if (typeof ml.fontSize != "undefined") ml.fontSize = nextSz;',
+    '              if (typeof ml.font != "undefined" && ml.font !== void && ml.font !== null) ml.font.height = nextSz;',
+    '            }',
+    '          } else if (typeof ml.font != "undefined" && ml.font !== void && ml.font !== null && (typeof ml.font.height == "Integer" || typeof ml.font.height == "Real") && ml.font.height >= 10) {',
+    '            if (typeof ml.__ft_baseFontHeight == "undefined") ml.__ft_baseFontHeight = ml.font.height;',
+    '            if (pct != 100 || ml.font.height != ml.__ft_baseFontHeight) {',
+    '              ml.font.height = global.__ft_scaleInt(ml.__ft_baseFontHeight, 12, 72);',
+    '            }',
+    '          }',
+    '          if (typeof ml.defaultLineSpacing != "undefined" && (typeof ml.defaultLineSpacing == "Integer" || typeof ml.defaultLineSpacing == "Real") && ml.defaultLineSpacing >= 0) {',
+    '            if (typeof ml.__ft_baseLineSpacing == "undefined") ml.__ft_baseLineSpacing = ml.defaultLineSpacing;',
+    '            if (pct != 100 || ml.defaultLineSpacing != ml.__ft_baseLineSpacing) {',
+    '              ml.defaultLineSpacing = global.__ft_scaleInt(ml.__ft_baseLineSpacing, 2, 48);',
+    '            }',
+    '          }',
+    '          if (typeof ml.defaultLineSize != "undefined" && (typeof ml.defaultLineSize == "Integer" || typeof ml.defaultLineSize == "Real") && ml.defaultLineSize > 0) {',
+    '            if (typeof ml.__ft_baseLineSize == "undefined") ml.__ft_baseLineSize = ml.defaultLineSize;',
+    '            if (pct != 100 || ml.defaultLineSize != ml.__ft_baseLineSize) {',
+    '              ml.defaultLineSize = global.__ft_scaleInt(ml.__ft_baseLineSize, 14, 96);',
+    '            }',
+    '          }',
     '        } catch (e) {}',
     '      }',
+    '    };',
+    '    global.__ft_hookFontSizeTags = function(k) {',
+    '      try {',
+    '        if (k === void || k === null || typeof k.tagHandlers == "undefined" || k.tagHandlers === void || k.tagHandlers === null) return;',
+    '        if (typeof k.__ft_fontTagHooked != "undefined" && k.__ft_fontTagHooked == 1) return;',
+    '        k.__ft_fontTagHooked = 1;',
+    '        var th = k.tagHandlers;',
+    '        if (typeof th.font != "undefined" && th.font !== void) {',
+    '          global.__ft_origTagFont = th.font;',
+    '          th.font = function(elm) {',
+    '            if (elm !== void && elm !== null) {',
+    '              var ne = %[];',
+    '              var ep = [];',
+    '              ep.assign(elm);',
+    '              for (var ei = 0; ei < ep.count; ei += 2) ne[ep[ei]] = ep[ei + 1];',
+    '              if (ne.face !== void && typeof ne.face == "String" && ne.face != "" && ne.face != "default" && ne.face != "user") {',
+    '                ne.face = global.__ft_tcFont;',
+    '              }',
+    '              if (global.__ft_fontScalePct != 100 && ne.size !== void && ne.size != "default") {',
+    '                var szNum = +ne.size;',
+    '                if (szNum >= 10 && szNum <= 72) ne.size = "" + global.__ft_scaleInt(szNum, 12, 72);',
+    '              }',
+    '              return global.__ft_origTagFont(ne);',
+    '            }',
+    '            return global.__ft_origTagFont(elm);',
+    '          };',
+    '        }',
+    '        if (typeof th.deffont != "undefined" && th.deffont !== void) {',
+    '          global.__ft_origTagDefFont = th.deffont;',
+    '          th.deffont = function(elm) {',
+    '            if (elm !== void && elm !== null) {',
+    '              var ne = %[];',
+    '              var ep = [];',
+    '              ep.assign(elm);',
+    '              for (var ei = 0; ei < ep.count; ei += 2) ne[ep[ei]] = ep[ei + 1];',
+    '              if (ne.face !== void && typeof ne.face == "String" && ne.face != "") ne.face = global.__ft_tcFont;',
+    '              if (global.__ft_fontScalePct != 100 && ne.size !== void && ne.size != "default") {',
+    '                var szNum = +ne.size;',
+    '                if (szNum >= 10 && szNum <= 72) ne.size = "" + global.__ft_scaleInt(szNum, 12, 72);',
+    '              }',
+    '              return global.__ft_origTagDefFont(ne);',
+    '            }',
+    '            return global.__ft_origTagDefFont(elm);',
+    '          };',
+    '        }',
+    '      } catch (e) {}',
     '    };',
     '    global.__ft_applyKagTcFonts = function() {',
     '      if (!(typeof global.kag != "undefined" && global.kag !== void && global.kag !== null && typeof global.kag == "Object")) return false;',
     '      var k = global.kag;',
     '      if (typeof k.chDefaultFace != "undefined") k.chDefaultFace = global.__ft_tcFont;',
     '      if (typeof k.defaultFace != "undefined") k.defaultFace = global.__ft_tcFont;',
+    '      if (typeof k.chDefaultSize != "undefined" && (typeof k.chDefaultSize == "Integer" || typeof k.chDefaultSize == "Real") && k.chDefaultSize >= 10) {',
+    '        if (typeof k.__ft_baseChDefaultSize == "undefined") k.__ft_baseChDefaultSize = k.chDefaultSize;',
+    '        if (global.__ft_fontScalePct != 100 || k.chDefaultSize != k.__ft_baseChDefaultSize) {',
+    '          k.chDefaultSize = global.__ft_scaleInt(k.__ft_baseChDefaultSize, 12, 72);',
+    '        }',
+    '      }',
     '      if (typeof k.fore != "undefined" && k.fore !== void && k.fore !== null && typeof k.fore.messages != "undefined") {',
     '        global.__ft_applyLayerFontList(k.fore.messages);',
     '      } else {',
@@ -1626,12 +1723,41 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
     '          if (typeof k.historyLayer.fontName != "undefined") k.historyLayer.fontName = global.__ft_tcFont;',
     '          if (typeof k.historyLayer.font != "undefined" && k.historyLayer.font !== void && k.historyLayer.font !== null) {',
     '            k.historyLayer.font.face = global.__ft_tcFont;',
+    '            if (typeof k.historyLayer.__ft_baseFontH == "undefined" && (typeof k.historyLayer.fontHeight == "Integer" || typeof k.historyLayer.fontHeight == "Real") && k.historyLayer.fontHeight >= 10) {',
+    '              k.historyLayer.__ft_baseFontH = k.historyLayer.fontHeight;',
+    '            }',
+    '            if (typeof k.historyLayer.__ft_baseFontH != "undefined" && (global.__ft_fontScalePct != 100 || k.historyLayer.fontHeight != k.historyLayer.__ft_baseFontH)) {',
+    '              var nh = global.__ft_scaleInt(k.historyLayer.__ft_baseFontH, 12, 56);',
+    '              k.historyLayer.fontHeight = nh;',
+    '              k.historyLayer.font.height = nh;',
+    '            }',
     '          }',
     '        } catch (e) {}',
     '      }',
+    '      try { global.__ft_hookFontSizeTags(k); } catch (e) {}',
     '      try { if (typeof global.__ft_hookNameGlossary != "undefined") global.__ft_hookNameGlossary(k); } catch (e) {}',
     '      global.__ft_fontsApplied = 1;',
     '      return true;',
+    '    };',
+    '    global.__ft_cycleFontScale = function() {',
+    '      if (typeof System != "undefined" && typeof System.getTickCount != "undefined") {',
+    '        var nowT = System.getTickCount();',
+    '        if (global.__ft_lastFontTick > 0 && (nowT - global.__ft_lastFontTick) < 300 && nowT >= global.__ft_lastFontTick) return;',
+    '        global.__ft_lastFontTick = nowT;',
+    '      }',
+    '      var presets = [100, 115, 125, 140, 155];',
+    '      var nextPct = 125;',
+    '      for (var pi = 0; pi < presets.count; pi++) {',
+    '        if (global.__ft_fontScalePct < presets[pi]) { nextPct = presets[pi]; break; }',
+    '        if (pi == presets.count - 1) nextPct = presets[0];',
+    '      }',
+    '      global.__ft_fontScalePct = nextPct;',
+    '      try { global.__ft_applyKagTcFonts(); } catch (e) {}',
+    '      try {',
+    '        if (typeof global.__ft_showToast != "undefined") {',
+    '          global.__ft_showToast("FapTool: 對話字體大小已切換為 " + nextPct + "%（下一句生效，按 F9 循環切換）", nextPct == 100);',
+    '        }',
+    '      } catch (e) {}',
     '    };',
     '  }',
     '  try { global.__ft_applyKagTcFonts(); } catch (e) {}',
@@ -1660,12 +1786,23 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
           '            global.__ft_toggleKiriKiriCgUnlock();',
           '          }',
           '          global.__ft_f8PrevDown = f8Down;',
+          '          var f9Down = (activeOk && System.getKeyState(0x78)) ? 1 : 0;',
+          '          if (f9Down == 1 && global.__ft_f9PrevDown == 0) {',
+          '            global.__ft_cycleFontScale();',
+          '          }',
+          '          global.__ft_f9PrevDown = f9Down;',
           '        } catch (e) {}',
           '      }',
         ]
       : [
-          '      if (global.__ft_fontsApplied == 1 || (now > 0 && (now - global.__ft_bootStartTick) >= 30000)) {',
-          '        try { System.removeContinuousHandler(global.__ft_continuousTick); } catch (e) {}',
+          '      if (typeof System.getKeyState != "undefined") {',
+          '        try {',
+          '          var f9Down = System.getKeyState(0x78) ? 1 : 0;',
+          '          if (f9Down == 1 && global.__ft_f9PrevDown == 0) {',
+          '            global.__ft_cycleFontScale();',
+          '          }',
+          '          global.__ft_f9PrevDown = f9Down;',
+          '        } catch (e) {}',
           '      }',
         ]),
     '    };',
@@ -2663,6 +2800,183 @@ export interface ArtemisQolLuaOptions {
   enableCgUnlock?: boolean;
   cgFlags?: ArtemisCgFlagSpec[];
   nameGlossary?: Record<string, string>;
+  /** Dialogue & UI font scale percentage (75–180, default 100). */
+  fontScalePct?: number;
+  /** Optional relative path to bundled Traditional Chinese font inside archive (e.g. `font/faptool_tc.otf`). */
+  tcFontRelPath?: string;
+}
+
+/**
+ * Ensures Artemis `system.ini` declares `CHARSET = UTF-8` under `[WINDOWS]` (and updates any
+ * legacy `CHARSET = Shift_JIS` / `SJIS` / `CP932` entry to `UTF-8`) while preserving all other
+ * platform sections, resolution settings, and comments. Always returns UTF-8 without BOM.
+ */
+export function patchArtemisSystemIni(rawIni: string): { patched: string; changed: boolean } {
+  const cleaned = rawIni.replace(/^\uFEFF/, '');
+  const eol = cleaned.includes('\r\n') ? '\r\n' : '\n';
+
+  if (!cleaned.trim()) {
+    return {
+      patched: `[WINDOWS]${eol}CHARSET = UTF-8${eol}`,
+      changed: true,
+    };
+  }
+
+  const lines = cleaned.split(/\r?\n/);
+  let currentSection = '';
+  let hasWindowsSection = false;
+  let windowsHasCharset = false;
+  let windowsSectionEndIdx = -1;
+  let changed = rawIni.startsWith('\uFEFF');
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    const secMatch = /^\[([^\]]+)\]/.exec(trimmed);
+    if (secMatch) {
+      if (currentSection === 'WINDOWS' && windowsSectionEndIdx < 0) {
+        windowsSectionEndIdx = i;
+      }
+      currentSection = secMatch[1].trim().toUpperCase();
+      if (currentSection === 'WINDOWS') {
+        hasWindowsSection = true;
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith(';') || trimmed.startsWith('#') || trimmed.startsWith('//')) {
+      continue;
+    }
+
+    const kvMatch = /^(\s*CHARSET\s*=\s*)([^;#\r\n]*)(.*)$/i.exec(line);
+    if (kvMatch) {
+      const curVal = kvMatch[2].trim();
+      if (currentSection === 'WINDOWS') windowsHasCharset = true;
+      if (curVal.toUpperCase() !== 'UTF-8') {
+        lines[i] = `${kvMatch[1]}UTF-8${kvMatch[3]}`;
+        changed = true;
+      }
+    }
+  }
+
+  if (currentSection === 'WINDOWS' && windowsSectionEndIdx < 0) {
+    windowsSectionEndIdx = lines.length;
+  }
+
+  if (!hasWindowsSection) {
+    while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
+    lines.push('', '[WINDOWS]', 'CHARSET = UTF-8', '');
+    changed = true;
+  } else if (!windowsHasCharset) {
+    let insertAt = windowsSectionEndIdx >= 0 ? windowsSectionEndIdx : lines.length;
+    while (insertAt > 0 && lines[insertAt - 1].trim() === '') insertAt--;
+    lines.splice(insertAt, 0, 'CHARSET = UTF-8');
+    changed = true;
+  }
+
+  return {
+    patched: lines.join(eol),
+    changed,
+  };
+}
+
+const ARTEMIS_JP_FONT_FACE_RE =
+  /(?:ms\s*p?\s*(?:gothic|mincho|ui\s*gothic)|msgothic|msmincho|meiryo|yu\s*(?:gothic|mincho)|yugoth|hiragino|kozuka|fot-[a-z0-9_-]+|source\s*han\s*(?:sans|serif)\s*jp|noto\s*(?:sans|serif)\s*(?:jp|cjk\s*jp)|ipa\s*p?\s*(?:gothic|mincho)|vl\s*gothic|motoya|migmix|mplus|ＭＳ\s*Ｐ?(?:ゴシック|明朝)|メイリオ|游(?:ゴシック|明朝)|ヒラギノ|小塚|源ノ(?:角|明))/i;
+
+/**
+ * Patches Artemis `.tbl` / `.lua` UI & font tables (such as `system/table/list_windows.tbl` and
+ * `list_windows_ja.tbl`) to:
+ * 1. Replace Japanese-only font faces (`MS Gothic`, `Meiryo`, `Yu Gothic`, `FOT-Rodin`, etc.)
+ *    with a Traditional Chinese font face (`Microsoft JhengHei`) or bundled TC font file path.
+ * 2. Scale dialogue/backlog/name font sizes (`size`, `fontsize`, `spacemiddle`, `linespace`, `lineheight`)
+ *    proportionally when `fontScalePct !== 100` (for comfortable mobile remote play).
+ */
+export function patchArtemisTableFontAndScale(
+  rawText: string,
+  options: {
+    fontScalePct?: number;
+    tcFontFace?: string;
+    tcFontRelPath?: string;
+    isFontTableFile?: boolean;
+  } = {},
+): { patched: string; changed: boolean; scaledCount: number; fontReplaced: number } {
+  const scalePct = Math.max(75, Math.min(180, Math.round(options.fontScalePct ?? 100)));
+  const factor = scalePct / 100;
+  const tcFace = options.tcFontFace || 'Microsoft JhengHei';
+  const tcRelPath = options.tcFontRelPath || '';
+  let fontReplaced = 0;
+  let scaledCount = 0;
+
+  let out = rawText;
+
+  // 1. Replace Japanese system font names inside font/face/ttf/otf string literals
+  out = out.replace(
+    /(\b(?:face|font|fontname|font_name|font\d+|ttf|otf)\s*=\s*)(["'])([^"'\r\n]+)\2/gi,
+    (full, prefix: string, quote: string, val: string) => {
+      const trimmed = val.trim();
+      if (!trimmed) return full;
+      // Preserve relative .ttf/.otf paths if we already replaced those exact files inside root.pfs,
+      // UNLESS tcFontRelPath was explicitly provided for a fallback replacement
+      if (/\.(?:ttf|otf|ttc)$/i.test(trimmed)) {
+        if (tcRelPath && trimmed.toLowerCase() !== tcRelPath.toLowerCase()) {
+          fontReplaced++;
+          return `${prefix}${quote}${tcRelPath}${quote}`;
+        }
+        return full;
+      }
+      if (ARTEMIS_JP_FONT_FACE_RE.test(trimmed)) {
+        fontReplaced++;
+        return `${prefix}${quote}${tcFace}${quote}`;
+      }
+      return full;
+    },
+  );
+
+  // Also catch Lua-table / CSV positional font face strings in font tables (`{"font01", "ＭＳ ゴシック"}`)
+  if (options.isFontTableFile) {
+    out = out.replace(/(["'])([^"'\r\n]{2,64})\1/g, (full, quote: string, val: string) => {
+      if (/\.(?:ttf|otf|ttc)$/i.test(val.trim())) return full;
+      if (ARTEMIS_JP_FONT_FACE_RE.test(val)) {
+        fontReplaced++;
+        return `${quote}${tcFace}${quote}`;
+      }
+      return full;
+    });
+  }
+
+  // 2. Scale font size & line spacing attributes when fontScalePct !== 100
+  if (scalePct !== 100) {
+    out = out.replace(
+      /(\b(?:size|fontsize|font_size|spacemiddle|linespace|line_space|lineheight|line_height)\s*=\s*)(["']?)(\d{1,3})\2(?=\s*[,}\r\n;]|$)/gi,
+      (full, prefix: string, quote: string, numStr: string) => {
+        const keyLower = prefix.toLowerCase();
+        const orig = Number.parseInt(numStr, 10);
+        if (!Number.isFinite(orig)) return full;
+        const isLineSpace =
+          keyLower.includes('space') || keyLower.includes('lineheight') || keyLower.includes('line_height');
+        // Avoid scaling screen/window dimensions or ruby=0 (hidden furigana)
+        if (isLineSpace) {
+          if (orig < 2 || orig > 72) return full;
+          const next = Math.max(2, Math.min(96, Math.round(orig * factor)));
+          if (next === orig) return full;
+          scaledCount++;
+          return `${prefix}${quote}${next}${quote}`;
+        }
+        if (orig < 10 || orig > 72) return full;
+        const next = Math.max(12, Math.min(96, Math.round(orig * factor)));
+        if (next === orig) return full;
+        scaledCount++;
+        return `${prefix}${quote}${next}${quote}`;
+      },
+    );
+  }
+
+  return {
+    patched: out,
+    changed: out !== rawText,
+    scaledCount,
+    fontReplaced,
+  };
 }
 
 const ARTEMIS_CG_FORBIDDEN_KEY_RE =
@@ -2844,14 +3158,19 @@ export function buildArtemisQolLuaHook(options: ArtemisQolLuaOptions = {}): stri
       : `{"${f.table}","${escapeLuaString(f.key)}"}`,
   );
 
+  const clampedScale = Math.max(75, Math.min(180, Math.round(options.fontScalePct ?? 100)));
+  const tcFontRel = options.tcFontRelPath ? escapeLuaString(options.tcFontRelPath) : '';
+
   const lines: string[] = [
     ARTEMIS_FAPTOOL_LUA_MARKER,
     'pcall(function()',
     '  if _G.__ft_artemis_hook_loaded then return end',
     '  _G.__ft_artemis_hook_loaded = true',
     '',
-    '  -- 1. Traditional Chinese Font Override (Microsoft JhengHei / Noto Sans TC / PMingLiU)',
+    '  -- 1. Traditional Chinese Font Override & Mobile Remote-Play Font Size Scale',
     '  local FT_TC_FONT = "Microsoft JhengHei"',
+    `  local FT_TC_FONT_FILE = "${tcFontRel}"`,
+    `  local FT_FONT_SCALE = ${(clampedScale / 100).toFixed(2)}`,
     '  local function ft_is_jp_font(f)',
     '    if type(f) ~= "string" or f == "" then return false end',
     '    local low = string.lower(f)',
@@ -2860,18 +3179,42 @@ export function buildArtemisQolLuaHook(options: ArtemisQolLuaOptions = {}): stri
     '      or string.find(low, "meiryo", 1, true) ~= nil',
     '      or string.find(low, "yugoth", 1, true) ~= nil',
     '      or string.find(low, "msgoth", 1, true) ~= nil',
+    '      or string.find(low, "rodin", 1, true) ~= nil',
+    '      or string.find(low, "hiragino", 1, true) ~= nil',
+    '      or string.find(low, "kozuka", 1, true) ~= nil',
+    '      or string.find(low, "fot-", 1, true) ~= nil',
+    '      or string.find(low, "ipa", 1, true) ~= nil',
     '      or string.find(f, "ゴシック", 1, true) ~= nil',
     '      or string.find(f, "明朝", 1, true) ~= nil',
     '      or string.find(f, "メイリオ", 1, true) ~= nil',
+    '      or string.find(f, "ヒラギノ", 1, true) ~= nil',
+    '  end',
+    '  local function ft_scale_sz(val, minV, maxV)',
+    '    if FT_FONT_SCALE == 1 then return val end',
+    '    local n = tonumber(val)',
+    '    if not n or n < minV or n > maxV then return val end',
+    '    local out = math.floor(n * FT_FONT_SCALE + 0.5)',
+    '    if out < 12 then out = 12 end',
+    '    if out > 96 then out = 96 end',
+    '    return type(val) == "string" and tostring(out) or out',
     '  end',
     '  local function ft_patch_font_table(tbl, depth)',
     '    if type(tbl) ~= "table" or (depth or 0) > 3 then return end',
     '    for k, v in pairs(tbl) do',
-    '      if type(v) == "string" and (k == "face" or k == "font" or k == "name" or k == "fontname" or k == "ttf") then',
-    '        if ft_is_jp_font(v) then tbl[k] = FT_TC_FONT end',
+    '      local kl = type(k) == "string" and string.lower(k) or ""',
+    '      if type(v) == "string" and (kl == "face" or kl == "font" or kl == "name" or kl == "fontname" or kl == "ttf" or kl == "otf") then',
+    '        local lowv = string.lower(v)',
+    '        if (string.sub(lowv, -4) == ".ttf" or string.sub(lowv, -4) == ".otf") then',
+    '          if FT_TC_FONT_FILE ~= "" and lowv ~= string.lower(FT_TC_FONT_FILE) then tbl[k] = FT_TC_FONT_FILE end',
+    '        elseif ft_is_jp_font(v) then',
+    '          tbl[k] = FT_TC_FONT',
+    '        end',
+    '      elseif FT_FONT_SCALE ~= 1 and (kl == "size" or kl == "fontsize" or kl == "font_size") then',
+    '        tbl[k] = ft_scale_sz(v, 10, 72)',
+    '      elseif FT_FONT_SCALE ~= 1 and (kl == "spacemiddle" or kl == "linespace" or kl == "lineheight") then',
+    '        tbl[k] = ft_scale_sz(v, 2, 72)',
     '      elseif type(v) == "table" then',
-    '        local kl = type(k) == "string" and string.lower(k) or ""',
-    '        if kl == "font" or kl == "fonts" or kl == "message" or kl == "mw" or kl == "name" or kl == "ui" or kl == "text" then',
+    '        if kl == "font" or kl == "fonts" or kl == "message" or kl == "mw" or kl == "name" or kl == "ui" or kl == "text" or kl == "adv" or kl == "backlog" then',
     '          ft_patch_font_table(v, (depth or 0) + 1)',
     '        end',
     '      end',
@@ -2880,7 +3223,32 @@ export function buildArtemisQolLuaHook(options: ArtemisQolLuaOptions = {}): stri
     '  pcall(function() if type(_G.init) == "table" then ft_patch_font_table(_G.init, 0) end end)',
     '  pcall(function() if type(_G.conf) == "table" then ft_patch_font_table(_G.conf, 0) end end)',
     '  pcall(function() if type(_G.font) == "table" then ft_patch_font_table(_G.font, 0) end end)',
-    '  pcall(function() if type(_G.csv) == "table" and type(_G.csv.font) == "table" then ft_patch_font_table(_G.csv.font, 0) end end)',
+    '  pcall(function() if type(_G.csv) == "table" then ft_patch_font_table(_G.csv, 0) end end)',
+    '  pcall(function()',
+    '    if type(_G.get_font_face) == "function" and not _G.__ft_orig_get_font_face then',
+    '      local origFace = _G.get_font_face',
+    '      _G.__ft_orig_get_font_face = origFace',
+    '      _G.get_font_face = function(a, b)',
+    '        local r = origFace(a, b)',
+    '        if type(r) == "string" and ft_is_jp_font(r) then return FT_TC_FONT end',
+    '        return r',
+    '      end',
+    '    end',
+    '  end)',
+    '  pcall(function()',
+    '    if type(_G.e) == "table" and type(_G.e.tag) == "function" and not _G.__ft_orig_e_tag then',
+    '      local origTag = _G.e.tag',
+    '      _G.__ft_orig_e_tag = origTag',
+    '      _G.e.tag = function(self, tbl)',
+    '        if type(tbl) == "table" and tbl[1] == "font" then',
+    '          if type(tbl.face) == "string" and ft_is_jp_font(tbl.face) then tbl.face = FT_TC_FONT end',
+    '          if FT_FONT_SCALE ~= 1 and tbl.size ~= nil then tbl.size = ft_scale_sz(tbl.size, 10, 72) end',
+    '          if FT_FONT_SCALE ~= 1 and tbl.linespace ~= nil then tbl.linespace = ft_scale_sz(tbl.linespace, 2, 72) end',
+    '        end',
+    '        return origTag(self, tbl)',
+    '      end',
+    '    end',
+    '  end)',
   ];
 
   if (glossaryPairs.length > 0) {

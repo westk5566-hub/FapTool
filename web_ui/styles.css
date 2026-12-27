@@ -2546,4 +2546,78 @@
     .log-toolbar .seg-btn { min-height: 32px; padding: 4px 10px; }
   }
 
+  /* ---- ADV Remote-Play Font Size Scale Card ---- */
+  .adv-font-scale-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+    padding: 10px 11px;
+    border-radius: var(--radius-sm);
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+  }
+  .adv-font-scale-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .adv-font-scale-val {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text);
+    padding: 1px 7px;
+    border-radius: 5px;
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    font-variant-numeric: tabular-nums;
+  }
+  .adv-font-scale-val.is-scaled {
+    color: #fda4af;
+    border-color: rgba(225, 29, 72, 0.45);
+    background: rgba(225, 29, 72, 0.12);
+  }
+  .adv-font-slider {
+    width: 100%;
+    height: 6px;
+    margin: 2px 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+    background: transparent;
+    border: none;
+    padding: 0;
+  }
+  .adv-font-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .adv-font-preset-btn {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 4px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 140ms var(--ease), color 140ms var(--ease), background-color 140ms var(--ease);
+  }
+  .adv-font-preset-btn:hover {
+    color: var(--text);
+    border-color: var(--border-strong);
+    background: #232a3b;
+  }
+  .adv-font-preset-btn.active {
+    color: #fff;
+    border-color: rgba(225, 29, 72, 0.65);
+    background: rgba(225, 29, 72, 0.24);
+  }
+
 

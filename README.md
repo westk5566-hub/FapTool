@@ -1,4 +1,4 @@
-# FapTool v3.0.8
+# FapTool v3.0.9
 
 專為 **RPG Maker MV / MZ**、**WOLF RPG** 與 **ADV 視覺小說／拔作（KiriKiri / XP3、Artemis / PFS、TyranoScript、Ren'Py）** 打造的繁體中文 AI 翻譯工作台、安全外掛與跨裝置遠端遊玩工具（Windows x64 免安裝隨身版）。
 
@@ -6,7 +6,7 @@
 
 ## 快速開始（Windows 免安裝版）
 
-1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.8-win-x64-portable.zip`**。
+1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.9-win-x64-portable.zip`**。
 2. 解壓至任意資料夾（例如 `D:\Tools\FapTool\`），雙擊 **`FapTool.exe`** 啟動。
 3. 所有設定、API Key 與翻譯快取皆保存在同目錄 `./data/`，不寫入系統登錄檔。
 
@@ -29,12 +29,13 @@
 ## 外掛快捷鍵速查
 
 - **RPG Maker MV / MZ**：`Ins` 穿牆、`F6` 智慧倍速（僅人物移動與戰鬥加速，文字全情境瞬間顯示）、`F7` 回想室傳送／返回、`F8` 安全全開關／CG 切換與還原、`F9` 無敵、`F10` 戰鬥秒勝、`F11` 滿血加錢。
-- **KiriKiri／Artemis**：`F8`（或手機 `Q` 選單「安全全開 CG／回想」）一鍵切換全開／精確還原原存檔，不更動音量與系統設定。
+- **KiriKiri／Artemis**：`F8`（或手機 `Q` 選單「安全全開 CG／回想」）一鍵切換全開／精確還原原存檔，不更動音量與系統設定；**KiriKiri 另支援 `F9` 遊戲內即時切換遠端字體大小（100%～155%）**。
 
 ---
 
 ## 更新重點
 
+- **v3.0.9**：徹底修復 **Artemis Engine（如《PRISON_ACADEMIA／監獄アカデミア》）寫回繁體中文後遊戲內顯示亂碼**問題：寫回時自動於補丁封包與遊戲根目錄鎖定 `system.ini` 為無 BOM **`[WINDOWS] CHARSET = UTF-8`**、自動將封包內未翻譯的 Shift-JIS `.asb`／`.iet`／`.tbl`／`.lua` 系統檔無損轉碼為 UTF-8、自動替換內嵌日文字型（`font/*.ttf`／`*.otf`）為繁體思源黑體（含本機繁體系統字型備援），並同步覆寫 `list_windows*.tbl` 與執行期 Lua 字型表；**新增手機遠端遊玩專用「ADV 遠端字體大小」調整功能（80%～160% 滑桿＋原尺寸／115%／手機推薦 125%／大字 140%／超大 155% 一鍵預設，按遊戲獨立記憶）**，完整涵蓋 **KiriKiri（支援寫回預設＋遊戲內按 `F9` 即時循環切換字體大小）、Artemis（`.tbl`／`.iet`／Lua 同步縮放）、TyranoScript（`Config.tjs` 冪等縮放）與 Ren'Py（自動產生 `z_faptool_font_scale.rpy`）**，所有更動皆可一鍵還原。
 - **v3.0.8**：修復 **Artemis Engine 早期商業作（如 2017 年《PRISON_ACADEMIA／監獄アカデミア》）掃描到 4 個 `root.pfs` 封包卻顯示 0 句待翻譯文本**問題：新增完整 **`.asb`／`.iet` 二進位劇本引擎（`ASB\0\0` 格式）** 與 **`.txt`／`.art`／`.scr` 純文字劇本解析器**（補齊 2015–2018 年 Artemis 作品非 `.ast` 的所有劇本格式），採用**零位移原地更新**保留全部 `items.length` 與 `\x0bindex` 條件跳轉指標絕不當機；比照 KiriKiri 強制依術語表鎖定人物姓名（保留 `"0"` 角色語音 ID 並寫入 `"1"` 顯示譯名）、合併 `print`／`ruby`／`rt` 完整對話句子、翻譯選項與歷史紀錄、支援 `.asb` 掃描 CG／回想旗標與直出繁體小說 PDF；同步擴充 `pf4`／`pf5`／`pf9` 封包版本支援並於掃描橫幅與日誌顯示封包內實際劇本格式與副檔名診斷。
 - **v3.0.7**：新增 **Artemis Engine（如 `PRISON_ACADEMIA` 等 `root.pfs`／`root.pfs.000`～`002` 商業 ADV 作品）比照 KiriKiri 的完整一條龍支援**（零記憶體佔用直讀 `pf8` SHA-1 XOR／`pf6`／`pf2` 多卷封包並自動依掛載優先權合併覆寫；升級 `.ast` Lua 劇本解析器支援多段對話、`ruby`／`rt2` 標籤保護、選項、`savetitle`、人物姓名 `name = { "原ID", "顯示名" }` 與**術語表強制人物姓名鎖定**；寫回時無損生成下一個遞增補丁封包如 `root.pfs.003` 絕不改動原始 GB 級封包，同步注入 Lua 5.1 **繁體字型覆寫＋執行期術語表人名掛載＋`F8` 安全全開 CG／場景／動畫回想外掛**與免轉區啟動檔；同步支援 `.pfs` 直出小說 PDF、根目錄 `autosave.dat`／`saveg.dat`／`system.dat` 存檔備份與一鍵還原）。
 - **v3.0.6**：徹底根治 **RPG Maker MV/MZ `ExternMessage.js`（`into-vision` CSV 外部訊息插件）啟動新遊戲時 `Do not use '[',']' in MessageID.` 崩潰與 Shift-JIS 亂碼**（修正日文複合 ID 欄名如 `メッセージID` 誤判翻譯第 0 欄、全面防護 `ExternMessage.csv` 內引號 `"`／`\"`／尾端反斜線 `\` 與意外換行造成的 `CsvImportor` 引號錯位、新增 `.csv`／`.tsv` 伺服器即時自癒，並於網頁遊玩與單機選單插件加入非破壞執行期防護：自動將已寫回 UTF-8 的 CSV 編碼由 `shift_jis` 升級為 `utf-8`、強化 `CsvImportor.parseFromCSV` 防死循環與錯位、並為 `$externMessage.setup` 加上 FailSafe 安全復原）；同步修復 **Windows 唯讀字型檔覆寫 `EPERM: operation not permitted, copyfile` 略過警告**。

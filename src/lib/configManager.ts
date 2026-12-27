@@ -34,6 +34,7 @@ export interface AppConfig {
   fallback_model: string;
   auto_replace_font: boolean;
   custom_font_path: string;
+  adv_font_scale: number;
   install_qol_plugin: boolean;
   scan_plugins_js: boolean;
   scan_plugins_default_migrated?: boolean;
@@ -75,6 +76,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   fallback_model: 'deepseek-chat',
   auto_replace_font: true,
   custom_font_path: '',
+  adv_font_scale: 100,
   install_qol_plugin: true,
   scan_plugins_js: true,
   scan_plugins_default_migrated: true,
@@ -100,6 +102,7 @@ const PER_GAME_KEYS: Array<keyof AppConfig> = [
   'glossary_raw',
   'target_lang',
   'wrap_width',
+  'adv_font_scale',
   'scan_plugins_js',
 ];
 

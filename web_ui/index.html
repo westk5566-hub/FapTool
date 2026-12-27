@@ -287,6 +287,22 @@
               </label>
             </div>
 
+            <div class="adv-font-scale-card" id="adv-font-scale-card">
+              <div class="adv-font-scale-head">
+                <label class="field-label" for="adv_font_scale" style="margin:0" data-tip="調整 KiriKiri、Artemis、TyranoScript、Ren'Py 寫回後的對話字體大小，特別適合手機遠端串流遊玩（KiriKiri 遊戲內亦可按 F9 即時切換）">ADV 遠端字體大小</label>
+                <span class="adv-font-scale-val" id="adv_font_scale_val">100%</span>
+              </div>
+              <input type="range" id="adv_font_scale" class="adv-font-slider" min="80" max="160" step="5" value="100" oninput="onAdvFontScaleInput(this.value, false)" onchange="onAdvFontScaleInput(this.value, true)" />
+              <div class="adv-font-presets" role="group" aria-label="ADV 遠端字體快速預設">
+                <button type="button" class="adv-font-preset-btn active" data-scale="100" onclick="setAdvFontScale(100)">原尺寸</button>
+                <button type="button" class="adv-font-preset-btn" data-scale="115" onclick="setAdvFontScale(115)">微大 115%</button>
+                <button type="button" class="adv-font-preset-btn" data-scale="125" onclick="setAdvFontScale(125)">手機推薦 125%</button>
+                <button type="button" class="adv-font-preset-btn" data-scale="140" onclick="setAdvFontScale(140)">大字 140%</button>
+                <button type="button" class="adv-font-preset-btn" data-scale="155" onclick="setAdvFontScale(155)">超大 155%</button>
+              </div>
+              <div class="meta-line" style="font-size:11.5px">手機遠端遊玩推薦 125%～140%，寫回後生效（KiriKiri 內按 F9 可即時微調）</div>
+            </div>
+
             <details class="adv-group" style="margin-top:4px">
               <summary data-tip="指定本機 .ttf / .otf 字型，留空用思源黑體">自訂字型路徑</summary>
               <div class="adv-body">

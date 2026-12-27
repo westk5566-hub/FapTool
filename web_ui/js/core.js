@@ -22,7 +22,7 @@ const FIELDS = [
   "batch_size","concurrency","wrap_width","two_pass","polish_model","polish_reasoning_effort",
   "polish_api_base","polish_api_keys_raw",
   "fallback_api_base","fallback_api_keys_raw","fallback_model",
-  "auto_replace_font","custom_font_path","install_qol_plugin","scan_plugins_js","auto_glossary_on_translate","auto_export_novel_pdf",
+  "auto_replace_font","custom_font_path","adv_font_scale","install_qol_plugin","scan_plugins_js","auto_glossary_on_translate","auto_export_novel_pdf",
   "glossary_raw"
 ];
 
@@ -144,7 +144,7 @@ function collectConfig() {
     if (!el) continue;
     if (el.type === "checkbox") {
       obj[id] = el.checked;
-    } else if (el.type === "number") {
+    } else if (el.type === "number" || el.type === "range") {
       obj[id] = Number(el.value);
     } else if (el.value === CUSTOM_MODEL_SENTINEL) {
       const inp = document.getElementById(id + "_custom_input");
@@ -843,10 +843,48 @@ function applyConfig(cfg) {
   updatePolishApiBadge();
   updateFallbackStatusBadge();
   togglePolishRow();
+  syncAdvFontScaleUi(cfg.adv_font_scale !== undefined ? cfg.adv_font_scale : (document.getElementById("adv_font_scale")?.value || 100));
   updateExportLinks();
   updateClearDirBtn();
   updateGlossaryCount();
   updateWorkflowStepper();
+}
+
+function syncAdvFontScaleUi(rawVal) {
+  const n = Number(rawVal);
+  const clamped = Number.isFinite(n) ? Math.max(80, Math.min(160, Math.round(n))) : 100;
+  const slider = document.getElementById("adv_font_scale");
+  if (slider) slider.value = String(clamped);
+  const badge = document.getElementById("adv_font_scale_val");
+  if (badge) {
+    badge.textContent = `${clamped}%`;
+    badge.classList.toggle("is-scaled", clamped !== 100);
+  }
+  document.querySelectorAll(".adv-font-preset-btn").forEach((btn) => {
+    const presetVal = Number(btn.getAttribute("data-scale") || 100);
+    btn.classList.toggle("active", presetVal === clamped);
+  });
+}
+
+function onAdvFontScaleInput(val, persist = false) {
+  syncAdvFontScaleUi(val);
+  if (persist) {
+    const clamped = Number(document.getElementById("adv_font_scale")?.value || 100);
+    saveConfig()
+      .then(() => {
+        showToast(
+          clamped === 100
+            ? "ADV 遠端字體大小已重設為原尺寸 100%（重新寫回生效）"
+            : `ADV 遠端字體大小已設為 ${clamped}%（重新寫回生效）`,
+          "ok",
+        );
+      })
+      .catch(() => {});
+  }
+}
+
+function setAdvFontScale(pct) {
+  onAdvFontScaleInput(pct, true);
 }
 
 function togglePolishRow() {
@@ -1147,16 +1185,16 @@ const USAGE_GUIDE_CHAPTERS = [
         <div class="guide-card">
           <h4 class="guide-card-title">寫回附帶功能</h4>
           <ul class="guide-list">
-            <li><strong>自動字型 &amp; 選單插件</strong>：自動換繁體黑體防「口口」，並唯讀翻譯第三方插件選單不改原碼。</li>
+            <li><strong>自動字型 &amp; ADV 遠端放大</strong>：自動換繁體黑體防「口口」與亂碼；工作台可自訂 ADV 對話字體大小（手機遠端遊玩推薦 125%～140%），支援 KiriKiri、Artemis、TyranoScript 與 Ren'Py。</li>
             <li><strong>ADV 小說 PDF</strong>：支援自動整理章節、過濾日文與腳本指令，在遊戲資料夾輸出排版清晰的繁體小說 PDF。</li>
             <li><strong>匯出補丁／JSON</strong>：一鍵打包已寫回檔案，方便備份或分享。</li>
           </ul>
         </div>
         <div class="guide-card">
-          <h4 class="guide-card-title">KiriKiri 全開 CG（F8）</h4>
+          <h4 class="guide-card-title">ADV 遊戲內快捷鍵（F8／F9）</h4>
           <ul class="guide-list">
-            <li>寫回時自動掃描遊戲 CG／回想／通關旗標並注入 <code>Override.tjs</code>。</li>
-            <li>遊戲內按 <span class="guide-kbd">F8</span>（或手機 Q 選單）即可一鍵全開 CG／回想；<strong>再按一次完整還原</strong>原本進度。</li>
+            <li><span class="guide-kbd">F8</span>（KiriKiri／Artemis）：一鍵全開 CG／回想；<strong>再按一次完整還原</strong>原本進度。</li>
+            <li><span class="guide-kbd">F9</span>（KiriKiri）：遊戲中即時循環切換對話字體大小（100% → 115% → 125% → 140% → 155%），免重啟配合手機遠端閱讀。</li>
           </ul>
         </div>
       </div>
@@ -1240,7 +1278,7 @@ function openUsageGuideModal(chapterIdx = 0) {
   const ch = USAGE_GUIDE_CHAPTERS[safeIdx];
   const ver = (typeof UPDATE_STATE !== "undefined" && UPDATE_STATE && UPDATE_STATE.current_version)
     ? `v${UPDATE_STATE.current_version}`
-    : "v3.0.8";
+    : "v3.0.9";
 
   const navHtml = USAGE_GUIDE_CHAPTERS.map((c, idx) => `
     <button type="button" class="guide-tab ${idx === safeIdx ? "active" : ""}" data-guide-idx="${idx}" onclick="openUsageGuideModal(${idx})">${escapeHtml(c.tab)}</button>

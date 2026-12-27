@@ -519,7 +519,7 @@ async function scanGame() {
                   : "（封包索引格式可能為特殊加密變體）") +
                 `</div>`
               : "";
-            detail = `已載入 Artemis ${pfsInfo} · 寫回時將比照 KiriKiri 管線嚴格依術語表翻譯人物姓名與對話（支援 <code>.asb</code> 二進位、<code>.ast</code> 與 <code>.txt/.art</code> 劇本），無損打包為遞增補丁封包（如 <code>root.pfs.003</code>，絕不改動原始大型封包），並同步注入繁體字型覆寫、執行期術語表人名修正、<strong>F8 安全全開 CG／回想</strong>外掛與免轉區啟動檔（可於 <code>faptool_adv_backup</code> 一鍵還原）。${zeroDiag}`;
+            detail = `已載入 Artemis ${pfsInfo} · 寫回時將比照 KiriKiri 管線嚴格依術語表翻譯人物姓名與對話（支援 <code>.asb</code> 二進位、<code>.ast</code> 與 <code>.txt/.art</code> 劇本），無損打包為遞增補丁封包（如 <code>root.pfs.003</code>，絕不改動原始大型封包），並自動修正 <code>system.ini</code> UTF-8 編碼、替換內嵌繁體字型防亂碼、套用遠端字體縮放、注入執行期術語表人名修正與 <strong>F8 安全全開 CG／回想</strong>外掛（可於 <code>faptool_adv_backup</code> 一鍵還原）。${zeroDiag}`;
           }
           const novelPdfBtnHtml = d.cached_count > 0
             ? `<button type="button" class="btn btn-sm" id="btn-adv-banner-novel" onclick='exportNovelPdf(${jsAttr(d.game_dir)})' data-tip="立即將目前已翻譯的劇本依章節、角色與對話整理成繁體小說 PDF 並存入遊戲資料夾">輸出小說 PDF</button>`
@@ -729,8 +729,20 @@ async function patchGame() {
       parts.push(`已無損原地更新 KiriKiri 封包：${res.stats.xp3_patched_in_place.join(", ")}（確保自訂啟動腳本的商業作 100% 載入繁體劇本）。`);
     }
     if (res.stats.patch_xp3) parts.push(`已生成 KiriKiri 多路徑繁體補丁封包：${res.stats.patch_xp3}（UTF-16LE BOM 編碼）。`);
+    if (res.stats.patch_pfs) parts.push(`已無損生成 Artemis 遞增繁體補丁封包：${res.stats.patch_pfs}（原大型封包未改動）。`);
+    if (res.stats.artemis_system_ini_patched || res.stats.artemis_fonts_replaced > 0 || res.stats.artemis_shiftjis_transcoded > 0) {
+      const fixItems = [];
+      if (res.stats.artemis_system_ini_patched) fixItems.push("system.ini 已鎖定 UTF-8 編碼");
+      if (res.stats.artemis_fonts_replaced > 0) fixItems.push(`已替換 ${res.stats.artemis_fonts_replaced} 個內嵌繁體字型`);
+      if (res.stats.artemis_shiftjis_transcoded > 0) fixItems.push(`已轉碼 ${res.stats.artemis_shiftjis_transcoded} 個 Shift-JIS 系統檔`);
+      parts.push(`Artemis 中文防亂碼已套用（${fixItems.join("、")}）。`);
+    }
+    if (res.stats.font_scale_pct && res.stats.font_scale_pct !== 100) {
+      const f9Hint = res.stats.engine === "KiriKiri" ? "（遊戲內按 F9 亦可即時微調）" : "";
+      parts.push(`ADV 遠端字體大小已調整為 ${res.stats.font_scale_pct}%${f9Hint}。`);
+    }
     if (res.stats.override_tjs_applied) parts.push(`已自動注入 Override.tjs／afterinit.tjs／afterinit2.tjs 優先掛載與繁體字型覆寫（Microsoft JhengHei），防止商業作漏讀補丁或顯示口口亂碼。`);
-    if (res.stats.cg_unlock_enabled) parts.push(`已啟用 KiriKiri 安全全開 CG／回想（遊戲內按 F8 切換全開／再按 F8 精確還原，共綁定 ${res.stats.cg_flags_detected || 0} 項靜態旗標＋執行期動態解鎖）。`);
+    if (res.stats.cg_unlock_enabled) parts.push(`已啟用 ${res.stats.engine || "ADV"} 安全全開 CG／回想（遊戲內按 F8 切換全開／再按 F8 精確還原，共綁定 ${res.stats.cg_flags_detected || 0} 項靜態旗標＋執行期動態解鎖）。`);
     if (res.stats.tjs_locale_guards_patched > 0) parts.push(`已自動解除 ${res.stats.tjs_locale_guards_patched} 處 TJS 日文系統區碼檢查。`);
     if (res.stats.locale_launcher) {
       parts.push(`已建立免轉區啟動檔：${res.stats.locale_launcher}${res.stats.le_config ? `（含 ${res.stats.le_config}）` : ""}，可直接點上方「免轉區啟動」或雙擊該 .bat 開玩。`);

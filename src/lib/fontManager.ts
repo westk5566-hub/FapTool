@@ -89,6 +89,42 @@ export async function ensureNotoSansTc(
   );
 }
 
+/**
+ * Resolves a Traditional Chinese `.otf` / `.ttf` font file for ADV engines (Artemis bundled font
+ * replacement). Uses user's custom font or Noto Sans TC first, then falls back cleanly to standard
+ * Windows Traditional Chinese system fonts when offline so patching never fails.
+ */
+export async function resolveTcFontForAdv(
+  assetsDir: string,
+  customFontPath = '',
+): Promise<string | undefined> {
+  try {
+    return await ensureNotoSansTc(assetsDir, customFontPath);
+  } catch {
+    // Offline fallback: check standard Windows Traditional Chinese fonts (.ttf / .otf preferred over .ttc)
+    const winRoot = process.env.WINDIR || 'C:\\Windows';
+    const candidates = [
+      path.join(winRoot, 'Fonts', 'NotoSansTC-Regular.otf'),
+      path.join(winRoot, 'Fonts', 'NotoSansTC-Regular.ttf'),
+      path.join(winRoot, 'Fonts', 'kaiu.ttf'),
+      path.join(winRoot, 'Fonts', 'msjh.ttc'),
+      path.join(winRoot, 'Fonts', 'mingliu.ttc'),
+      '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
+      '/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc',
+    ];
+    for (const cand of candidates) {
+      try {
+        if (fs.existsSync(cand) && fs.statSync(cand).isFile() && fs.statSync(cand).size > 100_000) {
+          return cand;
+        }
+      } catch {
+        // try next
+      }
+    }
+    return undefined;
+  }
+}
+
 function safeOverwriteFile(src: string, dst: string): void {
   if (fs.existsSync(dst)) {
     try {

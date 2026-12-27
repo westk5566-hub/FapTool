@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.8 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.9 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.8');
-  assert.equal(APP_VERSION, '3.0.8');
+  assert.equal(pkg.version, '3.0.9');
+  assert.equal(APP_VERSION, '3.0.9');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.8/m, 'README.md must include a v3.0.8 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.8-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.9/m, 'README.md must include a v3.0.9 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.9-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -11531,6 +11531,254 @@ test('v3.0.8 Artemis Engine .asb binary + .txt/.art scripts inside root.pfs: zer
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('v3.0.9 Artemis Chinese mojibake fix (system.ini UTF-8, Shift-JIS transcoding, bundled TC font replacement) + cross-engine ADV mobile remote-play font scaling', async () => {
+  const { patchAdvGame, restoreAdvGame, needsAdvRepatch } = await import('./advParser');
+  const { parseArtemisAsb } = await import('./artemisAsb');
+  const { buildMergedArtemisPfsMap, extractPfsEntryBytes, writePfsArchive } = await import('./pfsArchive');
+  const { patchArtemisSystemIni, patchArtemisTableFontAndScale } = await import('./localeFixer');
+  const { DEFAULT_CONFIG, loadGameProfile, saveGameProfile } = await import('./configManager');
+
+  // 1. Unit check patchArtemisSystemIni: strips UTF-8 BOM, converts Shift_JIS -> UTF-8, adds [WINDOWS] if absent
+  const ini1 = patchArtemisSystemIni('\ufeff[GAME]\r\nTITLE = Test\r\n[WINDOWS]\r\nCHARSET = Shift_JIS\r\n');
+  assert.equal(ini1.changed, true);
+  assert.equal(ini1.patched.startsWith('\ufeff'), false);
+  assert.ok(ini1.patched.includes('CHARSET = UTF-8'));
+  assert.equal(/Shift_JIS/i.test(ini1.patched), false);
+
+  const ini2 = patchArtemisSystemIni('[GAME]\r\nWIDTH = 1280\r\n');
+  assert.equal(ini2.changed, true);
+  assert.ok(ini2.patched.includes('[WINDOWS]'));
+  assert.ok(ini2.patched.includes('CHARSET = UTF-8'));
+
+  // 2. Unit check patchArtemisTableFontAndScale: JP font face replacement & size/linespace scaling
+  const tblSample = `font = { face = "ＭＳ ゴシック", size = 24, spacemiddle = 8, width = 1280 }\n`;
+  const tblPatched = patchArtemisTableFontAndScale(tblSample, { fontScalePct: 125, isFontTableFile: true });
+  assert.equal(tblPatched.changed, true);
+  assert.ok(tblPatched.patched.includes('Microsoft JhengHei'));
+  assert.ok(tblPatched.patched.includes('size = 30'));
+  assert.ok(tblPatched.patched.includes('spacemiddle = 10'));
+  assert.ok(tblPatched.patched.includes('width = 1280'), 'Screen width must never be scaled');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-v309-adv-'));
+  try {
+    // Prepare mock Traditional Chinese font bytes
+    const mockTcFontPath = path.join(tmpDir, 'NotoSansTC-Regular.otf');
+    const mockTcFontBytes = Buffer.from('OTTO-MOCK-TRADITIONAL-CHINESE-FONT-BYTES-V309');
+    fs.writeFileSync(mockTcFontPath, mockTcFontBytes);
+
+    // 3. Artemis full end-to-end mojibake fix + 125% mobile font scaling + 1-click restore
+    const artDir = path.join(tmpDir, 'PRISON_ACADEMIA_TEST');
+    fs.mkdirSync(artDir, { recursive: true });
+    fs.writeFileSync(path.join(artDir, 'PRISON_ACADEMIA.exe'), Buffer.from('MZ\x90\x00'));
+
+    // Build a Shift-JIS encoded `.asb` script and an untouched Shift-JIS `system/msg.iet` with font size=24
+    // Shift-JIS bytes for `こんにちは` = 82 B1 82 F1 82 C9 82 BF 82 CD
+    const sjisHelloBuf = Buffer.from([0x82, 0xb1, 0x82, 0xf1, 0x82, 0xc9, 0x82, 0xbf, 0x82, 0xcd]);
+    const buildSjisAsb = (cmdName: string, attrs: Array<[string, Buffer]>): Buffer => {
+      const parts: Buffer[] = [Buffer.from([0x41, 0x53, 0x42, 0x00, 0x00])];
+      const pushU32 = (n: number) => {
+        const b = Buffer.alloc(4);
+        b.writeUInt32LE(n >>> 0, 0);
+        parts.push(b);
+      };
+      const pushRawStr = (raw: Buffer) => {
+        pushU32(raw.length);
+        parts.push(raw, Buffer.from([0x00]));
+      };
+      pushU32(1); // numItems = 1
+      pushU32(0); // type = 0 (command)
+      pushRawStr(Buffer.from(cmdName, 'ascii'));
+      pushU32(1); // lineNumber = 1
+      pushU32(attrs.length);
+      for (const [k, vBytes] of attrs) {
+        pushRawStr(Buffer.from(k, 'ascii'));
+        pushRawStr(vBytes);
+      }
+      return Buffer.concat(parts);
+    };
+
+    const sjisScenarioAsb = buildSjisAsb('print', [['data', sjisHelloBuf]]);
+    const sjisSystemMsgIet = buildSjisAsb('font', [
+      ['face', Buffer.from('MS Gothic', 'ascii')],
+      ['size', Buffer.from('24', 'ascii')],
+      ['linespace', Buffer.from('8', 'ascii')],
+      ['note', sjisHelloBuf],
+    ]);
+    const sjisLuaBuf = Buffer.concat([
+      Buffer.from('-- ', 'ascii'),
+      sjisHelloBuf,
+      Buffer.from('\ninit = { font = { face = "Meiryo", size = 24 } }\n', 'ascii'),
+    ]);
+
+    writePfsArchive(
+      path.join(artDir, 'root.pfs'),
+      [
+        { name: 'system.ini', data: Buffer.from('[WINDOWS]\r\nCHARSET = Shift_JIS\r\n', 'ascii') },
+        { name: 'font/msgothic_sub.otf', data: Buffer.from('OLD-JP-ONLY-FONT-BYTES') },
+        { name: 'system/table/list_windows.tbl', data: Buffer.from(tblSample, 'utf8') },
+        { name: 'system/msg.iet', data: sjisSystemMsgIet },
+        { name: 'system/extend/script.lua', data: sjisLuaBuf },
+        { name: 'script/01.asb', data: sjisScenarioAsb },
+      ],
+      'pf8',
+    );
+
+    const artStats = patchAdvGame(
+      artDir,
+      { 'こんにちは': '你好，歡迎來到監獄學園！' },
+      {
+        createBackup: true,
+        applyLocaleFix: true,
+        enableCgUnlock: true,
+        fontScalePct: 125,
+        tcFontPath: mockTcFontPath,
+      },
+    );
+
+    assert.equal(artStats.engine, 'Artemis');
+    assert.equal(artStats.patch_pfs, 'root.pfs.000');
+    assert.equal(artStats.artemis_system_ini_patched, true);
+    assert.equal(artStats.artemis_fonts_replaced, 1);
+    assert.equal(artStats.font_scale_pct, 125);
+    assert.ok((artStats.artemis_shiftjis_transcoded || 0) >= 1);
+    assert.equal(needsAdvRepatch(artDir), false);
+
+    // Loose root `system.ini` & `font/msgothic_sub.otf` must be written without BOM / with TC font bytes
+    const looseIniRaw = fs.readFileSync(path.join(artDir, 'system.ini'));
+    assert.equal(looseIniRaw[0] === 0xef && looseIniRaw[1] === 0xbb && looseIniRaw[2] === 0xbf, false, 'system.ini must NOT have UTF-8 BOM');
+    assert.ok(looseIniRaw.toString('utf8').includes('CHARSET = UTF-8'));
+    assert.deepEqual(fs.readFileSync(path.join(artDir, 'font', 'msgothic_sub.otf')), mockTcFontBytes);
+
+    // Verify merged PFS (`root.pfs` + `root.pfs.000`) has UTF-8 `system.ini`, TC font, scaled `.tbl`, UTF-8 scaled `system/msg.iet`, and Lua hook
+    const mergedArt = buildMergedArtemisPfsMap([
+      path.join(artDir, 'root.pfs'),
+      path.join(artDir, 'root.pfs.000'),
+    ]);
+    const pfsIniHit = mergedArt.merged.get('system.ini')!;
+    const pfsIniBytes = extractPfsEntryBytes(pfsIniHit.archivePath, pfsIniHit.entry, pfsIniHit.xorKey)!;
+    assert.ok(pfsIniBytes.toString('utf8').includes('CHARSET = UTF-8'));
+
+    const pfsFontHit = mergedArt.merged.get('font/msgothic_sub.otf')!;
+    const pfsFontBytes = extractPfsEntryBytes(pfsFontHit.archivePath, pfsFontHit.entry, pfsFontHit.xorKey)!;
+    assert.deepEqual(pfsFontBytes, mockTcFontBytes);
+
+    const pfsTblHit = mergedArt.merged.get('system/table/list_windows.tbl')!;
+    const pfsTblStr = extractPfsEntryBytes(pfsTblHit.archivePath, pfsTblHit.entry, pfsTblHit.xorKey)!.toString('utf8');
+    assert.ok(pfsTblStr.includes('Microsoft JhengHei'));
+    assert.ok(pfsTblStr.includes('size = 30'));
+
+    const pfsIetHit = mergedArt.merged.get('system/msg.iet')!;
+    const pfsIetBytes = extractPfsEntryBytes(pfsIetHit.archivePath, pfsIetHit.entry, pfsIetHit.xorKey)!;
+    const reparsedIet = parseArtemisAsb(pfsIetBytes)!;
+    assert.equal(reparsedIet.encoding, 'utf8', 'Untouched Shift-JIS system/msg.iet must be transcoded to UTF-8');
+    assert.equal(reparsedIet.items[0].kind, 'command');
+    if (reparsedIet.items[0].kind === 'command') {
+      const attrMap = new Map(reparsedIet.items[0].attrs);
+      assert.equal(attrMap.get('face'), 'Microsoft JhengHei');
+      assert.equal(attrMap.get('size'), '30');
+      assert.equal(attrMap.get('linespace'), '10');
+      assert.equal(attrMap.get('note'), 'こんにちは');
+    }
+
+    const pfsLuaHit = mergedArt.merged.get('system/extend/script.lua')!;
+    const pfsLuaStr = extractPfsEntryBytes(pfsLuaHit.archivePath, pfsLuaHit.entry, pfsLuaHit.xorKey)!.toString('utf8');
+    assert.ok(pfsLuaStr.includes('FT_FONT_SCALE = 1.25'));
+
+    // 1-click restore cleans up `root.pfs.000`, loose `system.ini`, and loose `font/msgothic_sub.otf`
+    const artRestored = restoreAdvGame(artDir);
+    assert.equal(artRestored.ok, true);
+    assert.equal(fs.existsSync(path.join(artDir, 'root.pfs.000')), false);
+    assert.equal(fs.existsSync(path.join(artDir, 'system.ini')), false);
+    assert.equal(fs.existsSync(path.join(artDir, 'font', 'msgothic_sub.otf')), false);
+    assert.equal(fs.existsSync(path.join(artDir, 'root.pfs')), true);
+
+    // 4. KiriKiri 140% mobile font scaling + F9 live hotkey in Override.tjs
+    const krDir = path.join(tmpDir, 'KiriKiriScaleTest');
+    fs.mkdirSync(path.join(krDir, 'scenario'), { recursive: true });
+    fs.writeFileSync(path.join(krDir, 'Game.exe'), Buffer.from('MZ\x90\x00'));
+    fs.writeFileSync(path.join(krDir, 'scenario', 'first.ks'), 'おはよう。[p]\n', 'utf8');
+
+    const krStats = patchAdvGame(
+      krDir,
+      { 'おはよう。': '早安。' },
+      { createBackup: true, applyLocaleFix: true, enableCgUnlock: true, fontScalePct: 140 },
+    );
+    assert.equal(krStats.font_scale_pct, 140);
+    const overrideRaw = fs.readFileSync(path.join(krDir, 'Override.tjs'));
+    const overrideText = overrideRaw.subarray(2).toString('utf16le');
+    assert.ok(overrideText.includes('global.__ft_fontScalePct = 140;'));
+    assert.ok(overrideText.includes('0x78'), 'Override.tjs must bind VK_F9 (0x78) for live font scaling');
+    assert.ok(overrideText.includes('__ft_cycleFontScale'));
+
+    // 5. TyranoScript idempotent Config.tjs font scaling + restore
+    const tyDir = path.join(tmpDir, 'TyranoScaleTest');
+    fs.mkdirSync(path.join(tyDir, 'tyrano'), { recursive: true });
+    fs.mkdirSync(path.join(tyDir, 'data', 'scenario'), { recursive: true });
+    fs.mkdirSync(path.join(tyDir, 'data', 'system'), { recursive: true });
+    fs.writeFileSync(path.join(tyDir, 'index.html'), '<title>TyranoTest</title>', 'utf8');
+    fs.writeFileSync(path.join(tyDir, 'data', 'scenario', 'scene1.ks'), 'テスト会話[p]\n', 'utf8');
+    fs.writeFileSync(
+      path.join(tyDir, 'data', 'system', 'Config.tjs'),
+      ';defaultFontSize = 24;\n;defaultLineSpacing = 8;\n',
+      'utf8',
+    );
+
+    const tyStats1 = patchAdvGame(tyDir, { 'テスト会話': '測試對話' }, { fontScalePct: 140 });
+    assert.equal(tyStats1.font_scale_pct, 140);
+    const tyCfg1 = fs.readFileSync(path.join(tyDir, 'data', 'system', 'Config.tjs'), 'utf8');
+    assert.ok(tyCfg1.includes(';defaultFontSize = 34;'));
+    assert.ok(tyCfg1.includes(';defaultLineSpacing = 11;'));
+
+    // Re-patching at 125% must scale from original 24/8 -> 30/10 (NEVER compound 34 * 1.25!)
+    patchAdvGame(tyDir, { 'テスト会話': '測試對話' }, { fontScalePct: 125 });
+    const tyCfg2 = fs.readFileSync(path.join(tyDir, 'data', 'system', 'Config.tjs'), 'utf8');
+    assert.ok(tyCfg2.includes(';defaultFontSize = 30;'));
+    assert.ok(tyCfg2.includes(';defaultLineSpacing = 10;'));
+
+    const tyRestored = restoreAdvGame(tyDir);
+    assert.equal(tyRestored.ok, true);
+    const tyCfgRestored = fs.readFileSync(path.join(tyDir, 'data', 'system', 'Config.tjs'), 'utf8');
+    assert.ok(tyCfgRestored.includes(';defaultFontSize = 24;'));
+
+    // 6. Ren'Py `game/z_faptool_font_scale.rpy` creation, reset at 100%, and clean restore
+    const rpDir = path.join(tmpDir, 'RenpyScaleTest');
+    fs.mkdirSync(path.join(rpDir, 'game'), { recursive: true });
+    fs.writeFileSync(path.join(rpDir, 'game', 'script.rpy'), 'label start:\n    "こんにちは"\n', 'utf8');
+
+    const rpStats = patchAdvGame(rpDir, { 'こんにちは': '你好' }, { fontScalePct: 140 });
+    assert.equal(rpStats.font_scale_pct, 140);
+    const rpScaleFile = path.join(rpDir, 'game', 'z_faptool_font_scale.rpy');
+    assert.equal(fs.existsSync(rpScaleFile), true);
+    assert.ok(fs.readFileSync(rpScaleFile, 'utf8').includes('_ft_scale = 1.40'));
+
+    patchAdvGame(rpDir, { 'こんにちは': '你好' }, { fontScalePct: 100 });
+    assert.equal(fs.existsSync(rpScaleFile), false, 'Resetting RenPy font scale to 100% must remove override .rpy');
+
+    patchAdvGame(rpDir, { 'こんにちは': '你好' }, { fontScalePct: 125 });
+    assert.equal(fs.existsSync(rpScaleFile), true);
+    const rpRestored = restoreAdvGame(rpDir);
+    assert.equal(rpRestored.ok, true);
+    assert.equal(fs.existsSync(rpScaleFile), false);
+
+    // 7. Config & per-game profile persistence + Web UI wiring & syntax verification
+    assert.equal(DEFAULT_CONFIG.adv_font_scale, 100);
+    saveGameProfile(krDir, { adv_font_scale: 135 });
+    const loadedProf = loadGameProfile(krDir);
+    assert.equal(loadedProf.adv_font_scale, 135);
+
+    const webUi = readModularWebUi();
+    assert.ok(webUi.combined.includes('id="adv_font_scale"'));
+    assert.ok(webUi.combined.includes('setAdvFontScale(125)'));
+    assert.ok(webUi.combined.includes('手機推薦 125%'));
+    for (const [fname, code] of webUi.jsFiles) {
+      assert.doesNotThrow(() => new Function(code), `Modular script ${fname} must compile cleanly`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 
 
 

@@ -591,6 +591,12 @@ a,button{display:inline-flex;align-items:center;justify-content:center;min-heigh
     if (body.remote_https_url !== undefined) {
       body.remote_https_url = normalizeRemoteHttpsUrl(String(body.remote_https_url || ''));
     }
+    if (body.adv_font_scale !== undefined) {
+      const parsedScale = Number(body.adv_font_scale);
+      body.adv_font_scale = Number.isFinite(parsedScale)
+        ? Math.max(75, Math.min(180, Math.round(parsedScale)))
+        : 100;
+    }
     return body;
   };
 

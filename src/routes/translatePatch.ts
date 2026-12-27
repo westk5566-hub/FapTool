@@ -18,7 +18,7 @@ import {
 } from '../lib/advParser';
 import { getCachePath } from '../lib/cache';
 import { type AppConfig, loadConfig, loadGameProfile, saveConfig } from '../lib/configManager';
-import { applyTcFont, ensureNotoSansTc, restoreTcFont } from '../lib/fontManager';
+import { applyTcFont, ensureNotoSansTc, resolveTcFontForAdv, restoreTcFont } from '../lib/fontManager';
 import { detectEngine, extractRjCode, findWebRoot } from '../lib/library';
 import {
   detectLocaleEmulator,
@@ -301,12 +301,23 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
         const advGlossary = parseGlossaryText(
           String(effectiveCfg.glossary_raw || advProfile.glossary_raw || ''),
         );
+        const rawScale = Number(effectiveCfg.adv_font_scale ?? advProfile.adv_font_scale ?? 100);
+        const advFontScale = Number.isFinite(rawScale)
+          ? Math.max(75, Math.min(180, Math.round(rawScale)))
+          : 100;
+        const advEngine = detectEngine(gameDir);
+        const tcFontPath =
+          autoFont && advEngine === 'Artemis'
+            ? await resolveTcFontForAdv(ctx.assetsDir, customFont)
+            : '';
         const advStats = patchAdvGame(gameDir, mapping, {
           createBackup: true,
           applyLocaleFix: true,
           enableCgUnlock: installQol,
           managedLeProcPath: leStatus.le_proc_path || undefined,
           glossary: advGlossary,
+          fontScalePct: advFontScale,
+          tcFontPath: tcFontPath || undefined,
         });
         ctx.invalidateGameEntryCache(gameDir);
         const summary = ctx.summarizeGameProgress(gameDir, lang, scanJs);
@@ -321,12 +332,23 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
             : advStats.patch_pfs
               ? `（已無損生成遞增補丁封包 ${advStats.patch_pfs}，未改動原始 .pfs 封包）`
               : '';
+        const artemisFixParts: string[] = [];
+        if (advStats.artemis_system_ini_patched) artemisFixParts.push('system.ini UTF-8 編碼');
+        if (advStats.artemis_fonts_replaced) artemisFixParts.push(`替換 ${advStats.artemis_fonts_replaced} 個繁體字型`);
+        if (advStats.artemis_shiftjis_transcoded) artemisFixParts.push(`轉碼 ${advStats.artemis_shiftjis_transcoded} 個 Shift-JIS 系統檔`);
+        const artemisFixDesc = artemisFixParts.length > 0 ? `；已修復亂碼（${artemisFixParts.join('、')}）` : '';
+        const scaleDesc =
+          advStats.font_scale_pct && advStats.font_scale_pct !== 100
+            ? `；字體大小已調整為 ${advStats.font_scale_pct}%`
+            : '';
         const cgDesc = advStats.cg_unlock_enabled
           ? `；已啟用 ${advStats.engine} 安全全開 CG／回想 (F8，偵測 ${advStats.cg_flags_detected || 0} 項旗標)`
           : '';
         ctx.appendLog(
           `ADV 寫回完成 [${advStats.engine}]：修改 ${advStats.files_modified} 個劇本檔，替換 ${advStats.strings_replaced} 處字串` +
             xp3Desc +
+            artemisFixDesc +
+            scaleDesc +
             (advStats.locale_fixed ? '；已自動套用商業作免轉區／繁體字型與術語表人名掛載' : '') +
             cgDesc +
             (pollutedBlocked > 0 ? `（已攔截 ${pollutedBlocked} 句汙染內容）` : '') +
@@ -570,21 +592,35 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
           const advGlossary = parseGlossaryText(
             String(profile.glossary_raw || cfg.glossary_raw || ''),
           );
+          const rawScale = Number(profile.adv_font_scale ?? cfg.adv_font_scale ?? 100);
+          const advFontScale = Number.isFinite(rawScale)
+            ? Math.max(75, Math.min(180, Math.round(rawScale)))
+            : 100;
+          const autoFont = cfg.auto_replace_font !== false;
+          const customFont = String(cfg.custom_font_path || '').trim();
+          const tcFontPath =
+            autoFont && detectEngine(rawDir) === 'Artemis'
+              ? await resolveTcFontForAdv(ctx.assetsDir, customFont)
+              : '';
           const advStats = patchAdvGame(rawDir, mapping, {
             createBackup: true,
             applyLocaleFix: true,
             enableCgUnlock: cfg.install_qol_plugin !== false,
             managedLeProcPath: leStatus.le_proc_path || undefined,
             glossary: advGlossary,
+            fontScalePct: advFontScale,
+            tcFontPath: tcFontPath || undefined,
           });
           autoPatchedStats = advStats as unknown as Record<string, unknown>;
           const xp3Note = advStats.xp3_patched_in_place?.length
             ? `（原地更新 ${advStats.xp3_patched_in_place.join(', ')}${advStats.patch_xp3 ? ` + ${advStats.patch_xp3}` : ''}）`
             : advStats.patch_xp3
               ? `（已生成 ${advStats.patch_xp3}）`
-              : '';
+              : advStats.patch_pfs
+                ? `（已生成 ${advStats.patch_pfs}）`
+                : '';
           ctx.appendLog(
-            `${staleAdvPatch && !autoPatch ? '啟動前自動升級 KiriKiri 繁體補丁格式' : '啟動前自動寫回 ADV 繁體補丁'} [${advStats.engine}]：修改 ${advStats.files_modified} 個劇本檔，替換 ${advStats.strings_replaced} 處字串${xp3Note}`,
+            `${staleAdvPatch && !autoPatch ? `啟動前自動升級 ${advStats.engine} 繁體補丁格式` : '啟動前自動寫回 ADV 繁體補丁'} [${advStats.engine}]：修改 ${advStats.files_modified} 個劇本檔，替換 ${advStats.strings_replaced} 處字串${xp3Note}`,
           );
         } else {
           const rpgmStats = patchGame(rawDir, mapping, {
