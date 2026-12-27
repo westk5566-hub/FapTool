@@ -2789,6 +2789,7 @@ export async function launchGameWithLocaleEmulator(
 // ---------------------------------------------------------------------------
 
 export const ARTEMIS_FAPTOOL_LUA_MARKER = '-- FapTool Artemis Traditional Chinese Font, Glossary & Safe CG Unlock Hook';
+export const ARTEMIS_FAPTOOL_LUA_END_MARKER = '-- [/FapTool Artemis Hook]';
 
 export interface ArtemisCgFlagSpec {
   table: 'gscr' | 'sys' | 'flg';
@@ -2946,8 +2947,14 @@ export function patchArtemisTableFontAndScale(
 
   // 2. Scale font size & line spacing attributes when fontScalePct !== 100
   if (scalePct !== 100) {
+    // In non-font-table files (e.g. general init/config Lua), only scale explicit font/line-space keys
+    // (`fontsize`, `font_size`, `linespace`, `spacemiddle`, `lineheight`) so generic `size = 16` logic
+    // variables are never accidentally altered.
+    const sizeKeyRe = options.isFontTableFile
+      ? /(\b(?:size|fontsize|font_size|spacemiddle|linespace|line_space|lineheight|line_height)\s*=\s*)(["']?)(\d{1,3})\2(?=\s*[,}\r\n;]|$)/gi
+      : /(\b(?:fontsize|font_size|spacemiddle|linespace|line_space|lineheight|line_height)\s*=\s*)(["']?)(\d{1,3})\2(?=\s*[,}\r\n;]|$)/gi;
     out = out.replace(
-      /(\b(?:size|fontsize|font_size|spacemiddle|linespace|line_space|lineheight|line_height)\s*=\s*)(["']?)(\d{1,3})\2(?=\s*[,}\r\n;]|$)/gi,
+      sizeKeyRe,
       (full, prefix: string, quote: string, numStr: string) => {
         const keyLower = prefix.toLowerCase();
         const orig = Number.parseInt(numStr, 10);
@@ -2977,6 +2984,118 @@ export function patchArtemisTableFontAndScale(
     scaledCount,
     fontReplaced,
   };
+}
+
+/**
+ * Safely patches ONLY explicit `[font ...]` / `[deffont ...]` tags inside plain-text Artemis
+ * `.iet` scripts (never modifying `[lua]...[/lua]` code blocks or any non-font tags).
+ */
+export function patchArtemisPlainIetFontTags(
+  rawIet: string,
+  options: { fontScalePct?: number; tcFontFace?: string } = {},
+): { patched: string; changed: boolean } {
+  const scalePct = Math.max(75, Math.min(180, Math.round(options.fontScalePct ?? 100)));
+  const factor = scalePct / 100;
+  const tcFace = options.tcFontFace || 'Microsoft JhengHei';
+
+  // Split around `[lua]...[/lua]` blocks so embedded Lua code is never modified
+  const segments = rawIet.split(/(\[lua\b[^\]]*\][\s\S]*?\[\/lua\])/gi);
+  let changed = false;
+
+  const patchedSegments = segments.map((seg, idx) => {
+    if (idx % 2 === 1) return seg; // preserve `[lua]...[/lua]` untouched
+    return seg.replace(/\[(def)?font\b([^\]]*)\]/gi, (fullTag, defPart: string | undefined, attrsRaw: string) => {
+      let attrs = attrsRaw;
+      let tagChanged = false;
+      attrs = attrs.replace(
+        /(\b(?:face|font)\s*=\s*)(["'])([^"'\r\n]+)\2/gi,
+        (m, prefix: string, quote: string, val: string) => {
+          if (/\.(?:ttf|otf|ttc)$/i.test(val.trim())) return m;
+          if (ARTEMIS_JP_FONT_FACE_RE.test(val)) {
+            tagChanged = true;
+            return `${prefix}${quote}${tcFace}${quote}`;
+          }
+          return m;
+        },
+      );
+      if (scalePct !== 100) {
+        attrs = attrs.replace(
+          /(\b(?:size|fontsize|linespace|lineheight|spacemiddle)\s*=\s*)(["']?)(\d{1,3})\2/gi,
+          (m, prefix: string, quote: string, numStr: string) => {
+            const orig = Number.parseInt(numStr, 10);
+            if (!Number.isFinite(orig)) return m;
+            const isSpace = /space|height/i.test(prefix);
+            if (isSpace) {
+              if (orig < 2 || orig > 72) return m;
+              const next = Math.max(2, Math.min(96, Math.round(orig * factor)));
+              if (next === orig) return m;
+              tagChanged = true;
+              return `${prefix}${quote}${next}${quote}`;
+            }
+            if (orig < 10 || orig > 72) return m;
+            const next = Math.max(12, Math.min(96, Math.round(orig * factor)));
+            if (next === orig) return m;
+            tagChanged = true;
+            return `${prefix}${quote}${next}${quote}`;
+          },
+        );
+      }
+      if (!tagChanged) return fullTag;
+      changed = true;
+      return `[${defPart || ''}font${attrs}]`;
+    });
+  });
+
+  return {
+    patched: changed ? patchedSegments.join('') : rawIet,
+    changed,
+  };
+}
+
+/**
+ * Returns true if a Lua script is a pure module/table return file (`return { ... }` at top level)
+ * that should NOT be used as a bootstrap QoL hook injection target.
+ */
+export function isArtemisPureReturnDataLua(luaText: string): boolean {
+  const stripped = luaText
+    .replace(/^\uFEFF/, '')
+    .replace(/--\[\[[\s\S]*?\]\]/g, '')
+    .replace(/--[^\r\n]*/g, '')
+    .trim();
+  return /^return\s*\{/.test(stripped);
+}
+
+/**
+ * Safely injects the FapTool Artemis QoL Lua hook into a target `.lua` file without ever violating
+ * Lua 5.1's rule that a top-level `return` statement must be the final statement in a chunk.
+ * Strips any leading UTF-8 BOM so Lua 5.1 never rejects the file.
+ */
+export function injectArtemisLuaHookSafely(origLua: string, hookLua: string): string {
+  const cleanOrig = stripPreviousFapToolArtemisLuaHook(origLua.replace(/^\uFEFF/, ''));
+  if (!cleanOrig.trim()) return hookLua;
+
+  const eol = cleanOrig.includes('\r\n') ? '\r\n' : '\n';
+  const lines = cleanOrig.split(/\r?\n/);
+
+  // Scan backward past trailing blank lines & single-line comments to find a top-level `return`
+  let lastCodeIdx = lines.length - 1;
+  while (lastCodeIdx >= 0) {
+    const t = lines[lastCodeIdx].trim();
+    if (!t || t.startsWith('--')) {
+      lastCodeIdx--;
+      continue;
+    }
+    break;
+  }
+
+  // Only treat an unindented (column-0) `return` as a chunk-level return statement
+  if (lastCodeIdx >= 0 && /^return(?:\s|$|[(;{"'])/.test(lines[lastCodeIdx])) {
+    const before = lines.slice(0, lastCodeIdx).join(eol).trimEnd();
+    const tail = lines.slice(lastCodeIdx).join(eol);
+    return before ? `${before}${eol}${eol}${hookLua}${eol}${tail}${eol}` : `${hookLua}${eol}${tail}${eol}`;
+  }
+
+  return `${cleanOrig}${eol}${eol}${hookLua}`;
 }
 
 const ARTEMIS_CG_FORBIDDEN_KEY_RE =
@@ -3115,6 +3234,13 @@ function escapeLuaString(s: string): string {
 export function stripPreviousFapToolArtemisLuaHook(scriptText: string): string {
   const idx = scriptText.indexOf(ARTEMIS_FAPTOOL_LUA_MARKER);
   if (idx < 0) return scriptText;
+  const endIdx = scriptText.indexOf(ARTEMIS_FAPTOOL_LUA_END_MARKER, idx);
+  if (endIdx >= 0) {
+    const before = scriptText.slice(0, idx).trimEnd();
+    const after = scriptText.slice(endIdx + ARTEMIS_FAPTOOL_LUA_END_MARKER.length).replace(/^(?:\r?\n)+/, '');
+    if (!after.trim()) return before;
+    return before ? `${before}\n\n${after}` : after;
+  }
   return scriptText.slice(0, idx).trimEnd();
 }
 
@@ -3443,7 +3569,7 @@ export function buildArtemisQolLuaHook(options: ArtemisQolLuaOptions = {}): stri
     );
   }
 
-  lines.push('end)', '');
+  lines.push('end)', ARTEMIS_FAPTOOL_LUA_END_MARKER, '');
   return lines.join('\n');
 }
 

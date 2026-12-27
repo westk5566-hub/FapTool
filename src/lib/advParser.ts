@@ -25,16 +25,18 @@ import {
 import {
   buildArtemisQolLuaHook,
   buildKiriKiriTcFontOverrideTjs,
+  injectArtemisLuaHookSafely,
+  isArtemisPureReturnDataLua,
   KIRIKIRI_AFTERINIT_TJS_NAME,
   KIRIKIRI_AFTERINIT2_TJS_NAME,
   KIRIKIRI_OVERRIDE_TJS_NAME,
   KIRIKIRI_OVERRIDE2_TJS_NAME,
+  patchArtemisPlainIetFontTags,
   patchArtemisSystemIni,
   patchArtemisTableFontAndScale,
   patchTjsLocaleChecks,
   scanArtemisCgFlagsFromScripts,
   scanKiriKiriCgFlagsFromScripts,
-  stripPreviousFapToolArtemisLuaHook,
   writeWindowsLocaleSupportFiles,
   type ArtemisCgFlagSpec,
 } from './localeFixer';
@@ -66,7 +68,7 @@ import {
 export type AdvEngine = 'KiriKiri' | 'TyranoScript' | 'RenPy' | 'Artemis';
 
 export const ADV_BACKUP_DIR_NAME = 'faptool_adv_backup';
-export const CURRENT_ADV_PATCH_VERSION = 8;
+export const CURRENT_ADV_PATCH_VERSION = 9;
 const ADV_MANIFEST_NAME = 'manifest.json';
 
 const KIRIKIRI_HOOK_TJS_NAMES = [
@@ -4286,16 +4288,19 @@ export function patchAdvGame(
     //       so 2017 PC Artemis builds decode UTF-8 `.asb`/`.ast`/`.txt` Traditional Chinese instead of Shift-JIS mojibake!
     if (applyLocaleFix) {
       let foundAnySystemIni = false;
+      const handledIniLower = new Set<string>();
+
       for (const iniRel of ['system.ini', 'system/system.ini']) {
         const looseIni = path.join(root, iniRel);
         const looseIsOrig = fs.existsSync(looseIni) && !manifest.createdFiles.includes(iniRel);
         if (looseIsOrig) {
           foundAnySystemIni = true;
+          handledIniLower.add(iniRel.toLowerCase());
           try {
             const origBuf = readOriginalLooseBuffer(root, looseIni);
             const { text } = decodeScriptBuffer(origBuf);
             const iniRes = patchArtemisSystemIni(text);
-            const iniBuf = Buffer.from(iniRes.patched, 'utf8');
+            const iniBuf = Buffer.from(iniRes.patched.replace(/^\uFEFF/, ''), 'utf8');
             writeLooseTracked(iniRel, iniBuf);
             if (hasPfsArchives) pfsPatchEntries.set(iniRel, iniBuf);
             artemisSystemIniPatched = true;
@@ -4303,23 +4308,27 @@ export function patchAdvGame(
             // ignore unreadable ini
           }
         }
-        const pfsIniHit = mergedPfs?.merged.get(iniRel.toLowerCase());
-        if (pfsIniHit) {
+      }
+
+      if (mergedPfs) {
+        for (const [keyLower, hit] of mergedPfs.merged.entries()) {
+          if (!/(?:^|\/)system\.ini$/i.test(keyLower)) continue;
           foundAnySystemIni = true;
-          const bytes = extractPfsEntryBytes(pfsIniHit.archivePath, pfsIniHit.entry, pfsIniHit.xorKey);
-          if (bytes) {
-            const { text } = decodeScriptBuffer(bytes);
-            const iniRes = patchArtemisSystemIni(text);
-            const iniBuf = Buffer.from(iniRes.patched, 'utf8');
-            pfsPatchEntries.set(pfsIniHit.entry.name, iniBuf);
-            // Also mirror to loose root `system.ini` so older Artemis EXEs read UTF-8 before mounting `root.pfs.NNN`
-            if (!looseIsOrig) {
-              writeLooseTracked(iniRel, iniBuf);
-            }
-            artemisSystemIniPatched = true;
+          const bytes = extractPfsEntryBytes(hit.archivePath, hit.entry, hit.xorKey);
+          if (!bytes) continue;
+          const { text } = decodeScriptBuffer(bytes);
+          const iniRes = patchArtemisSystemIni(text);
+          const iniBuf = Buffer.from(iniRes.patched.replace(/^\uFEFF/, ''), 'utf8');
+          pfsPatchEntries.set(hit.entry.name, iniBuf);
+          // Also mirror to loose path so older Artemis EXEs read UTF-8 before mounting `root.pfs.NNN`
+          if (!handledIniLower.has(keyLower)) {
+            writeLooseTracked(hit.entry.name, iniBuf);
           }
+          handledIniLower.add(keyLower);
+          artemisSystemIniPatched = true;
         }
       }
+
       if (!foundAnySystemIni) {
         const defaultIniBuf = Buffer.from('[WINDOWS]\r\nCHARSET = UTF-8\r\n', 'utf8');
         if (hasPfsArchives) {
@@ -4415,6 +4424,36 @@ export function patchAdvGame(
         }
       }
 
+      const isBinaryNonTextPayload = (buf: Buffer): boolean => {
+        if (buf.length === 0) return true;
+        if (isArtemisAsbBuffer(buf)) return true;
+        // Compiled Lua bytecode (`\x1bLua` — e.g. `.lub` or precompiled `.lua`) must NEVER be touched
+        if (buf.length >= 4 && buf[0] === 0x1b && buf[1] === 0x4c && buf[2] === 0x75 && buf[3] === 0x61) return true;
+        // Common binary asset headers (PNG, JPEG, GIF, RIFF/WAV/WebP, OGG, ZIP, TTF/OTF/TTC)
+        if (buf.length >= 4) {
+          if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return true;
+          if (buf[0] === 0xff && buf[1] === 0xd8) return true;
+          if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return true;
+          if (buf[0] === 0x4f && buf[1] === 0x67 && buf[2] === 0x67 && buf[3] === 0x53) return true;
+          if (buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46) return true;
+          if (buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04) return true;
+          if (
+            (buf[0] === 0x00 && buf[1] === 0x01 && buf[2] === 0x00 && buf[3] === 0x00) ||
+            (buf[0] === 0x4f && buf[1] === 0x54 && buf[2] === 0x54 && buf[3] === 0x4f) ||
+            (buf[0] === 0x74 && buf[1] === 0x74 && buf[2] === 0x63 && buf[3] === 0x66)
+          ) {
+            return true;
+          }
+        }
+        const hasUtf16Bom =
+          buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff));
+        if (!hasUtf16Bom && buf.includes(0x00)) return true;
+        return false;
+      };
+
+      const ARTEMIS_TRANSCODE_TEXT_EXT_RE =
+        /\.(?:iet|ast|art|asb|lua|tbl|ipt|ini|txt|csv|tsv|xml|cfg|lst|def|scr|ks|ies|iem|macro|mac|tag|json)$/i;
+
       // Collect `.lua` system/gallery scripts and image/movie assets from merged PFS & loose dirs
       const luaEntryCandidates = new Map<
         string,
@@ -4430,6 +4469,7 @@ export function patchAdvGame(
         try {
           const relLua = path.relative(root, luaFile).replace(/\\/g, '/');
           const origBuf = readOriginalLooseBuffer(root, luaFile);
+          if (isBinaryNonTextPayload(origBuf)) continue;
           const { text: decoded, encoding: luaEnc } = decodeScriptBuffer(origBuf);
           if (looksLikeBinaryOrGarbledText(decoded)) continue;
           if (luaEnc === 'shift_jis') artemisSawShiftJis = true;
@@ -4438,7 +4478,7 @@ export function patchAdvGame(
             relPath: relLua,
             source: 'loose',
             fullPath: luaFile,
-            text: decoded,
+            text: decoded.replace(/^\uFEFF/, ''),
             encoding: luaEnc,
           });
         } catch {
@@ -4457,18 +4497,19 @@ export function patchAdvGame(
         try {
           const relTbl = path.relative(root, tblFile).replace(/\\/g, '/');
           const origBuf = readOriginalLooseBuffer(root, tblFile);
+          if (isBinaryNonTextPayload(origBuf)) continue;
           const { text: decoded, encoding: tblEnc } = decodeScriptBuffer(origBuf);
           if (looksLikeBinaryOrGarbledText(decoded)) continue;
           if (tblEnc === 'shift_jis') artemisSawShiftJis = true;
           const isFontTbl = /(?:font|list_windows|msg|mw|text|config|table)/i.test(relTbl);
-          const tblRes = patchArtemisTableFontAndScale(decoded, {
+          const tblRes = patchArtemisTableFontAndScale(decoded.replace(/^\uFEFF/, ''), {
             fontScalePct,
             tcFontFace: 'Microsoft JhengHei',
             isFontTableFile: isFontTbl,
           });
           if (tblRes.changed || (artemisSystemIniPatched && tblEnc === 'shift_jis')) {
             if (createBackup) backupLooseFileOnce(root, tblFile, manifest);
-            const outBuf = Buffer.from(tblRes.patched, 'utf8');
+            const outBuf = Buffer.from(tblRes.patched.replace(/^\uFEFF/, ''), 'utf8');
             fs.writeFileSync(tblFile, outBuf);
             if (hasPfsArchives) pfsPatchEntries.set(relTbl, outBuf);
             patchedTblLower.add(relTbl.toLowerCase());
@@ -4479,7 +4520,57 @@ export function patchAdvGame(
         }
       }
 
+      // Transcode loose plain-text Shift-JIS `.iet` / `.ipt` / `.ini` / `.csv` / `.ast` / `.art` inside game subdirs
+      if (artemisSystemIniPatched) {
+        const looseSysTextFiles = listFilesRecursive(
+          root,
+          4,
+          (full, n) => {
+            if (fapCreatedFullSet.has(path.resolve(full))) return false;
+            if (!ARTEMIS_TRANSCODE_TEXT_EXT_RE.test(n) || /\.(?:lua|tbl)$/i.test(n)) return false;
+            const rel = path.relative(root, full).replace(/\\/g, '/');
+            if (/(?:^|\/)(?:system\.ini|readme\.txt|manual\.txt|glossary\.txt|autorun\.inf)$/i.test(rel)) return false;
+            return /\.(?:iet|ast|art|ipt)$/i.test(n) || /^(?:system|script|scripts|scenario|table|csv|lua)\//i.test(rel);
+          },
+        );
+        for (const looseFile of looseSysTextFiles) {
+          try {
+            const relFile = path.relative(root, looseFile).replace(/\\/g, '/');
+            const origBuf = readOriginalLooseBuffer(root, looseFile);
+            if (isBinaryNonTextPayload(origBuf)) continue;
+            const { text: decoded, encoding: fEnc } = decodeScriptBuffer(origBuf);
+            if (looksLikeBinaryOrGarbledText(decoded)) continue;
+            let textOut = decoded.replace(/^\uFEFF/, '');
+            let changed = fEnc === 'shift_jis';
+            if (fEnc === 'shift_jis') artemisSawShiftJis = true;
+            if (/\.iet$/i.test(relFile)) {
+              const ietRes = patchArtemisPlainIetFontTags(textOut, {
+                fontScalePct,
+                tcFontFace: 'Microsoft JhengHei',
+              });
+              if (ietRes.changed) {
+                textOut = ietRes.patched;
+                changed = true;
+              }
+            }
+            if (changed) {
+              if (createBackup) backupLooseFileOnce(root, looseFile, manifest);
+              const outBuf = Buffer.from(textOut, 'utf8');
+              fs.writeFileSync(looseFile, outBuf);
+              if (hasPfsArchives) pfsPatchEntries.set(relFile, outBuf);
+              if (fEnc === 'shift_jis') artemisShiftJisTranscoded++;
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+
       if (mergedPfs) {
+        const pfsPatchedLower = new Set<string>(
+          Array.from(pfsPatchEntries.keys()).map((k) => k.replace(/\\/g, '/').toLowerCase()),
+        );
+
         for (const [keyLower, hit] of mergedPfs.merged.entries()) {
           if (
             enableCgUnlock &&
@@ -4491,18 +4582,19 @@ export function patchAdvGame(
 
           if (/\.tbl$/i.test(hit.entry.name) && !patchedTblLower.has(keyLower)) {
             const bytes = extractPfsEntryBytes(hit.archivePath, hit.entry, hit.xorKey);
-            if (bytes) {
+            if (bytes && !isBinaryNonTextPayload(bytes)) {
               const { text: decoded, encoding: tblEnc } = decodeScriptBuffer(bytes);
               if (!looksLikeBinaryOrGarbledText(decoded)) {
                 if (tblEnc === 'shift_jis') artemisSawShiftJis = true;
                 const isFontTbl = /(?:font|list_windows|msg|mw|text|config|table)/i.test(hit.entry.name);
-                const tblRes = patchArtemisTableFontAndScale(decoded, {
+                const tblRes = patchArtemisTableFontAndScale(decoded.replace(/^\uFEFF/, ''), {
                   fontScalePct,
                   tcFontFace: 'Microsoft JhengHei',
                   isFontTableFile: isFontTbl,
                 });
                 if (tblRes.changed || (artemisSystemIniPatched && tblEnc === 'shift_jis')) {
-                  pfsPatchEntries.set(hit.entry.name, Buffer.from(tblRes.patched, 'utf8'));
+                  pfsPatchEntries.set(hit.entry.name, Buffer.from(tblRes.patched.replace(/^\uFEFF/, ''), 'utf8'));
+                  pfsPatchedLower.add(keyLower);
                   if (tblEnc === 'shift_jis') artemisShiftJisTranscoded++;
                 }
               }
@@ -4513,7 +4605,7 @@ export function patchAdvGame(
           if (!/\.lua$/i.test(hit.entry.name)) continue;
           if (luaEntryCandidates.has(keyLower)) continue;
           const bytes = extractPfsEntryBytes(hit.archivePath, hit.entry, hit.xorKey);
-          if (!bytes) continue;
+          if (!bytes || isBinaryNonTextPayload(bytes)) continue;
           const { text: decoded, encoding: luaEnc } = decodeScriptBuffer(bytes);
           if (looksLikeBinaryOrGarbledText(decoded)) continue;
           if (luaEnc === 'shift_jis') artemisSawShiftJis = true;
@@ -4521,36 +4613,88 @@ export function patchAdvGame(
           luaEntryCandidates.set(keyLower, {
             relPath: hit.entry.name,
             source: 'pfs',
-            text: decoded,
+            text: decoded.replace(/^\uFEFF/, ''),
             encoding: luaEnc,
           });
         }
 
-        // Transcode untouched Shift-JIS `.asb`/`.iet` binaries to UTF-8 and apply font scaling on `system/*.iet`/`.asb`
+        // Universal Shift-JIS -> UTF-8 transcoding for ALL remaining Artemis PFS files:
+        //  1) Binary `ASB\0\0` `.asb` / `.iet` scripts (plus font scaling on `system/*.iet`/`.asb`)
+        //  2) Plain-text `.iet` bootstrap/system scripts (CRITICAL: e.g. `system/first.iet` / `main.iet`,
+        //     where Shift-JIS `ー` = `0x81 0x5B` (`[`) otherwise corrupts `[lua]...[/lua]` under `CHARSET = UTF-8`!)
+        //  3) All other plain-text Shift-JIS configs/scripts/tables (`.ast`, `.art`, `.ipt`, `.ini`, `.txt`, `.csv`, etc.)
+        //     while strictly skipping `.lub` compiled Lua bytecode and binary assets.
         if (artemisSawShiftJis || fontScalePct !== 100 || artemisSystemIniPatched) {
-          for (const hit of mergedPfs.merged.values()) {
-            if (!/\.(?:asb|iet)$/i.test(hit.entry.name)) continue;
-            if (pfsPatchEntries.has(hit.entry.name)) continue;
-            const isSystemBin = /^system\//i.test(hit.entry.name);
-            if (!artemisSawShiftJis && !isSystemBin && fontScalePct === 100) continue;
+          for (const [keyLower, hit] of mergedPfs.merged.entries()) {
+            if (pfsPatchedLower.has(keyLower) || pfsPatchEntries.has(hit.entry.name)) continue;
+            if (/\.lua$/i.test(hit.entry.name) || /\.lub$/i.test(hit.entry.name)) continue;
+            if (hit.entry.size === 0 || hit.entry.size > 16 * 1024 * 1024) continue;
+
+            const isAsbOrIetExt = /\.(?:asb|iet)$/i.test(hit.entry.name);
+            const isSystemPath = /^system\//i.test(hit.entry.name);
+            const isTranscodableTextExt =
+              ARTEMIS_TRANSCODE_TEXT_EXT_RE.test(hit.entry.name) ||
+              (isSystemPath && !path.posix.extname(hit.entry.name) && hit.entry.size <= 4 * 1024 * 1024);
+
+            if (!isAsbOrIetExt && !isTranscodableTextExt) continue;
+            if (!artemisSawShiftJis && !artemisSystemIniPatched && !isSystemPath && fontScalePct === 100) continue;
+
             const bytes = extractPfsEntryBytes(hit.archivePath, hit.entry, hit.xorKey);
-            if (!bytes || !isArtemisAsbBuffer(bytes)) continue;
-            if (fontScalePct !== 100 || isSystemBin) {
-              const res = patchArtemisAsbFontAndScale(bytes, {
+            if (!bytes || bytes.length === 0) continue;
+
+            // Case A: Binary `ASB\0\0` (`.asb` or compiled `.iet`)
+            if (isArtemisAsbBuffer(bytes)) {
+              if (fontScalePct !== 100 || isSystemPath) {
+                const res = patchArtemisAsbFontAndScale(bytes, {
+                  fontScalePct,
+                  tcFontFace: 'Microsoft JhengHei',
+                  forceUtf8: artemisSawShiftJis || artemisSystemIniPatched,
+                });
+                if (res.changed) {
+                  pfsPatchEntries.set(hit.entry.name, res.buffer);
+                  pfsPatchedLower.add(keyLower);
+                  if (artemisSawShiftJis || artemisSystemIniPatched) artemisShiftJisTranscoded++;
+                }
+              } else if (artemisSawShiftJis || artemisSystemIniPatched) {
+                const transcoded = transcodeArtemisAsbToUtf8(bytes);
+                if (transcoded.changed) {
+                  pfsPatchEntries.set(hit.entry.name, transcoded.buffer);
+                  pfsPatchedLower.add(keyLower);
+                  artemisShiftJisTranscoded++;
+                }
+              }
+              continue;
+            }
+
+            // Case B: Plain-text `.iet` / `.ast` / `.art` / `.ipt` / `.ini` / `.txt` / `.csv` / etc.
+            if (isBinaryNonTextPayload(bytes)) continue;
+            const { text: decoded, encoding: txtEnc } = decodeScriptBuffer(bytes);
+            if (looksLikeBinaryOrGarbledText(decoded)) continue;
+
+            let textOut = decoded.replace(/^\uFEFF/, '');
+            let changed = false;
+            if (txtEnc === 'shift_jis') {
+              artemisSawShiftJis = true;
+              if (artemisSystemIniPatched || artemisSawShiftJis) {
+                changed = true;
+              }
+            }
+
+            if (/\.iet$/i.test(hit.entry.name)) {
+              const ietRes = patchArtemisPlainIetFontTags(textOut, {
                 fontScalePct,
                 tcFontFace: 'Microsoft JhengHei',
-                forceUtf8: artemisSawShiftJis || artemisSystemIniPatched,
               });
-              if (res.changed) {
-                pfsPatchEntries.set(hit.entry.name, res.buffer);
-                if (artemisSawShiftJis) artemisShiftJisTranscoded++;
+              if (ietRes.changed) {
+                textOut = ietRes.patched;
+                changed = true;
               }
-            } else if (artemisSawShiftJis) {
-              const transcoded = transcodeArtemisAsbToUtf8(bytes);
-              if (transcoded.changed) {
-                pfsPatchEntries.set(hit.entry.name, transcoded.buffer);
-                artemisShiftJisTranscoded++;
-              }
+            }
+
+            if (changed) {
+              pfsPatchEntries.set(hit.entry.name, Buffer.from(textOut, 'utf8'));
+              pfsPatchedLower.add(keyLower);
+              if (txtEnc === 'shift_jis') artemisShiftJisTranscoded++;
             }
           }
         }
@@ -4577,7 +4721,8 @@ export function patchAdvGame(
         tcFontRelPath,
       });
 
-      // Pick the real Artemis Lua bootstrap script(s) to append our pcall-guarded hook to
+      // Pick the real Artemis Lua bootstrap script(s) to inject our pcall-guarded hook into
+      // (skipping pure `return { ... }` data-table modules so Lua 5.1 never hits syntax errors)
       const bootstrapPriority = [
         'system/extend/script.lua',
         'system/adv/main.lua',
@@ -4596,16 +4741,16 @@ export function patchAdvGame(
       }> = [];
       for (const cand of bootstrapPriority) {
         const hit = luaEntryCandidates.get(cand);
-        if (hit) {
+        if (hit && !isArtemisPureReturnDataLua(hit.text)) {
           chosenLuaTargets.push(hit);
           chosenLuaKeys.add(cand);
           if (chosenLuaTargets.length >= 2) break;
         }
       }
       if (chosenLuaTargets.length === 0) {
-        // Fall back to first `.lua` under system/ or script/
-        const fallbackHit = Array.from(luaEntryCandidates.values()).find((it) =>
-          /^(?:system|script)\//i.test(it.relPath),
+        // Fall back to first executable `.lua` under system/ or script/
+        const fallbackHit = Array.from(luaEntryCandidates.values()).find(
+          (it) => /^(?:system|script)\//i.test(it.relPath) && !isArtemisPureReturnDataLua(it.text),
         );
         if (fallbackHit) {
           chosenLuaTargets.push(fallbackHit);
@@ -4613,14 +4758,20 @@ export function patchAdvGame(
         }
       }
 
-      // Patch font configs & Shift-JIS encoding across Lua files cleanly
+      // Patch font configs & Shift-JIS encoding across Lua files cleanly:
+      // Narrow font-config matching so generic engine logic Lua files (`system/adv/var.lua`, `files.lua`,
+      // `system.lua`, `grph.lua`, `sound.lua`, etc.) are ONLY transcoded to UTF-8 without touching logic variables.
       for (const [luaKeyLower, cand] of luaEntryCandidates.entries()) {
-        const isFontLua = /(?:font|list_windows|init|conf|config|msg|mw|adv|text|table)/i.test(cand.relPath);
-        const luaPatchRes = isFontLua
+        const baseName = path.posix.basename(cand.relPath).toLowerCase();
+        const isExplicitFontLua =
+          /(?:^|\/)table\//i.test(cand.relPath) ||
+          /(?:font|list_windows|msg|mw|backlog)/i.test(baseName);
+        const isConfigLua = isExplicitFontLua || /(?:init|conf|config|table)/i.test(baseName);
+        const luaPatchRes = isConfigLua
           ? patchArtemisTableFontAndScale(cand.text, {
               fontScalePct,
               tcFontFace: 'Microsoft JhengHei',
-              isFontTableFile: /font/i.test(cand.relPath),
+              isFontTableFile: isExplicitFontLua,
             })
           : { patched: cand.text, changed: false, scaledCount: 0, fontReplaced: 0 };
         const needsUtf8Transcode = artemisSystemIniPatched && cand.encoding === 'shift_jis';
@@ -4628,19 +4779,19 @@ export function patchAdvGame(
           cand.text = luaPatchRes.patched;
         }
         if ((luaPatchRes.changed || needsUtf8Transcode) && !chosenLuaKeys.has(luaKeyLower)) {
+          const cleanOut = cand.text.replace(/^\uFEFF/, '');
           if (cand.source === 'pfs' && hasPfsArchives) {
-            pfsPatchEntries.set(cand.relPath, Buffer.from(cand.text, 'utf8'));
+            pfsPatchEntries.set(cand.relPath, Buffer.from(cleanOut, 'utf8'));
           } else if (cand.source === 'loose' && cand.fullPath) {
             if (createBackup) backupLooseFileOnce(root, cand.fullPath, manifest);
-            fs.writeFileSync(cand.fullPath, cand.text, 'utf8');
+            fs.writeFileSync(cand.fullPath, cleanOut, 'utf8');
           }
           if (needsUtf8Transcode) artemisShiftJisTranscoded++;
         }
       }
 
       for (const target of chosenLuaTargets) {
-        const cleanOrig = stripPreviousFapToolArtemisLuaHook(target.text);
-        const combined = cleanOrig ? `${cleanOrig}\n\n${artemisHookLua}` : artemisHookLua;
+        const combined = injectArtemisLuaHookSafely(target.text, artemisHookLua);
         if (target.source === 'pfs' && hasPfsArchives) {
           pfsPatchEntries.set(target.relPath, Buffer.from(combined, 'utf8'));
           artemisLuaPatched = true;

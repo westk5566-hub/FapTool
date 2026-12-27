@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.9 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.10 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.9');
-  assert.equal(APP_VERSION, '3.0.9');
+  assert.equal(pkg.version, '3.0.10');
+  assert.equal(APP_VERSION, '3.0.10');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.9/m, 'README.md must include a v3.0.9 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.9-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.10/m, 'README.md must include a v3.0.10 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.10-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -11774,6 +11774,181 @@ test('v3.0.9 Artemis Chinese mojibake fix (system.ini UTF-8, Shift-JIS transcodi
     for (const [fname, code] of webUi.jsFiles) {
       assert.doesNotThrow(() => new Function(code), `Modular script ${fname} must compile cleanly`);
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('v3.0.10 Artemis boot crash fix: plain-text Shift-JIS .iet (0x81 0x5B [lua] corruption), .lub bytecode protection, Lua 5.1 return-safe hook injection, and v8->v9 auto-repatch', async () => {
+  const { patchAdvGame, restoreAdvGame, needsAdvRepatch, ADV_BACKUP_DIR_NAME, CURRENT_ADV_PATCH_VERSION } = await import('./advParser');
+  const { buildMergedArtemisPfsMap, extractPfsEntryBytes, writePfsArchive } = await import('./pfsArchive');
+  const { injectArtemisLuaHookSafely, isArtemisPureReturnDataLua, patchArtemisPlainIetFontTags } = await import('./localeFixer');
+
+  assert.equal(CURRENT_ADV_PATCH_VERSION, 9);
+
+  // 1. Lua 5.1 return-safe hook injection & pure return-table detection
+  assert.equal(isArtemisPureReturnDataLua('-- comment\nreturn {\n  "system/adv/var",\n}\n'), true);
+  assert.equal(isArtemisPureReturnDataLua('function init_all() end\nreturn true\n'), false);
+
+  const injectedBeforeReturn = injectArtemisLuaHookSafely(
+    'function boot()\n  return 1\nend\n\nreturn true\n',
+    '-- [FapTool Artemis QoL Hook]\npcall(function() end)\n',
+  );
+  const hookPos = injectedBeforeReturn.indexOf('-- [FapTool Artemis QoL Hook]');
+  const finalReturnPos = injectedBeforeReturn.lastIndexOf('return true');
+  assert.ok(hookPos >= 0 && finalReturnPos > hookPos, 'Hook MUST be injected BEFORE top-level return statement for Lua 5.1');
+
+  // 2. Plain-text .iet font tag patcher preserves [lua]...[/lua] untouched
+  const ietSample = '[font face="MS Gothic" size="24" linespace="8"]\n[lua]\nlocal size = 16\nlocal face = "MS Gothic"\n[/lua]\n';
+  const ietRes = patchArtemisPlainIetFontTags(ietSample, { fontScalePct: 125 });
+  assert.equal(ietRes.changed, true);
+  assert.ok(ietRes.patched.includes('[font face="Microsoft JhengHei" size="30" linespace="10"]'));
+  assert.ok(ietRes.patched.includes('local size = 16'), 'Lua code inside [lua]...[/lua] must NEVER be modified');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-v3010-artemis-boot-'));
+  try {
+    const gameDir = path.join(tmpDir, 'PRISON_ACADEMIA_BOOT');
+    fs.mkdirSync(gameDir, { recursive: true });
+    fs.writeFileSync(path.join(gameDir, 'PRISON_ACADEMIA.exe'), Buffer.from('MZ\x90\x00'));
+
+    // Exact reproduction of PRISON_ACADEMIA's plain-text Shift-JIS `system/first.iet`:
+    // Shift-JIS bytes for `登録` (93 6F 98 5E) and `右クリックメニュー` ending in `ー` (81 5B -> ASCII '['!)
+    const sjisRegister = Buffer.from([0x93, 0x6f, 0x98, 0x5e]); // 登録
+    const sjisMenu = Buffer.from([0x89, 0x45, 0x83, 0x4e, 0x83, 0x8a, 0x83, 0x62, 0x83, 0x4e, 0x83, 0x81, 0x83, 0x6a, 0x83, 0x85, 0x81, 0x5b]); // 右クリックメニュー
+    const sjisPlainFirstIet = Buffer.concat([
+      Buffer.from('[font face="MS Gothic" size="24"]\r\n[lua]\r\n-- lua', 'ascii'),
+      sjisRegister,
+      Buffer.from('\r\nlocal t = {\r\n  "system/adv/var",\r\n  "system/ui/menu", -- ', 'ascii'),
+      sjisMenu,
+      Buffer.from('\r\n}\r\n[/lua]\r\n', 'ascii'),
+    ]);
+
+    // Compiled Lua 5.1 bytecode `.lub` MUST NEVER be corrupted
+    const mockLubBytes = Buffer.from([0x1b, 0x4c, 0x75, 0x61, 0x51, 0x00, 0x01, 0x04, 0x04, 0x04, 0x08, 0x00, 0x93, 0x6f]);
+
+    // Generic logic Lua (`system/adv/var.lua`) with Shift-JIS comment AND `local size = 16`
+    const sjisVarLua = Buffer.concat([
+      Buffer.from('-- ', 'ascii'),
+      sjisRegister,
+      Buffer.from('\r\nlocal size = 16\r\nfunction var_init() return size end\r\n', 'ascii'),
+    ]);
+
+    // Pure `return { ... }` data Lua at `system/extend/script.lua` (must be skipped for hook injection)
+    const sjisPureReturnLua = Buffer.concat([
+      Buffer.from('-- ', 'ascii'),
+      sjisRegister,
+      Buffer.from('\r\nreturn {\r\n  "system/adv/var",\r\n}\r\n', 'ascii'),
+    ]);
+
+    // Executable bootstrap Lua at `system/adv/main.lua` ending in top-level `return true`
+    const sjisMainLua = Buffer.concat([
+      Buffer.from('-- ', 'ascii'),
+      sjisMenu,
+      Buffer.from('\r\nfunction adv_boot() end\r\nreturn true\r\n', 'ascii'),
+    ]);
+
+    // Untouched Shift-JIS `.ipt` & `.ini` files inside `root.pfs`
+    const sjisIpt = Buffer.concat([
+      Buffer.from('-- ', 'ascii'),
+      sjisMenu,
+      Buffer.from('\r\nipt = { mode = "cut" }\r\n', 'ascii'),
+    ]);
+
+    writePfsArchive(
+      path.join(gameDir, 'root.pfs'),
+      [
+        { name: 'system/system.ini', data: Buffer.from('[GAME]\r\nBOOT = system/first.iet\r\n[WINDOWS]\r\nCHARSET = Shift_JIS\r\n', 'ascii') },
+        { name: 'system/first.iet', data: sjisPlainFirstIet },
+        { name: 'system/adv/csv.lub', data: mockLubBytes },
+        { name: 'system/adv/var.lua', data: sjisVarLua },
+        { name: 'system/extend/script.lua', data: sjisPureReturnLua },
+        { name: 'system/adv/main.lua', data: sjisMainLua },
+        { name: 'image/ui.ipt', data: sjisIpt },
+      ],
+      'pf8',
+    );
+
+    // Simulate a previous v3.0.9 (`version: 8`) manifest -> must flag needsAdvRepatch = true
+    const backupDir = path.join(gameDir, ADV_BACKUP_DIR_NAME);
+    fs.mkdirSync(backupDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(backupDir, 'manifest.json'),
+      JSON.stringify({ version: 8, engine: 'Artemis', createdFiles: [], patchedFiles: [], createdDirs: [] }),
+      'utf8',
+    );
+    assert.equal(needsAdvRepatch(gameDir), true, 'v3.0.9 (version 8) Artemis patch must trigger automatic v9 repatch');
+
+    const stats = patchAdvGame(gameDir, {}, { createBackup: true, applyLocaleFix: true, enableCgUnlock: true, fontScalePct: 125 });
+    assert.equal(stats.engine, 'Artemis');
+    assert.equal(stats.artemis_system_ini_patched, true);
+    assert.equal(needsAdvRepatch(gameDir), false);
+
+    const merged = buildMergedArtemisPfsMap([
+      path.join(gameDir, 'root.pfs'),
+      path.join(gameDir, 'root.pfs.000'),
+    ]);
+
+    // 1. Plain-text `system/first.iet` MUST be valid UTF-8 (no Shift-JIS 0x81 0x5B corruption!) without BOM
+    const firstIetHit = merged.merged.get('system/first.iet')!;
+    assert.equal(path.basename(firstIetHit.archivePath), 'root.pfs.000');
+    const firstIetBytes = extractPfsEntryBytes(firstIetHit.archivePath, firstIetHit.entry, firstIetHit.xorKey)!;
+    assert.equal(firstIetBytes[0] === 0xef && firstIetBytes[1] === 0xbb && firstIetBytes[2] === 0xbf, false);
+    const firstIetText = new TextDecoder('utf-8', { fatal: true }).decode(firstIetBytes);
+    assert.ok(firstIetText.includes('-- lua登録'));
+    assert.ok(firstIetText.includes('右クリックメニュー'));
+    assert.ok(firstIetText.includes('[font face="Microsoft JhengHei" size="30"]'));
+    assert.ok(firstIetText.includes('[lua]') && firstIetText.includes('[/lua]'));
+
+    // 2. Compiled Lua bytecode `system/adv/csv.lub` MUST remain untouched in original `root.pfs`
+    const lubHit = merged.merged.get('system/adv/csv.lub')!;
+    assert.equal(path.basename(lubHit.archivePath), 'root.pfs', '.lub bytecode must NEVER be modified or repacked');
+    assert.deepEqual(extractPfsEntryBytes(lubHit.archivePath, lubHit.entry, lubHit.xorKey), mockLubBytes);
+
+    // 3. Generic logic `system/adv/var.lua` MUST be UTF-8 AND keep `local size = 16` untouched
+    const varLuaHit = merged.merged.get('system/adv/var.lua')!;
+    const varLuaText = new TextDecoder('utf-8', { fatal: true }).decode(
+      extractPfsEntryBytes(varLuaHit.archivePath, varLuaHit.entry, varLuaHit.xorKey)!,
+    );
+    assert.ok(varLuaText.includes('-- 登録'));
+    assert.ok(varLuaText.includes('local size = 16'), 'Generic logic Lua variable size=16 must NEVER be scaled');
+
+    // 4. Pure `return { ... }` `system/extend/script.lua` MUST be UTF-8 without hook injected after return
+    const pureRetHit = merged.merged.get('system/extend/script.lua')!;
+    const pureRetText = new TextDecoder('utf-8', { fatal: true }).decode(
+      extractPfsEntryBytes(pureRetHit.archivePath, pureRetHit.entry, pureRetHit.xorKey)!,
+    );
+    assert.ok(pureRetText.includes('-- 登録'));
+    assert.equal(pureRetText.includes('FapTool Artemis Traditional Chinese Font'), false, 'Pure return-table Lua must not receive hook');
+
+    // 5. `system/adv/main.lua` receives hook BEFORE `return true` and is valid UTF-8 (and idempotent on re-injection)
+    const mainLuaHit = merged.merged.get('system/adv/main.lua')!;
+    const mainLuaText = new TextDecoder('utf-8', { fatal: true }).decode(
+      extractPfsEntryBytes(mainLuaHit.archivePath, mainLuaHit.entry, mainLuaHit.xorKey)!,
+    );
+    assert.ok(mainLuaText.includes('右クリックメニュー'));
+    assert.ok(mainLuaText.indexOf('FapTool Artemis Traditional Chinese Font') > 0);
+    assert.ok(mainLuaText.indexOf('FapTool Artemis Traditional Chinese Font') < mainLuaText.lastIndexOf('return true'));
+    const reInjected = injectArtemisLuaHookSafely(mainLuaText, '-- FapTool Artemis Traditional Chinese Font, Glossary & Safe CG Unlock Hook\npcall(function() end)\n-- [/FapTool Artemis Hook]\n');
+    assert.ok(reInjected.includes('return true'), 'Re-injecting Artemis hook must preserve trailing top-level return statement');
+    assert.ok(reInjected.indexOf('FapTool Artemis Traditional Chinese Font') < reInjected.lastIndexOf('return true'));
+
+    // 6. Shift-JIS `image/ui.ipt` and `system/system.ini` are both transcoded cleanly to UTF-8
+    const iptHit = merged.merged.get('image/ui.ipt')!;
+    const iptText = new TextDecoder('utf-8', { fatal: true }).decode(
+      extractPfsEntryBytes(iptHit.archivePath, iptHit.entry, iptHit.xorKey)!,
+    );
+    assert.ok(iptText.includes('右クリックメニュー'));
+
+    const sysIniHit = merged.merged.get('system/system.ini')!;
+    const sysIniText = extractPfsEntryBytes(sysIniHit.archivePath, sysIniHit.entry, sysIniHit.xorKey)!.toString('utf8');
+    assert.ok(sysIniText.includes('BOOT = system/first.iet'));
+    assert.ok(sysIniText.includes('CHARSET = UTF-8'));
+
+    // 7. 1-click restore cleanly removes generated files
+    const restored = restoreAdvGame(gameDir);
+    assert.equal(restored.ok, true);
+    assert.equal(fs.existsSync(path.join(gameDir, 'root.pfs.000')), false);
+    assert.equal(fs.existsSync(path.join(gameDir, 'system', 'system.ini')), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

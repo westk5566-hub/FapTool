@@ -101,16 +101,14 @@ export async function resolveTcFontForAdv(
   try {
     return await ensureNotoSansTc(assetsDir, customFontPath);
   } catch {
-    // Offline fallback: check standard Windows Traditional Chinese fonts (.ttf / .otf preferred over .ttc)
+    // Offline fallback: only single-face .otf / .ttf files (never drop raw .ttc collections into .ttf/.otf slots)
     const winRoot = process.env.WINDIR || 'C:\\Windows';
     const candidates = [
       path.join(winRoot, 'Fonts', 'NotoSansTC-Regular.otf'),
       path.join(winRoot, 'Fonts', 'NotoSansTC-Regular.ttf'),
       path.join(winRoot, 'Fonts', 'kaiu.ttf'),
-      path.join(winRoot, 'Fonts', 'msjh.ttc'),
-      path.join(winRoot, 'Fonts', 'mingliu.ttc'),
-      '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
-      '/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc',
+      '/usr/share/fonts/opentype/noto/NotoSansTC-Regular.otf',
+      '/usr/share/fonts/truetype/noto/NotoSansTC-Regular.ttf',
     ];
     for (const cand of candidates) {
       try {
