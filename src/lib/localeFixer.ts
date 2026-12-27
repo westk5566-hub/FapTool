@@ -2646,3 +2646,436 @@ export async function launchGameWithLocaleEmulator(
     ...(junctionNote ? { note: `已透過日本區碼 (ja-JP / CP932) 啟動 ${exeName}${junctionNote}` } : {}),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Artemis Engine Safe CG/Scene/Movie Unlock Scanner & Lua 5.1 QoL/Font/Glossary Hook
+// ---------------------------------------------------------------------------
+
+export const ARTEMIS_FAPTOOL_LUA_MARKER = '-- FapTool Artemis Traditional Chinese Font, Glossary & Safe CG Unlock Hook';
+
+export interface ArtemisCgFlagSpec {
+  table: 'gscr' | 'sys' | 'flg';
+  key: string;
+  subKey?: string;
+}
+
+export interface ArtemisQolLuaOptions {
+  enableCgUnlock?: boolean;
+  cgFlags?: ArtemisCgFlagSpec[];
+  nameGlossary?: Record<string, string>;
+}
+
+const ARTEMIS_CG_FORBIDDEN_KEY_RE =
+  /(?:vol|volume|mute|bgm_?vol|se_?vol|voice_?vol|vo_?vol|sound|audio|speed|wait|auto|skip|window|screen|full|fullscreen|mode|lang|font|size|alpha|opacity|opacity|bright|gamma|fade|cursor|mouse|key|pad|gamepad|save|load|slot|page|scroll|effect|shake|quake|confirm|dialog|config|cfg|option|opt|system|debug|version|ver|pos|rect|width|height|color|rgb)/i;
+
+const ARTEMIS_CG_ALLOWED_KEY_RE =
+  /(?:^|_)(?:cg|ev|event|gallery|gal|extra|ex|omake|scene|scn|replay|rep|rec|recall|kaisou|memory|mem|movie|mov|bgm|music|sound_?mode|end|ending|clear|clr|route|album|stand|still|hscene|h_?scene|ero|ecchi|open|unlock|seen|view|read)(?:$|_|[0-9])/i;
+
+function isSafeArtemisCgKey(rawKey: string): boolean {
+  const k = rawKey.trim();
+  if (!k || k.length > 80) return false;
+  if (ARTEMIS_CG_FORBIDDEN_KEY_RE.test(k)) return false;
+  return true;
+}
+
+/**
+ * Scans Artemis `.ast` and `.lua` scripts (plus optional image/movie asset paths) to collect
+ * safe CG, Scene/Replay, Movie, BGM, and Ending unlock flags (`gscr.*`, `sys.*`, `flg.*`,
+ * `evset`, `cgset`, `sceneset`, `movieset`, `bgmset`, etc.) while strictly excluding audio,
+ * volume, speed, display, and system config keys.
+ */
+export function scanArtemisCgFlagsFromScripts(
+  scripts: Array<{ name: string; content: string }>,
+  maxFlags = 1600,
+  assetNames: string[] = [],
+): ArtemisCgFlagSpec[] {
+  const seen = new Set<string>();
+  const out: ArtemisCgFlagSpec[] = [];
+
+  const pushSpec = (table: 'gscr' | 'sys' | 'flg', key: string, subKey?: string) => {
+    if (out.length >= maxFlags) return;
+    const cleanKey = key.trim();
+    const cleanSub = subKey ? subKey.trim() : undefined;
+    if (!cleanKey || cleanKey.length > 80) return;
+    if (ARTEMIS_CG_FORBIDDEN_KEY_RE.test(cleanKey)) return;
+    if (cleanSub && ARTEMIS_CG_FORBIDDEN_KEY_RE.test(cleanSub)) return;
+    const dedupId = `${table}|${cleanKey}|${cleanSub || ''}`;
+    if (seen.has(dedupId)) return;
+    seen.add(dedupId);
+    out.push(cleanSub ? { table, key: cleanKey, subKey: cleanSub } : { table, key: cleanKey });
+  };
+
+  for (const sc of scripts) {
+    const src = sc.content;
+    if (!src) continue;
+    const isGalleryFile = /(?:extra|gallery|cg|scene|replay|movie|omake|album|memory|kaisou|bgm)/i.test(sc.name);
+
+    // 1. Direct global save table assignments/checks:
+    //    gscr.ev01 = 1, gscr["cg_01"] = true, sys.extra.cg["ev01"], flg.clear = 1
+    const dotRe = /\b(gscr|sys|flg)(?:\.([A-Za-z_][A-Za-z0-9_]*))(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[["']([^"'\r\n]{1,64})["']\])?/g;
+    let m: RegExpExecArray | null;
+    while ((m = dotRe.exec(src)) !== null) {
+      const tbl = m[1] as 'gscr' | 'sys' | 'flg';
+      const k1 = m[2];
+      const k2 = m[3] || m[4];
+      if (!isSafeArtemisCgKey(k1)) continue;
+      if (k2) {
+        if (isGalleryFile || ARTEMIS_CG_ALLOWED_KEY_RE.test(k1) || ARTEMIS_CG_ALLOWED_KEY_RE.test(k2)) {
+          pushSpec(tbl, k1, k2);
+        }
+      } else if (isGalleryFile || ARTEMIS_CG_ALLOWED_KEY_RE.test(k1)) {
+        pushSpec(tbl, k1);
+      }
+    }
+
+    // 2. Bracketed gscr["ev_001"] / sys["cg_001"] / flg["scene_01"]
+    const brRe = /\b(gscr|sys|flg)\[["']([^"'\r\n]{1,64})["']\](?:\[["']([^"'\r\n]{1,64})["']\])?/g;
+    while ((m = brRe.exec(src)) !== null) {
+      const tbl = m[1] as 'gscr' | 'sys' | 'flg';
+      const k1 = m[2];
+      const k2 = m[3];
+      if (!isSafeArtemisCgKey(k1)) continue;
+      if (k2) {
+        if (isGalleryFile || ARTEMIS_CG_ALLOWED_KEY_RE.test(k1) || ARTEMIS_CG_ALLOWED_KEY_RE.test(k2)) {
+          pushSpec(tbl, k1, k2);
+        }
+      } else if (isGalleryFile || ARTEMIS_CG_ALLOWED_KEY_RE.test(k1)) {
+        pushSpec(tbl, k1);
+      }
+    }
+
+    // 3. Artemis `.ast` / `.lua` CG/Scene/Movie unlock tags:
+    //    {"evset", file="ev01a"}, {"cgset", id="cg01"}, {"sceneset", id="sc01"}, {"movieset", file="op"},
+    //    evset("ev01"), set_cg("cg01"), set_scene("h01"), set_movie("op")
+    const tagRe =
+      /\{\s*["']?(evset|cgset|sceneset|replayset|movieset|bgmset|endset|clearset)["']?\s*,\s*[^}]*?(?:file|id|name|flag|key)\s*=\s*["']([^"'\r\n]{1,64})["']/gi;
+    while ((m = tagRe.exec(src)) !== null) {
+      const kind = m[1].toLowerCase();
+      const val = m[2].trim();
+      if (!val || ARTEMIS_CG_FORBIDDEN_KEY_RE.test(val)) continue;
+      const bucket = kind.startsWith('scene') || kind.startsWith('replay')
+        ? 'scene'
+        : kind.startsWith('movie')
+          ? 'movie'
+          : kind.startsWith('bgm')
+            ? 'bgm'
+            : kind.startsWith('end') || kind.startsWith('clear')
+              ? 'clear'
+              : 'ev';
+      pushSpec('gscr', bucket, val);
+      pushSpec('gscr', val);
+    }
+
+    const fnRe =
+      /\b(?:evset|cgset|sceneset|movieset|bgmset|set_cg|set_ev|set_scene|set_replay|set_movie|unlock_cg|unlock_scene)\s*\(\s*["']([^"'\r\n]{1,64})["']/gi;
+    while ((m = fnRe.exec(src)) !== null) {
+      const val = m[1].trim();
+      if (val && !ARTEMIS_CG_FORBIDDEN_KEY_RE.test(val)) {
+        pushSpec('gscr', val);
+      }
+    }
+  }
+
+  // 4. Optional asset basenames (ev*, cg*, movie/*) as supplementary gallery keys
+  for (const rawAsset of assetNames) {
+    if (out.length >= maxFlags) break;
+    const norm = rawAsset.replace(/\\/g, '/').trim();
+    const base = path.posix.basename(norm).replace(/\.[^.]+$/, '');
+    if (!base || base.length > 48) continue;
+    if (/^(?:ev|cg|still|hcg|event)[_-]?[a-z0-9]+/i.test(base) && !ARTEMIS_CG_FORBIDDEN_KEY_RE.test(base)) {
+      pushSpec('gscr', 'ev', base);
+    }
+  }
+
+  return out;
+}
+
+function escapeLuaString(s: string): string {
+  return s
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n');
+}
+
+export function stripPreviousFapToolArtemisLuaHook(scriptText: string): string {
+  const idx = scriptText.indexOf(ARTEMIS_FAPTOOL_LUA_MARKER);
+  if (idx < 0) return scriptText;
+  return scriptText.slice(0, idx).trimEnd();
+}
+
+/**
+ * Generates a self-contained, 100% Lua 5.1 compatible, `pcall`-guarded Artemis QoL hook:
+ * 1. Traditional Chinese font fallback (`Microsoft JhengHei` / `Noto Sans TC` / `PMingLiU`)
+ *    whenever Artemis configures Japanese fonts (`MS Gothic`, `Meiryo`, `Yu Gothic`, etc.).
+ * 2. Strict Runtime Glossary Speaker Name translation hook wrapping Artemis name display
+ *    helpers (`mw_name`, `set_name`, `tag.name`, `init.chara` display names) so character
+ *    names ALWAYS match the user's glossary even when loaded dynamically from Lua/CSV tables.
+ * 3. Safe CG / Scene / Movie / BGM / Ending Unlock bound to `F8` (first press unlocks & snapshots
+ *    original gallery tables; second press restores original state cleanly; strictly protects
+ *    audio, volume, voice, speed, display, and system configuration keys).
+ */
+export function buildArtemisQolLuaHook(options: ArtemisQolLuaOptions = {}): string {
+  const enableCgUnlock = options.enableCgUnlock !== false;
+  const cgFlags = Array.isArray(options.cgFlags) ? options.cgFlags : [];
+
+  const rawGlossary = Object.entries(options.nameGlossary || {})
+    .map(([k, v]) => [k.trim(), v.trim()] as [string, string])
+    .filter(([k, v]) => k.length >= 1 && v.length >= 1 && k !== v && k.length <= 60 && v.length <= 80);
+
+  const glossaryPairs: string[] = [];
+  const seenG = new Set<string>();
+  const addPair = (k: string, v: string) => {
+    if (seenG.has(k) || seenG.size >= 1200) return;
+    seenG.add(k);
+    glossaryPairs.push(`["${escapeLuaString(k)}"]="${escapeLuaString(v)}"`);
+  };
+  for (const [k, v] of rawGlossary.slice(0, 450)) {
+    addPair(k, v);
+    if (!/^[【［〖]/.test(k) && !/^[【［〖]/.test(v)) {
+      addPair(`【${k}】`, `【${v}】`);
+      addPair(`［${k}］`, `［${v}］`);
+    }
+  }
+
+  const flagEntries = cgFlags.slice(0, 1200).map((f) =>
+    f.subKey
+      ? `{"${f.table}","${escapeLuaString(f.key)}","${escapeLuaString(f.subKey)}"}`
+      : `{"${f.table}","${escapeLuaString(f.key)}"}`,
+  );
+
+  const lines: string[] = [
+    ARTEMIS_FAPTOOL_LUA_MARKER,
+    'pcall(function()',
+    '  if _G.__ft_artemis_hook_loaded then return end',
+    '  _G.__ft_artemis_hook_loaded = true',
+    '',
+    '  -- 1. Traditional Chinese Font Override (Microsoft JhengHei / Noto Sans TC / PMingLiU)',
+    '  local FT_TC_FONT = "Microsoft JhengHei"',
+    '  local function ft_is_jp_font(f)',
+    '    if type(f) ~= "string" or f == "" then return false end',
+    '    local low = string.lower(f)',
+    '    return string.find(low, "gothic", 1, true) ~= nil',
+    '      or string.find(low, "mincho", 1, true) ~= nil',
+    '      or string.find(low, "meiryo", 1, true) ~= nil',
+    '      or string.find(low, "yugoth", 1, true) ~= nil',
+    '      or string.find(low, "msgoth", 1, true) ~= nil',
+    '      or string.find(f, "ゴシック", 1, true) ~= nil',
+    '      or string.find(f, "明朝", 1, true) ~= nil',
+    '      or string.find(f, "メイリオ", 1, true) ~= nil',
+    '  end',
+    '  local function ft_patch_font_table(tbl, depth)',
+    '    if type(tbl) ~= "table" or (depth or 0) > 3 then return end',
+    '    for k, v in pairs(tbl) do',
+    '      if type(v) == "string" and (k == "face" or k == "font" or k == "name" or k == "fontname" or k == "ttf") then',
+    '        if ft_is_jp_font(v) then tbl[k] = FT_TC_FONT end',
+    '      elseif type(v) == "table" then',
+    '        local kl = type(k) == "string" and string.lower(k) or ""',
+    '        if kl == "font" or kl == "fonts" or kl == "message" or kl == "mw" or kl == "name" or kl == "ui" or kl == "text" then',
+    '          ft_patch_font_table(v, (depth or 0) + 1)',
+    '        end',
+    '      end',
+    '    end',
+    '  end',
+    '  pcall(function() if type(_G.init) == "table" then ft_patch_font_table(_G.init, 0) end end)',
+    '  pcall(function() if type(_G.conf) == "table" then ft_patch_font_table(_G.conf, 0) end end)',
+    '  pcall(function() if type(_G.font) == "table" then ft_patch_font_table(_G.font, 0) end end)',
+    '  pcall(function() if type(_G.csv) == "table" and type(_G.csv.font) == "table" then ft_patch_font_table(_G.csv.font, 0) end end)',
+  ];
+
+  if (glossaryPairs.length > 0) {
+    lines.push(
+      '',
+      '  -- 2. Strict Runtime Glossary Speaker Name Hook',
+      `  _G.__ft_artemis_glossary = {${glossaryPairs.join(',')}}`,
+      '  local function ft_tr_name(s)',
+      '    if type(s) ~= "string" or #s == 0 or #s > 80 then return s end',
+      '    local direct = _G.__ft_artemis_glossary[s]',
+      '    if direct ~= nil then return direct end',
+      '    return s',
+      '  end',
+      '  _G.__ft_tr_name = ft_tr_name',
+      '  local function ft_wrap_name_fn(holder, fnKey)',
+      '    if type(holder) ~= "table" or type(holder[fnKey]) ~= "function" then return end',
+      '    if holder["__ft_wrapped_" .. fnKey] then return end',
+      '    local orig = holder[fnKey]',
+      '    holder["__ft_wrapped_" .. fnKey] = true',
+      '    holder[fnKey] = function(a, b, c, d)',
+      '      if type(a) == "string" then',
+      '        a = ft_tr_name(a)',
+      '      elseif type(a) == "table" then',
+      '        if type(a[2]) == "string" then a[2] = ft_tr_name(a[2])',
+      '        elseif type(a[1]) == "string" then',
+      '          local tr1 = ft_tr_name(a[1])',
+      '          if tr1 ~= a[1] then a[2] = tr1 end',
+      '        end',
+      '        if type(a.text) == "string" then a.text = ft_tr_name(a.text) end',
+      '        if type(a.name) == "string" then a.name = ft_tr_name(a.name) end',
+      '      end',
+      '      if type(b) == "string" then b = ft_tr_name(b) end',
+      '      return orig(a, b, c, d)',
+      '    end',
+      '  end',
+      '  ft_wrap_name_fn(_G, "mw_name")',
+      '  ft_wrap_name_fn(_G, "set_name")',
+      '  ft_wrap_name_fn(_G, "name_set")',
+      '  if type(_G.tag) == "table" then ft_wrap_name_fn(_G.tag, "name") end',
+      '  if type(_G.tags) == "table" then ft_wrap_name_fn(_G.tags, "name") end',
+    );
+  }
+
+  if (enableCgUnlock) {
+    lines.push(
+      '',
+      '  -- 3. Safe CG / Scene / Movie / BGM Unlock (F8 Toggle + Snapshot Restore)',
+      `  _G.__ft_artemis_cg_flags = {${flagEntries.join(',')}}`,
+      '  _G.__ft_artemis_cg_unlocked = false',
+      '  _G.__ft_artemis_cg_snapshot = nil',
+      '  local function ft_is_forbidden_key(k)',
+      '    if type(k) ~= "string" then return false end',
+      '    local low = string.lower(k)',
+      '    return string.find(low, "vol", 1, true) ~= nil',
+      '      or string.find(low, "mute", 1, true) ~= nil',
+      '      or string.find(low, "speed", 1, true) ~= nil',
+      '      or string.find(low, "window", 1, true) ~= nil',
+      '      or string.find(low, "screen", 1, true) ~= nil',
+      '      or string.find(low, "sound", 1, true) ~= nil',
+      '      or string.find(low, "voice", 1, true) ~= nil',
+      '      or string.find(low, "config", 1, true) ~= nil',
+      '      or string.find(low, "option", 1, true) ~= nil',
+      '      or string.find(low, "font", 1, true) ~= nil',
+      '      or string.find(low, "lang", 1, true) ~= nil',
+      '  end',
+      '  local function ft_is_gallery_key(k)',
+      '    if type(k) ~= "string" or ft_is_forbidden_key(k) then return false end',
+      '    local low = string.lower(k)',
+      '    return string.find(low, "cg", 1, true) ~= nil',
+      '      or string.find(low, "ev", 1, true) ~= nil',
+      '      or string.find(low, "extra", 1, true) ~= nil',
+      '      or string.find(low, "gallery", 1, true) ~= nil',
+      '      or string.find(low, "scene", 1, true) ~= nil',
+      '      or string.find(low, "replay", 1, true) ~= nil',
+      '      or string.find(low, "movie", 1, true) ~= nil',
+      '      or string.find(low, "bgm", 1, true) ~= nil',
+      '      or string.find(low, "clear", 1, true) ~= nil',
+      '      or string.find(low, "end", 1, true) ~= nil',
+      '      or string.find(low, "omake", 1, true) ~= nil',
+      '      or string.find(low, "album", 1, true) ~= nil',
+      '      or string.find(low, "kaisou", 1, true) ~= nil',
+      '  end',
+      '  local function ft_deep_copy(t, depth)',
+      '    if type(t) ~= "table" or (depth or 0) > 4 then return t end',
+      '    local r = {}',
+      '    for k, v in pairs(t) do r[k] = ft_deep_copy(v, (depth or 0) + 1) end',
+      '    return r',
+      '  end',
+      '  local function ft_unlock_table_values(tbl, depth)',
+      '    if type(tbl) ~= "table" or (depth or 0) > 3 then return end',
+      '    for k, v in pairs(tbl) do',
+      '      if not ft_is_forbidden_key(k) then',
+      '        if type(v) == "table" then',
+      '          ft_unlock_table_values(v, (depth or 0) + 1)',
+      '        elseif v == false or v == 0 then',
+      '          tbl[k] = (type(v) == "boolean") and true or 1',
+      '        end',
+      '      end',
+      '    end',
+      '  end',
+      '  local function ft_apply_cg_unlock()',
+      '    local snap = {}',
+      '    for _, rootName in ipairs({"gscr", "sys", "flg"}) do',
+      '      local rt = _G[rootName]',
+      '      if type(rt) == "table" then',
+      '        snap[rootName] = {}',
+      '        for k, v in pairs(rt) do',
+      '          if ft_is_gallery_key(k) then',
+      '            snap[rootName][k] = ft_deep_copy(v, 0)',
+      '            if type(v) == "table" then',
+      '              ft_unlock_table_values(v, 0)',
+      '            elseif v == false or v == 0 then',
+      '              rt[k] = (type(v) == "boolean") and true or 1',
+      '            end',
+      '          end',
+      '        end',
+      '      end',
+      '    end',
+      '    for _, spec in ipairs(_G.__ft_artemis_cg_flags) do',
+      '      local rt = _G[spec[1]]',
+      '      if type(rt) == "table" then',
+      '        local k1, k2 = spec[2], spec[3]',
+      '        if snap[spec[1]] and snap[spec[1]][k1] == nil then',
+      '          snap[spec[1]][k1] = (rt[k1] == nil) and "__FT_NIL__" or ft_deep_copy(rt[k1], 0)',
+      '        end',
+      '        if k2 then',
+      '          if type(rt[k1]) ~= "table" then rt[k1] = {} end',
+      '          rt[k1][k2] = true',
+      '        else',
+      '          rt[k1] = true',
+      '        end',
+      '      end',
+      '    end',
+      '    _G.__ft_artemis_cg_snapshot = snap',
+      '    _G.__ft_artemis_cg_unlocked = true',
+      '    pcall(function() if type(_G.sys_save) == "function" then _G.sys_save() end end)',
+      '    pcall(function() if type(_G.save_sys) == "function" then _G.save_sys() end end)',
+      '  end',
+      '  local function ft_restore_cg_unlock()',
+      '    local snap = _G.__ft_artemis_cg_snapshot',
+      '    if type(snap) == "table" then',
+      '      for rootName, entries in pairs(snap) do',
+      '        local rt = _G[rootName]',
+      '        if type(rt) == "table" then',
+      '          for k, oldVal in pairs(entries) do',
+      '            if oldVal == "__FT_NIL__" then rt[k] = nil else rt[k] = ft_deep_copy(oldVal, 0) end',
+      '          end',
+      '        end',
+      '      end',
+      '    end',
+      '    _G.__ft_artemis_cg_unlocked = false',
+      '    pcall(function() if type(_G.sys_save) == "function" then _G.sys_save() end end)',
+      '    pcall(function() if type(_G.save_sys) == "function" then _G.save_sys() end end)',
+      '  end',
+      '  _G.__ft_artemis_toggle_cg = function()',
+      '    if _G.__ft_artemis_cg_unlocked then',
+      '      ft_restore_cg_unlock()',
+      '    else',
+      '      ft_apply_cg_unlock()',
+      '    end',
+      '  end',
+      '  -- Wrap common Artemis gallery check getters when F8 unlock is active',
+      '  for _, fnName in ipairs({"is_cg_open", "check_cg", "check_ev", "check_scene", "check_replay", "check_movie", "extra_check", "ev_check", "cg_check"}) do',
+      '    if type(_G[fnName]) == "function" and not _G["__ft_orig_" .. fnName] then',
+      '      local orig = _G[fnName]',
+      '      _G["__ft_orig_" .. fnName] = orig',
+      '      _G[fnName] = function(a, b, c, d)',
+      '        if _G.__ft_artemis_cg_unlocked then return true end',
+      '        return orig(a, b, c, d)',
+      '      end',
+      '    end',
+      '  end',
+      '  -- Bind F8 hotkey (VK_F8 = 119 / 0x77 / "F8") cleanly into Artemis key handlers',
+      '  for _, kFn in ipairs({"key_down", "on_key", "key_func", "sys_key"}) do',
+      '    if type(_G[kFn]) == "function" and not _G["__ft_orig_" .. kFn] then',
+      '      local orig = _G[kFn]',
+      '      _G["__ft_orig_" .. kFn] = orig',
+      '      _G[kFn] = function(key, a, b, c)',
+      '        if key == 119 or key == 0x77 or key == "F8" or key == "f8" then',
+      '          pcall(_G.__ft_artemis_toggle_cg)',
+      '          return true',
+      '        end',
+      '        return orig(key, a, b, c)',
+      '      end',
+      '    end',
+      '  end',
+      '  pcall(function()',
+      '    if type(_G.e) == "table" and type(_G.e.tag) == "function" then',
+      '      _G.e:tag{"keyconfig", role="faptool_cg_unlock", keys="F8", func="__ft_artemis_toggle_cg"}',
+      '    end',
+      '  end)',
+    );
+  }
+
+  lines.push('end)', '');
+  return lines.join('\n');
+}
+

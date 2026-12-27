@@ -128,7 +128,8 @@ export function resolveGameTargetPath(rawInput: string, baseDir?: string): strin
       // Even if non-existent (e.g. unit test or synthetic path), strip obvious executable/script filenames
       const ext = path.extname(resolved).toLowerCase();
       if (
-        ['.exe', '.bat', '.cmd', '.lnk', '.rpgproject', '.rmmzproject', '.wolf', '.xp3', '.ks', '.rpy', '.ast', '.html'].includes(ext)
+        ['.exe', '.bat', '.cmd', '.lnk', '.rpgproject', '.rmmzproject', '.wolf', '.xp3', '.ks', '.rpy', '.ast', '.pfs', '.html'].includes(ext) ||
+        /\.pfs\.\d{3,4}$/i.test(resolved)
       ) {
         resolved = path.dirname(resolved);
       }
@@ -218,11 +219,19 @@ export function quickDetectGameEngine(
     }
   }
 
-  // 3. ADV engines pre-filter (KiriKiri .xp3/.ks, Tyrano data/scenario, Ren'Py game/, Artemis script/)
+  // 3. ADV engines pre-filter (KiriKiri .xp3/.ks, Tyrano data/scenario, Ren'Py game/, Artemis .pfs/.ast/script/)
   let maybeAdv = dirNamesLower.has('data') || dirNamesLower.has('game') || dirNamesLower.has('script') || dirNamesLower.has('scenario');
   if (!maybeAdv) {
     for (const n of namesLower) {
-      if (n.endsWith('.xp3') || n.endsWith('.ks') || n.endsWith('.rpy') || n.endsWith('.ast') || n === 'tyrano') {
+      if (
+        n.endsWith('.xp3') ||
+        n.endsWith('.ks') ||
+        n.endsWith('.rpy') ||
+        n.endsWith('.ast') ||
+        n.endsWith('.pfs') ||
+        /\.pfs\.\d{3,4}$/i.test(n) ||
+        n === 'tyrano'
+      ) {
         maybeAdv = true;
         break;
       }
@@ -490,6 +499,8 @@ function computeGameDataFingerprint(gameDir: string, scanJs: boolean): string {
           low.endsWith('.rpy') ||
           low.endsWith('.ast') ||
           low.endsWith('.xp3') ||
+          low.endsWith('.pfs') ||
+          /\.pfs\.\d{3,4}$/i.test(low) ||
           low === 'plugins.js'
         ) {
           try {

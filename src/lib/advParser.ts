@@ -16,15 +16,29 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  buildArtemisQolLuaHook,
   buildKiriKiriTcFontOverrideTjs,
   KIRIKIRI_AFTERINIT_TJS_NAME,
   KIRIKIRI_AFTERINIT2_TJS_NAME,
   KIRIKIRI_OVERRIDE_TJS_NAME,
   KIRIKIRI_OVERRIDE2_TJS_NAME,
   patchTjsLocaleChecks,
+  scanArtemisCgFlagsFromScripts,
   scanKiriKiriCgFlagsFromScripts,
+  stripPreviousFapToolArtemisLuaHook,
   writeWindowsLocaleSupportFiles,
 } from './localeFixer';
+import {
+  buildMergedArtemisPfsMap,
+  chooseNextArtemisPatchPfsRelName,
+  extractPfsEntryBytes,
+  isPfsFile,
+  isPfsFileName,
+  sortArtemisPfsFiles,
+  writePfsArchive,
+  type PfsEntry,
+  type PfsWriteFile,
+} from './pfsArchive';
 import { isR18Text } from './prompts';
 import type { EntryCategory, TextEntry } from './rpgmParser';
 import {
@@ -103,6 +117,10 @@ export interface AdvInspection {
   xp3ScriptCount: number;
   unpackedRpyRequired?: boolean;
   patchXp3Exists: boolean;
+  pfsFiles?: string[];
+  pfsScriptCount?: number;
+  patchPfsExists?: boolean;
+  pfsFormat?: 'pf8' | 'pf6';
 }
 
 export interface DiscoveredAdvGame {
@@ -117,10 +135,12 @@ export interface AdvPatchStats {
   files_modified: number;
   strings_replaced: number;
   patch_xp3?: string;
+  patch_pfs?: string;
   xp3_patched_in_place?: string[];
   encrypted_xp3_files: string[];
   locale_fixed?: boolean;
   override_tjs_applied?: boolean;
+  artemis_lua_patched?: boolean;
   tjs_locale_guards_patched?: number;
   locale_launcher?: string;
   le_config?: string;
@@ -462,9 +482,32 @@ export function inspectAdvGame(gameDir: string): AdvInspection | null {
     }
   }
 
-  // 3. Artemis Engine (*.ast scripts)
-  const astFiles = listFilesRecursive(root, 3, (_p, n) => /\.ast$/i.test(n));
-  if (astFiles.length > 0) {
+  const manifest = readBackupManifest(root);
+  const fapCreatedSet = new Set(
+    (manifest?.createdFiles ?? []).map((rel) => path.resolve(root, rel)),
+  );
+
+  // 3. Artemis Engine (*.pfs / *.pfs.NNN archives or loose *.ast scripts)
+  const allPfs = sortArtemisPfsFiles(
+    listFilesRecursive(root, 1, (full, n) => isPfsFileName(n) && isPfsFile(full)),
+  );
+  const scanPfs = allPfs.filter((p) => !fapCreatedSet.has(path.resolve(p)));
+  const patchPfsExists = Boolean(
+    manifest?.createdFiles?.some((rel) => isPfsFileName(rel) && fs.existsSync(path.join(root, rel))),
+  );
+  const astFiles = listFilesRecursive(root, 3, (_p, n) => /\.ast$/i.test(n)).filter(
+    (p) => !fapCreatedSet.has(path.resolve(p)),
+  );
+  if (astFiles.length > 0 || scanPfs.length > 0 || allPfs.length > 0) {
+    const mergedPfs = scanPfs.length > 0 ? buildMergedArtemisPfsMap(scanPfs) : null;
+    let pfsScriptCount = 0;
+    if (mergedPfs) {
+      for (const entryInfo of mergedPfs.merged.values()) {
+        if (/\.ast$/i.test(entryInfo.entry.name)) {
+          pfsScriptCount++;
+        }
+      }
+    }
     return {
       engine: 'Artemis',
       rootDir: root,
@@ -474,14 +517,14 @@ export function inspectAdvGame(gameDir: string): AdvInspection | null {
       encryptedXp3Files: [],
       xp3ScriptCount: 0,
       patchXp3Exists: false,
+      pfsFiles: scanPfs,
+      pfsScriptCount,
+      patchPfsExists,
+      pfsFormat: mergedPfs?.detectedVersion ?? 'pf8',
     };
   }
 
   // 4. KiriKiri / KAG3 (.xp3 archives or loose .ks scripts or startup.tjs/Config.tjs)
-  const manifest = readBackupManifest(root);
-  const fapCreatedSet = new Set(
-    (manifest?.createdFiles ?? []).map((rel) => path.resolve(root, rel)),
-  );
   const xp3Snaps = buildXp3SnapshotMap(root, manifest);
 
   const allXp3 = sortKiriKiriXp3Files(
@@ -627,6 +670,41 @@ export function readAdvGameTitle(gameDir: string): string {
         } catch {
           // ignore
         }
+      }
+    }
+  }
+
+  if (info.engine === 'Artemis') {
+    const extractArtemisTitleFromLua = (luaText: string): string | null => {
+      const m =
+        /\b(?:game_?title|window_?title|caption|title)\s*=\s*(["'])([^"'\r\n]{2,120})\1/i.exec(luaText);
+      const val = m?.[2]?.trim();
+      if (val && !ASSET_PATH_RE.test(val) && HAS_TRANSLATABLE_CHAR.test(val)) {
+        return val;
+      }
+      return null;
+    };
+    const titleCandidates = ['system/init.lua', 'system/config.lua', 'system/script.lua', 'config.lua'];
+    for (const rel of titleCandidates) {
+      const cand = path.join(root, rel);
+      if (fs.existsSync(cand)) {
+        try {
+          const t = extractArtemisTitleFromLua(decodeScriptBuffer(readOriginalLooseBuffer(root, cand)).text);
+          if (t) return t;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (info.pfsFiles && info.pfsFiles.length > 0) {
+      const { merged } = buildMergedArtemisPfsMap(info.pfsFiles);
+      for (const rel of titleCandidates) {
+        const hit = merged.get(rel.toLowerCase());
+        if (!hit) continue;
+        const bytes = extractPfsEntryBytes(hit.archivePath, hit.entry, hit.xorKey);
+        if (!bytes) continue;
+        const t = extractArtemisTitleFromLua(decodeScriptBuffer(bytes).text);
+        if (t) return t;
       }
     }
   }
@@ -2026,7 +2104,7 @@ function processRenpyContent(
 }
 
 // ---------------------------------------------------------------------------
-// Artemis (.ast) Lua Table Parser & Patcher
+// Artemis (.ast) Lua Table Parser & Patcher (Full Speaker + Multi-Segment + Strict Glossary)
 // ---------------------------------------------------------------------------
 
 const AST_ASSET_KEYS = new Set([
@@ -2041,6 +2119,7 @@ const AST_ASSET_KEYS = new Set([
   'se',
   'bgm',
   'vo',
+  'voice',
   'movie',
   'shader',
   'font',
@@ -2051,66 +2130,437 @@ const AST_ASSET_KEYS = new Set([
   'next',
   'jump',
   'link',
+  'ex',
+  'excall',
+  'sync',
+  'loop',
+  'vol',
+  'pan',
+  'x',
+  'y',
+  'z',
+  'ax',
+  'ay',
+  'mx',
+  'my',
+  'zoom',
+  'alpha',
+  'cond',
+  'exp',
+  'eval',
+  'key',
+  'size',
+  'color',
+  'style',
+  'align',
+  'type',
+  'ver',
+  'astver',
+  'astname',
 ]);
 
-const AST_KV_STR_RE = /^(\s*(?:([A-Za-z0-9_]+)\s*=\s*)?\{?\s*)(["'])((?:\\.|(?!\3).)+)\3(.*)$/;
+const AST_INLINE_TAG_NAMES = new Set([
+  'rt2',
+  'rt',
+  'r',
+  'n',
+  'w',
+  'wt',
+  'p',
+  'l',
+  'cm',
+  'er',
+  'ruby',
+  '/ruby',
+  'endruby',
+  'txruby',
+  'txkey',
+  'excall',
+  'ex',
+  'vo',
+  'voice',
+  'se',
+  'bgm',
+  'bg',
+  'fg',
+  'cg',
+  'ev',
+  'evset',
+  'cgset',
+  'sceneset',
+  'movieset',
+  'bgmset',
+  'movie',
+  'quake',
+  'flash',
+  'fade',
+  'wait',
+  'font',
+  '/font',
+  'color',
+  '/color',
+  'size',
+  '/size',
+  'speed',
+  'indent',
+  'del',
+  'line',
+  'savetitle',
+  'select',
+  'goto',
+  'jump',
+  'call',
+  'return',
+  'eval',
+  'if',
+  'else',
+  'endif',
+]);
 
-function processArtemisContent(
+const AST_TEXT_SECTION_NAMES = new Set(['ja', 'text', 'jp', 'zh', 'en', 'select', 'name', 'savetitle']);
+const AST_KV_STR_RE = /^(\s*(?:([A-Za-z0-9_]+)\s*=\s*)?\{?\s*)(["'])((?:\\.|(?!\3).)+)\3(.*)$/;
+const AST_INLINE_NAME_TABLE_RE =
+  /^(\s*(?:name\s*=\s*)?\{\s*(?:["']name["']\s*,\s*)?)(["'])((?:\\.|(?!\2).)+)\2(?:\s*,\s*(["'])((?:\\.|(?!\4).)+)\4)?(\s*,?\s*\}\s*,?\s*(?:--.*)?)$/;
+
+interface LuaStringToken {
+  start: number;
+  end: number;
+  quote: '"' | "'";
+  raw: string;
+  value: string;
+  keyName: string;
+  braceDepth: number;
+  isFirstInBrace: boolean;
+  enclosingTagName: string;
+}
+
+function scanLuaLineStrings(line: string): LuaStringToken[] {
+  const tokens: LuaStringToken[] = [];
+  const braceFirstTag: Array<string | null> = [];
+  let i = 0;
+
+  while (i < line.length) {
+    const ch = line[i];
+    // Lua single-line comment `--`
+    if (ch === '-' && line[i + 1] === '-') break;
+    if (ch === '{') {
+      braceFirstTag.push(null);
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      if (braceFirstTag.length > 0) braceFirstTag.pop();
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const start = i;
+      let j = i + 1;
+      while (j < line.length) {
+        if (line[j] === '\\' && j + 1 < line.length) {
+          j += 2;
+          continue;
+        }
+        if (line[j] === quote) break;
+        j++;
+      }
+      if (j >= line.length) break; // unclosed string on this line
+      const raw = line.slice(start + 1, j);
+      const value = unescapeRenpyLiteral(raw, quote);
+
+      // Inspect preceding text before `start` to determine `key = "..."` or `{ "..."`
+      const before = line.slice(0, start);
+      const kvMatch = /(?:^|[{,;\s])([A-Za-z0-9_]+)\s*=\s*$/.exec(before);
+      const keyName = kvMatch ? kvMatch[1].toLowerCase() : '';
+      const isFirstInBrace = /\{\s*$/.test(before);
+      const braceDepth = braceFirstTag.length;
+
+      let enclosingTagName = '';
+      if (braceDepth > 0) {
+        if (isFirstInBrace && !keyName) {
+          braceFirstTag[braceDepth - 1] = value.toLowerCase();
+          enclosingTagName = value.toLowerCase();
+        } else {
+          enclosingTagName = braceFirstTag[braceDepth - 1] || '';
+        }
+      }
+
+      tokens.push({
+        start,
+        end: j + 1,
+        quote,
+        raw,
+        value,
+        keyName,
+        braceDepth,
+        isFirstInBrace,
+        enclosingTagName,
+      });
+
+      i = j + 1;
+      continue;
+    }
+    i++;
+  }
+
+  return tokens;
+}
+
+function countLuaLineBracesOutsideStrings(line: string): number {
+  let delta = 0;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < line.length) {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '-' && line[i + 1] === '-') break;
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '{') {
+      delta++;
+    } else if (ch === '}') {
+      delta--;
+    }
+  }
+  return delta;
+}
+
+export function processArtemisContent(
   content: string,
   translations?: Map<string, string>,
   onEntry?: (text: string, category: EntryCategory, isSpeaker: boolean) => void,
+  glossary?: Record<string, string>,
 ): { patched: string; replacements: number } {
   const usesCrLf = content.includes('\r\n');
   const lines = content.split(/\r?\n/);
   const outLines: string[] = [];
   let replacements = 0;
 
-  let currentTopSection = '';
+  const hasGlossary = Boolean(glossary && Object.keys(glossary).length > 0);
+  const sortedGlossaryKeys = hasGlossary
+    ? Object.keys(glossary!).sort((a, b) => b.length - a.length)
+    : [];
+
+  // Track active named section + its brace depth so nested blocks pop cleanly
+  const sectionStack: Array<{ name: string; depth: number }> = [];
+  let braceDepth = 0;
+
+  const getActiveSection = (): string => {
+    for (let idx = sectionStack.length - 1; idx >= 0; idx--) {
+      const nm = sectionStack[idx].name;
+      if (AST_TEXT_SECTION_NAMES.has(nm)) return nm;
+    }
+    return sectionStack.length > 0 ? sectionStack[sectionStack.length - 1].name : '';
+  };
+
   for (const line of lines) {
     const trimmed = line.trim();
     const secMatch = /^([A-Za-z0-9_]+)\s*=\s*\{/.exec(trimmed);
-    if (secMatch) {
-      currentTopSection = secMatch[1].toLowerCase();
+    const lineBraceDelta = countLuaLineBracesOutsideStrings(line);
+    if (secMatch && lineBraceDelta > 0) {
+      sectionStack.push({ name: secMatch[1].toLowerCase(), depth: braceDepth });
     }
+
+    const currentSection = secMatch ? secMatch[1].toLowerCase() : getActiveSection();
 
     if (!trimmed || trimmed.startsWith('--')) {
       outLines.push(line);
+      braceDepth = Math.max(0, braceDepth + lineBraceDelta);
+      while (sectionStack.length > 0 && braceDepth <= sectionStack[sectionStack.length - 1].depth) {
+        sectionStack.pop();
+      }
       continue;
     }
 
-    // Match string literal assignments/array elements inside Artemis Lua tables
-    const m = AST_KV_STR_RE.exec(line);
-    if (m) {
-      const lead = m[1];
-      const key = (m[2] || '').toLowerCase();
-      const quote = m[3];
-      const rawVal = m[4];
-      const tail = m[5];
+    // 1. Dedicated Artemis speaker table lines:
+    //    `name = { "エリザ", "表示名" },` | `name = { "エリザ" },` | `{"name", "エリザ"},`
+    const isNameTableLine =
+      /^(?:name\s*=\s*\{|\{\s*["']name["']\s*,)/i.test(trimmed) && AST_INLINE_NAME_TABLE_RE.test(line);
+    if (isNameTableLine) {
+      const nmMatch = AST_INLINE_NAME_TABLE_RE.exec(line);
+      if (nmMatch) {
+        const prefix = nmMatch[1];
+        const q1 = nmMatch[2];
+        const raw1 = nmMatch[3];
+        const q2 = nmMatch[4];
+        const raw2 = nmMatch[5];
+        const suffix = nmMatch[6];
+        const val1 = unescapeRenpyLiteral(raw1, q1);
+        const val2 = raw2 !== undefined && q2 ? unescapeRenpyLiteral(raw2, q2) : null;
+        const displayOrig = val2 !== null ? val2 : val1;
 
-      // Skip asset keys and control tag markers like {"rt2"}, {"w"}, {"n"}
-      if (!AST_ASSET_KEYS.has(key) && !/^\{[^}]*\}$/.test(trimmed)) {
-        const val = unescapeRenpyLiteral(rawVal, quote);
-        const isSpeaker = key === 'name' || currentTopSection === 'name';
-        const isChoice = currentTopSection === 'select';
-        // Require Japanese chars unless explicitly under text/ja/name/select to avoid touching engine tokens
-        const explicitlyText =
-          key === 'ja' ||
-          key === 'text' ||
-          key === 'name' ||
-          currentTopSection === 'ja' ||
-          currentTopSection === 'text' ||
-          currentTopSection === 'name' ||
-          currentTopSection === 'select';
-
-        if (isReasonableAdvText(val) && (explicitlyText || HAS_JAPANESE_CHAR.test(val))) {
+        if (isReasonableAdvText(displayOrig)) {
           if (onEntry) {
-            onEntry(val, classifyAdvText(val, isSpeaker || isChoice ? 'ui' : 'dialogue'), isSpeaker);
+            onEntry(displayOrig, classifyAdvText(displayOrig, 'ui'), true);
           }
-          if (translations) {
-            const tr = translations.get(val);
+          if (translations || hasGlossary) {
+            const resolved = resolveKsSpeakerTranslation(
+              displayOrig,
+              translations,
+              glossary,
+              sortedGlossaryKeys,
+            );
+            if (resolved && resolved.trim() && resolved !== displayOrig) {
+              const trEsc = escapeRenpyLiteral(resolved.trim(), q2 || q1);
+              if (val2 !== null && q2) {
+                // Keep element 1 (internal character/voice ID) intact; translate element 2 (display name)
+                outLines.push(`${prefix}${q1}${raw1}${q1}, ${q2}${trEsc}${q2}${suffix}`);
+              } else if (/^name\s*=\s*\{/i.test(trimmed)) {
+                // Single-element `name = { "エリザ" }` -> `name = { "エリザ", "伊莉莎" }`
+                // Preserves name[1] for Artemis voice/chara lookup while displaying name[2] in namebox!
+                outLines.push(`${prefix}${q1}${raw1}${q1}, ${q1}${trEsc}${q1}${suffix}`);
+              } else {
+                // `{"name", "エリザ"}` -> `{"name", "エリザ", "伊莉莎"}`
+                outLines.push(`${prefix}${q1}${raw1}${q1}, ${q1}${trEsc}${q1}${suffix}`);
+              }
+              replacements++;
+              braceDepth = Math.max(0, braceDepth + lineBraceDelta);
+              while (sectionStack.length > 0 && braceDepth <= sectionStack[sectionStack.length - 1].depth) {
+                sectionStack.pop();
+              }
+              continue;
+            }
+          }
+        }
+        outLines.push(line);
+        braceDepth = Math.max(0, braceDepth + lineBraceDelta);
+        while (sectionStack.length > 0 && braceDepth <= sectionStack[sectionStack.length - 1].depth) {
+          sectionStack.pop();
+        }
+        continue;
+      }
+    }
+
+    // 2. Multi-segment Lua string scan (handles both multi-line & single-line `ja = { { "「台詞」", {"rt2"} } }`,
+    //    `select = { "選項A", "選項B" }`, `savetitle = "..."`, `name = "..."`, etc.)
+    const tokens = scanLuaLineStrings(line);
+    if (tokens.length > 0) {
+      const isNameSection = currentSection === 'name';
+      const isSelectSection = currentSection === 'select';
+      const isTextSection =
+        currentSection === 'ja' ||
+        currentSection === 'text' ||
+        currentSection === 'jp' ||
+        currentSection === 'savetitle' ||
+        isNameSection ||
+        isSelectSection;
+
+      let rebuilt = '';
+      let lastIdx = 0;
+      let lineChanged = false;
+
+      for (const tok of tokens) {
+        if (AST_ASSET_KEYS.has(tok.keyName)) continue;
+
+        // Skip inline engine tag name markers like `{"rt2"}`, `{"ruby", text="..."}`, `{"vo", file="..."}`
+        if (tok.isFirstInBrace && AST_INLINE_TAG_NAMES.has(tok.value.toLowerCase())) continue;
+        // Skip all attributes inside non-text inline tags (e.g. `{"vo", file="v001"}`, `{"ruby", text="ふりがな"}`)
+        if (tok.enclosingTagName && AST_INLINE_TAG_NAMES.has(tok.enclosingTagName)) {
+          // Only allow `"text"` inside `savetitle` / `select` if ever tagged, never ruby furigana or audio tags
+          if (tok.enclosingTagName !== 'savetitle' && tok.enclosingTagName !== 'select') {
+            continue;
+          }
+        }
+        // Skip standalone tag lines like `{"rt2"},` or `{"w"},`
+        if (tok.isFirstInBrace && /^[a-z0-9_/:.-]+$/i.test(tok.value) && !HAS_JAPANESE_CHAR.test(tok.value)) {
+          continue;
+        }
+
+        const isSpeaker = tok.keyName === 'name' || isNameSection;
+        const isChoice = isSelectSection || tok.keyName === 'select';
+        const isSaveTitle = tok.keyName === 'savetitle' || currentSection === 'savetitle';
+        const explicitlyText =
+          isTextSection ||
+          tok.keyName === 'ja' ||
+          tok.keyName === 'text' ||
+          tok.keyName === 'name' ||
+          tok.keyName === 'savetitle';
+
+        if (!isReasonableAdvText(tok.value)) continue;
+        if (!explicitlyText && !HAS_JAPANESE_CHAR.test(tok.value)) continue;
+
+        if (onEntry) {
+          onEntry(
+            tok.value,
+            classifyAdvText(tok.value, isSpeaker || isChoice || isSaveTitle ? 'ui' : 'dialogue'),
+            isSpeaker,
+          );
+        }
+
+        let tr: string | null = null;
+        if (isSpeaker && (translations || hasGlossary)) {
+          tr = resolveKsSpeakerTranslation(tok.value, translations, glossary, sortedGlossaryKeys);
+        } else if (translations) {
+          const direct = translations.get(tok.value);
+          if (direct && direct.trim() && direct !== tok.value) {
+            tr = enforceGlossaryOnDialogueSpeaker(tok.value, direct, glossary, sortedGlossaryKeys);
+          }
+        }
+
+        if (tr && tr.trim() && tr !== tok.value) {
+          rebuilt += line.slice(lastIdx, tok.start);
+          rebuilt += `${tok.quote}${escapeRenpyLiteral(tr, tok.quote)}${tok.quote}`;
+          lastIdx = tok.end;
+          lineChanged = true;
+          replacements++;
+        }
+      }
+
+      if (lineChanged) {
+        rebuilt += line.slice(lastIdx);
+        outLines.push(rebuilt);
+        braceDepth = Math.max(0, braceDepth + lineBraceDelta);
+        while (sectionStack.length > 0 && braceDepth <= sectionStack[sectionStack.length - 1].depth) {
+          sectionStack.pop();
+        }
+        continue;
+      }
+    } else {
+      // Fallback single-string regex for any exotic formatting
+      const m = AST_KV_STR_RE.exec(line);
+      if (m) {
+        const lead = m[1];
+        const key = (m[2] || '').toLowerCase();
+        const quote = m[3];
+        const rawVal = m[4];
+        const tail = m[5];
+
+        if (!AST_ASSET_KEYS.has(key) && !/^\{[^}]*\}$/.test(trimmed)) {
+          const val = unescapeRenpyLiteral(rawVal, quote);
+          const isSpeaker = key === 'name' || currentSection === 'name';
+          const isChoice = currentSection === 'select';
+          const explicitlyText =
+            key === 'ja' ||
+            key === 'text' ||
+            key === 'name' ||
+            currentSection === 'ja' ||
+            currentSection === 'text' ||
+            currentSection === 'name' ||
+            currentSection === 'select';
+
+          if (isReasonableAdvText(val) && (explicitlyText || HAS_JAPANESE_CHAR.test(val))) {
+            if (onEntry) {
+              onEntry(val, classifyAdvText(val, isSpeaker || isChoice ? 'ui' : 'dialogue'), isSpeaker);
+            }
+            const tr = isSpeaker
+              ? resolveKsSpeakerTranslation(val, translations, glossary, sortedGlossaryKeys)
+              : translations?.get(val)
+                ? enforceGlossaryOnDialogueSpeaker(val, translations.get(val)!, glossary, sortedGlossaryKeys)
+                : null;
             if (tr && tr.trim() && tr !== val) {
               outLines.push(`${lead}${quote}${escapeRenpyLiteral(tr, quote)}${quote}${tail}`);
               replacements++;
+              braceDepth = Math.max(0, braceDepth + lineBraceDelta);
+              while (sectionStack.length > 0 && braceDepth <= sectionStack[sectionStack.length - 1].depth) {
+                sectionStack.pop();
+              }
               continue;
             }
           }
@@ -2119,6 +2569,10 @@ function processArtemisContent(
     }
 
     outLines.push(line);
+    braceDepth = Math.max(0, braceDepth + lineBraceDelta);
+    while (sectionStack.length > 0 && braceDepth <= sectionStack[sectionStack.length - 1].depth) {
+      sectionStack.pop();
+    }
   }
 
   return {
@@ -2132,10 +2586,13 @@ function processArtemisContent(
 // ---------------------------------------------------------------------------
 
 export interface AdvCollectedScript {
-  kind: 'loose' | 'xp3';
+  kind: 'loose' | 'xp3' | 'pfs';
   filePath: string;
   xp3Path?: string;
   xp3Entry?: Xp3Entry;
+  pfsPath?: string;
+  pfsEntry?: PfsEntry;
+  pfsXorKey?: Buffer | null;
   buf: Buffer;
 }
 
@@ -2163,6 +2620,32 @@ export function collectAdvScripts(info: AdvInspection): AdvCollectedScript[] {
           buf: bytes,
         });
       }
+    }
+  }
+
+  if (info.engine === 'Artemis' && info.pfsFiles && info.pfsFiles.length > 0) {
+    // Loose files override PFS in Artemis; avoid duplicate extraction of shadowed .ast files
+    const looseRelLowerSet = new Set(
+      info.looseScriptFiles.map((fp) => path.relative(root, fp).replace(/\\/g, '/').toLowerCase()),
+    );
+    const { merged } = buildMergedArtemisPfsMap(info.pfsFiles);
+    const sortedKeys = Array.from(merged.keys()).sort();
+    for (const key of sortedKeys) {
+      const hit = merged.get(key)!;
+      if (!/\.ast$/i.test(hit.entry.name)) continue;
+      if (looseRelLowerSet.has(key)) continue;
+      const bytes = extractPfsEntryBytes(hit.archivePath, hit.entry, hit.xorKey);
+      if (!bytes) continue;
+      const decoded = decodeScriptBuffer(bytes);
+      if (looksLikeBinaryOrGarbledText(decoded.text)) continue;
+      items.push({
+        kind: 'pfs',
+        filePath: hit.entry.name,
+        pfsPath: hit.archivePath,
+        pfsEntry: hit.entry,
+        pfsXorKey: hit.xorKey,
+        buf: bytes,
+      });
     }
   }
 
@@ -2770,9 +3253,11 @@ export function patchAdvGame(
   let stringsReplaced = 0;
   let tjsLocaleGuardsPatched = 0;
   let overrideTjsApplied = false;
+  let artemisLuaPatched = false;
   let cgFlagsDetected = 0;
 
   const xp3PatchEntries = new Map<string, Buffer>();
+  const pfsPatchEntries = new Map<string, Buffer>();
   const perXp3Overrides = new Map<string, Map<string, Buffer>>();
   const patchSubdirs = new Set<string>();
   const looseAutoPathDirs = new Set<string>();
@@ -2823,7 +3308,7 @@ export function patchAdvGame(
     } else if (info.engine === 'RenPy') {
       result = processRenpyContent(text, transMap);
     } else {
-      result = processArtemisContent(text, transMap);
+      result = processArtemisContent(text, transMap, undefined, effectiveGlossary);
     }
 
     if (result.replacements <= 0) continue;
@@ -2889,6 +3374,10 @@ export function patchAdvGame(
       if (!hasEncryptedXp3) {
         registerPatchXp3Aliases(script.filePath, encoded);
       }
+    } else if (script.kind === 'pfs') {
+      // Artemis `.ast` scripts inside `.pfs` are packed non-destructively into the next sequential `root.pfs.NNN`
+      const encoded = Buffer.from(result.patched, 'utf8');
+      pfsPatchEntries.set(script.filePath, encoded);
     }
   }
 
@@ -3221,6 +3710,173 @@ export function patchAdvGame(
     patchXp3Rel = undefined;
   }
 
+  // 5b. Artemis Engine: QoL / Traditional Chinese Font / Runtime Glossary Speaker Hook / Safe F8 CG Unlock
+  //     + Non-destructive sequential patch archive (`root.pfs.003` / `root.pfs.000`, never modifies original `.pfs`!)
+  let patchPfsRel: string | undefined;
+  if (info.engine === 'Artemis') {
+    const hasPfsArchives = Boolean(info.pfsFiles && info.pfsFiles.length > 0);
+    const mergedPfs = hasPfsArchives ? buildMergedArtemisPfsMap(info.pfsFiles!) : null;
+
+    if (applyLocaleFix || enableCgUnlock || Object.keys(effectiveGlossary).length > 0) {
+      const artemisScanSources: Array<{ name: string; content: string }> = [];
+      const artemisAssetNames: string[] = [];
+      const seenArtSources = new Set<string>();
+      const pushArtSource = (name: string, content: string) => {
+        const norm = name.replace(/\\/g, '/').toLowerCase();
+        if (seenArtSources.has(norm)) return;
+        seenArtSources.add(norm);
+        artemisScanSources.push({ name, content });
+      };
+
+      if (enableCgUnlock) {
+        for (const sc of collectedScripts) {
+          try {
+            const decoded = decodeScriptBuffer(sc.buf).text;
+            if (!looksLikeBinaryOrGarbledText(decoded)) {
+              pushArtSource(sc.filePath, decoded);
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      // Collect `.lua` system/gallery scripts and image/movie assets from merged PFS & loose dirs
+      const luaEntryCandidates = new Map<string, { relPath: string; source: 'pfs' | 'loose'; fullPath?: string; text: string }>();
+      const fapCreatedFullSet = new Set(manifest.createdFiles.map((rel) => path.resolve(root, rel)));
+
+      const looseLuaFiles = listFilesRecursive(
+        root,
+        4,
+        (full, n) => /\.lua$/i.test(n) && !fapCreatedFullSet.has(path.resolve(full)),
+      );
+      for (const luaFile of looseLuaFiles) {
+        try {
+          const relLua = path.relative(root, luaFile).replace(/\\/g, '/');
+          const origBuf = readOriginalLooseBuffer(root, luaFile);
+          const decoded = decodeScriptBuffer(origBuf).text;
+          if (looksLikeBinaryOrGarbledText(decoded)) continue;
+          if (enableCgUnlock) pushArtSource(relLua, decoded);
+          luaEntryCandidates.set(relLua.toLowerCase(), {
+            relPath: relLua,
+            source: 'loose',
+            fullPath: luaFile,
+            text: decoded,
+          });
+        } catch {
+          // ignore
+        }
+      }
+
+      if (mergedPfs) {
+        for (const [keyLower, hit] of mergedPfs.merged.entries()) {
+          if (
+            enableCgUnlock &&
+            /\.(?:png|jpg|jpeg|bmp|webp|ipt|mp4|mpg|mpeg|wmv|ogv|flv|ogg|wav)$/i.test(hit.entry.name) &&
+            artemisAssetNames.length < 2500
+          ) {
+            artemisAssetNames.push(hit.entry.name);
+          }
+          if (!/\.lua$/i.test(hit.entry.name)) continue;
+          if (luaEntryCandidates.has(keyLower)) continue;
+          const bytes = extractPfsEntryBytes(hit.archivePath, hit.entry, hit.xorKey);
+          if (!bytes) continue;
+          const decoded = decodeScriptBuffer(bytes).text;
+          if (looksLikeBinaryOrGarbledText(decoded)) continue;
+          if (enableCgUnlock) pushArtSource(hit.entry.name, decoded);
+          luaEntryCandidates.set(keyLower, {
+            relPath: hit.entry.name,
+            source: 'pfs',
+            text: decoded,
+          });
+        }
+      }
+
+      const scannedArtFlags = enableCgUnlock
+        ? scanArtemisCgFlagsFromScripts(artemisScanSources, 1600, artemisAssetNames)
+        : [];
+      cgFlagsDetected = scannedArtFlags.length;
+
+      const artemisHookLua = buildArtemisQolLuaHook({
+        enableCgUnlock,
+        cgFlags: scannedArtFlags,
+        nameGlossary: effectiveGlossary,
+      });
+
+      // Pick the real Artemis Lua bootstrap script(s) to append our pcall-guarded hook to
+      const bootstrapPriority = [
+        'system/extend/script.lua',
+        'system/adv/main.lua',
+        'system/adv/mw.lua',
+        'system/adv/extra.lua',
+        'system/script.lua',
+        'system/init.lua',
+        'script/init.lua',
+      ];
+      const chosenLuaTargets: Array<{ relPath: string; source: 'pfs' | 'loose'; fullPath?: string; text: string }> = [];
+      for (const cand of bootstrapPriority) {
+        const hit = luaEntryCandidates.get(cand);
+        if (hit) {
+          chosenLuaTargets.push(hit);
+          if (chosenLuaTargets.length >= 2) break;
+        }
+      }
+      if (chosenLuaTargets.length === 0) {
+        // Fall back to first `.lua` under system/ or script/
+        const fallbackHit = Array.from(luaEntryCandidates.values()).find((it) =>
+          /^(?:system|script)\//i.test(it.relPath),
+        );
+        if (fallbackHit) chosenLuaTargets.push(fallbackHit);
+      }
+
+      for (const target of chosenLuaTargets) {
+        const cleanOrig = stripPreviousFapToolArtemisLuaHook(target.text);
+        const combined = cleanOrig ? `${cleanOrig}\n\n${artemisHookLua}` : artemisHookLua;
+        if (target.source === 'pfs' && hasPfsArchives) {
+          pfsPatchEntries.set(target.relPath, Buffer.from(combined, 'utf8'));
+          artemisLuaPatched = true;
+        } else if (target.source === 'loose' && target.fullPath) {
+          if (createBackup) backupLooseFileOnce(root, target.fullPath, manifest);
+          fs.writeFileSync(target.fullPath, combined, 'utf8');
+          artemisLuaPatched = true;
+        }
+      }
+
+      // If no Lua entry was found at all (minimal test/unpacked folder), provide standalone hook file cleanly
+      if (!artemisLuaPatched) {
+        if (hasPfsArchives) {
+          pfsPatchEntries.set('system/faptool_qol.lua', Buffer.from(artemisHookLua, 'utf8'));
+          artemisLuaPatched = true;
+        } else {
+          const fallbackRel = 'system/faptool_qol.lua';
+          const fallbackFull = path.join(root, fallbackRel);
+          ensureDirTracked(root, path.dirname(fallbackFull), manifest);
+          fs.writeFileSync(fallbackFull, artemisHookLua, 'utf8');
+          if (!manifest.createdFiles.includes(fallbackRel)) {
+            manifest.createdFiles.push(fallbackRel);
+          }
+          artemisLuaPatched = true;
+        }
+      }
+    }
+
+    if (hasPfsArchives && pfsPatchEntries.size > 0) {
+      patchPfsRel = chooseNextArtemisPatchPfsRelName(
+        root,
+        info.pfsFiles!,
+        existingManifest?.createdFiles,
+      );
+      const outPfs = path.join(root, patchPfsRel);
+      const filesToWrite: PfsWriteFile[] = Array.from(pfsPatchEntries.entries()).map(
+        ([name, data]) => ({ name, data }),
+      );
+      writePfsArchive(outPfs, filesToWrite, info.pfsFormat || 'pf8');
+      if (!manifest.createdFiles.includes(patchPfsRel)) {
+        manifest.createdFiles.push(patchPfsRel);
+      }
+    }
+  }
+
   // 6. Generate Windows Locale Emulator profile (<Game>.exe.le.config) + one-click launcher (FapTool_免轉區啟動.bat)
   //    for commercial Japanese desktop ADV engines (Lilith / Miel / KiriKiri / Artemis).
   let localeLauncherRel: string | undefined;
@@ -3248,21 +3904,25 @@ export function patchAdvGame(
     writeBackupManifest(root, manifest);
   }
 
-  const localeFixed = Boolean(overrideTjsApplied || tjsLocaleGuardsPatched > 0 || localeLauncherRel);
+  const localeFixed = Boolean(
+    overrideTjsApplied || artemisLuaPatched || tjsLocaleGuardsPatched > 0 || localeLauncherRel,
+  );
 
   return {
     engine: info.engine,
     files_modified: filesModified,
     strings_replaced: stringsReplaced,
     ...(patchXp3Rel ? { patch_xp3: patchXp3Rel } : {}),
+    ...(patchPfsRel ? { patch_pfs: patchPfsRel } : {}),
     ...(xp3PatchedInPlace.length > 0 ? { xp3_patched_in_place: xp3PatchedInPlace } : {}),
     encrypted_xp3_files: info.encryptedXp3Files.map((p) => path.basename(p)),
     ...(localeFixed ? { locale_fixed: true } : {}),
     ...(overrideTjsApplied ? { override_tjs_applied: true } : {}),
+    ...(artemisLuaPatched ? { artemis_lua_patched: true } : {}),
     ...(tjsLocaleGuardsPatched > 0 ? { tjs_locale_guards_patched: tjsLocaleGuardsPatched } : {}),
     ...(localeLauncherRel ? { locale_launcher: localeLauncherRel } : {}),
     ...(leConfigRel ? { le_config: leConfigRel } : {}),
-    ...(info.engine === 'KiriKiri' && overrideTjsApplied
+    ...((info.engine === 'KiriKiri' && overrideTjsApplied) || (info.engine === 'Artemis' && artemisLuaPatched)
       ? { cg_unlock_enabled: enableCgUnlock, cg_flags_detected: cgFlagsDetected }
       : {}),
   };

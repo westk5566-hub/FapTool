@@ -2009,6 +2009,22 @@ export function listUniversalSaves(gameDir: string, engine: string): UniversalSa
       };
     }
   }
+  if (eng === 'Artemis' && scanned.slots.length === 0) {
+    const rootSaves = scanNativeSaveFiles(
+      [normDir],
+      /^(?:autosave|saveg|system|qsave|save\d*)\.(?:dat|sav)$/i,
+    );
+    if (rootSaves.slots.length > 0) {
+      return {
+        engine: eng,
+        mode: 'host_native_sync',
+        saveDir: rootSaves.saveDir,
+        count: rootSaves.slots.length,
+        latestMtimeMs: rootSaves.latestMtimeMs,
+        slots: rootSaves.slots,
+      };
+    }
+  }
   return {
     engine: eng || 'Unknown',
     mode: 'host_native_sync',

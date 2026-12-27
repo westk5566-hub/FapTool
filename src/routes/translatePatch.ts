@@ -318,14 +318,16 @@ export function registerTranslateAndPatchRoutes(app: Express, ctx: ServerContext
           ? `（已原地寫入 ${advStats.xp3_patched_in_place.join(', ')}${advStats.patch_xp3 ? ` 並生成 ${advStats.patch_xp3}` : ''}，UTF-16LE BOM 編碼）`
           : advStats.patch_xp3
             ? `（已生成 ${advStats.patch_xp3}，UTF-16LE BOM 編碼）`
-            : '';
+            : advStats.patch_pfs
+              ? `（已無損生成遞增補丁封包 ${advStats.patch_pfs}，未改動原始 .pfs 封包）`
+              : '';
         const cgDesc = advStats.cg_unlock_enabled
-          ? `；已啟用 KiriKiri 安全全開 CG (F8，偵測 ${advStats.cg_flags_detected || 0} 項旗標)`
+          ? `；已啟用 ${advStats.engine} 安全全開 CG／回想 (F8，偵測 ${advStats.cg_flags_detected || 0} 項旗標)`
           : '';
         ctx.appendLog(
           `ADV 寫回完成 [${advStats.engine}]：修改 ${advStats.files_modified} 個劇本檔，替換 ${advStats.strings_replaced} 處字串` +
             xp3Desc +
-            (advStats.locale_fixed ? '；已自動套用商業作免轉區／繁體字型修正' : '') +
+            (advStats.locale_fixed ? '；已自動套用商業作免轉區／繁體字型與術語表人名掛載' : '') +
             cgDesc +
             (pollutedBlocked > 0 ? `（已攔截 ${pollutedBlocked} 句汙染內容）` : '') +
             (summary.untranslatedCount > 0 ? `；尚有 ${summary.untranslatedCount} 句未譯` : ''),

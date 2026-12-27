@@ -504,7 +504,11 @@ async function scanGame() {
           } else if (d.engine === "RenPy") {
             detail = `已載入 <code>.rpy</code> 劇本 <strong>${ai.loose_script_count}</strong> 個（保留對話角色、選項與 <code>{tag}/[var]</code> 標籤，原檔自動備份於 <code>faptool_adv_backup</code>）。`;
           } else {
-            detail = `已載入 <code>.ast</code> 劇本 <strong>${ai.loose_script_count}</strong> 個（自動跳過圖音資源鍵並保留原檔備份於 <code>faptool_adv_backup</code>）。`;
+            const pfsInfo = ai.pfs_count > 0
+              ? `封包 <strong>${ai.pfs_count}</strong> 個（<code>${escapeHtml((ai.pfs_files || []).join(", "))}</code>，含 <strong>${ai.pfs_script_count || 0}</strong> 個 <code>.ast</code> 劇本）` +
+                (ai.loose_script_count > 0 ? `、散檔劇本 <strong>${ai.loose_script_count}</strong> 個` : "")
+              : `散檔 <code>.ast</code> 劇本 <strong>${ai.loose_script_count}</strong> 個`;
+            detail = `已載入 Artemis ${pfsInfo} · 寫回時將比照 KiriKiri 管線嚴格依術語表翻譯人物姓名與對話，無損打包為遞增補丁封包（如 <code>root.pfs.003</code>，絕不改動原始大型封包），並同步注入繁體字型覆寫、執行期術語表人名修正、<strong>F8 安全全開 CG／回想</strong>外掛與免轉區啟動檔（可於 <code>faptool_adv_backup</code> 一鍵還原）。`;
           }
           const novelPdfBtnHtml = d.cached_count > 0
             ? `<button type="button" class="btn btn-sm" id="btn-adv-banner-novel" onclick='exportNovelPdf(${jsAttr(d.game_dir)})' data-tip="立即將目前已翻譯的劇本依章節、角色與對話整理成繁體小說 PDF 並存入遊戲資料夾">輸出小說 PDF</button>`

@@ -574,6 +574,12 @@ function resolveSpeakerName(
   const noRuby = rawSpeaker.replace(/\[ruby\b[^\]]*\]/gi, '').replace(/\[endruby\]/gi, '');
   const trimmed = noRuby.replace(/^【|】$/g, '').trim();
   if (!trimmed) return '';
+  if (glossary && glossary[trimmed]) {
+    const gVal = glossary[trimmed].trim();
+    if (gVal && (!requireTranslated || !HAS_JP_KANA_RE.test(gVal))) {
+      return gVal;
+    }
+  }
   const direct =
     lookupTranslationValue(trimmed, transMap) ??
     lookupTranslationValue(`【${trimmed}】`, transMap);
@@ -581,12 +587,6 @@ function resolveSpeakerName(
     const cleanDirect = cleanAdvTextForNovel(direct).replace(/^【|】$/g, '').trim();
     if (cleanDirect && !looksLikeUntranslatedJpTranslation(trimmed, cleanDirect)) {
       return cleanDirect;
-    }
-  }
-  if (glossary && glossary[trimmed]) {
-    const gVal = glossary[trimmed].trim();
-    if (!requireTranslated || !HAS_JP_KANA_RE.test(gVal)) {
-      return gVal;
     }
   }
   const fallback = cleanAdvTextForNovel(applyGlossaryFallback(trimmed, glossary))
@@ -1268,17 +1268,59 @@ const AST_NON_TEXT_KEYS = new Set([
 ]);
 const AST_LINE_RE = /^\s*(?:([A-Za-z0-9_]+)\s*=\s*)?\{?\s*(["'])((?:\\.|(?!\2).)+)\2/;
 
+const AST_INLINE_TAG_SKIP_SET = new Set([
+  'rt2',
+  'rt',
+  'r',
+  'n',
+  'w',
+  'wt',
+  'p',
+  'l',
+  'cm',
+  'er',
+  'ruby',
+  '/ruby',
+  'endruby',
+  'txruby',
+  'excall',
+  'ex',
+  'vo',
+  'voice',
+  'se',
+  'bgm',
+  'bg',
+  'fg',
+  'cg',
+  'ev',
+  'evset',
+  'cgset',
+  'sceneset',
+  'movieset',
+  'bgmset',
+  'movie',
+  'quake',
+  'flash',
+  'fade',
+  'wait',
+]);
+
+const AST_NOVEL_NAME_TABLE_RE =
+  /^\s*(?:name\s*=\s*)?\{\s*(?:["']name["']\s*,\s*)?(["'])((?:\\.|(?!\1).)+)\1(?:\s*,\s*(["'])((?:\\.|(?!\3).)+)\3)?\s*,?\s*\}\s*,?\s*(?:--.*)?$/;
+
 function parseArtemisScriptToNovelBlocks(
   content: string,
   transMap: Map<string, string>,
   glossary?: Record<string, string>,
 ): {
   blocks: NovelBlock[];
+  firstLabelHeading?: string;
   translatedLineCount: number;
   totalLineCount: number;
 } {
   const lines = content.split(/\r?\n/);
   const blocks: NovelBlock[] = [];
+  let firstLabelHeading: string | undefined;
   let currentSection = '';
   let currentSpeaker: string | undefined;
   let pendingChoices: string[] = [];
@@ -1296,55 +1338,116 @@ function parseArtemisScriptToNovelBlocks(
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('--')) continue;
+
+    // 1. Dedicated speaker table: `name = { "エリザ", "表示名" }` or `name = { "エリザ" }`
+    // Handle BEFORE updating currentSection so single-line `name = { ... }` does NOT clobber `ja`/`text`!
+    if (/^(?:name\s*=\s*\{|\{\s*["']name["']\s*,)/i.test(trimmed)) {
+      const nm = AST_NOVEL_NAME_TABLE_RE.exec(trimmed);
+      if (nm) {
+        const rawDisp = nm[4] !== undefined && nm[3] ? unescapeQuoted(nm[4], nm[3]) : unescapeQuoted(nm[2], nm[1]);
+        if (rawDisp && HAS_CJK_OR_ALPHA_RE.test(rawDisp) && !ASSET_LIKE_RE.test(rawDisp)) {
+          currentSpeaker = resolveSpeakerName(rawDisp, transMap, glossary, hasAnyTranslations) || undefined;
+        }
+        continue;
+      }
+    }
+
+    // Only update currentSection for block-opening lines (ignore single-line closed tables like `savetitle = { ... }`)
     const sec = /^([A-Za-z0-9_]+)\s*=\s*\{/.exec(trimmed);
-    if (sec) {
+    if (sec && !trimmed.includes('}')) {
       currentSection = sec[1].toLowerCase();
     }
-    const m = AST_LINE_RE.exec(line);
-    if (!m) continue;
-    const key = (m[1] || '').toLowerCase();
-    if (AST_NON_TEXT_KEYS.has(key) || /^\{[^}]*\}$/.test(trimmed)) continue;
-    const val = unescapeQuoted(m[3], m[2]);
-    if (!HAS_CJK_OR_ALPHA_RE.test(val) || ASSET_LIKE_RE.test(val)) continue;
 
-    if (key === 'name' || currentSection === 'name') {
-      currentSpeaker = resolveSpeakerName(val, transMap, glossary, hasAnyTranslations) || undefined;
-      continue;
+    // Strip inline Artemis command tables like `{"ruby", text="せんぱい"}`, `{"/ruby"}`, `{"rt2"}`, `{"vo", ...}`
+    // so ruby furigana `text="..."` and tag names never pollute novel dialogue text.
+    const lineForScan = line.replace(
+      /\{\s*["']([^"']+)["'](?:\s*,[^}]*)?\}/g,
+      (full, tagName: string) => {
+        const lower = String(tagName || '').toLowerCase();
+        if (AST_INLINE_TAG_SKIP_SET.has(lower) || /^\/[a-z0-9_]+$/i.test(lower)) {
+          return ' ';
+        }
+        return full;
+      },
+    );
+
+    // 2. Scan all quoted strings on the line (handles multi-segment `ja = { { "「台詞」", {"rt2"} } }`)
+    const segs: Array<{ key: string; val: string }> = [];
+    const strRe = /(?:([A-Za-z0-9_]+)\s*=\s*)?(\{\s*)?(["'])((?:\\.|(?!\3).)+)\3/g;
+    let sm: RegExpExecArray | null;
+    while ((sm = strRe.exec(lineForScan)) !== null) {
+      const key = (sm[1] || '').toLowerCase();
+      const afterBrace = Boolean(sm[2]);
+      const val = unescapeQuoted(sm[4], sm[3]);
+      if (AST_NON_TEXT_KEYS.has(key)) continue;
+      if (afterBrace && AST_INLINE_TAG_SKIP_SET.has(val.toLowerCase())) continue;
+      if (!HAS_CJK_OR_ALPHA_RE.test(val) || ASSET_LIKE_RE.test(val)) continue;
+      if (afterBrace && /^[a-z0-9_/:.-]+$/i.test(val) && !HAS_JP_KANA_RE.test(val)) continue;
+      segs.push({ key, val });
     }
 
-    if (currentSection === 'select') {
+    if (segs.length === 0) {
+      const m = AST_LINE_RE.exec(lineForScan);
+      if (!m) continue;
+      const key = (m[1] || '').toLowerCase();
+      if (AST_NON_TEXT_KEYS.has(key) || /^\{[^}]*\}$/.test(trimmed)) continue;
+      const val = unescapeQuoted(m[3], m[2]);
+      if (!HAS_CJK_OR_ALPHA_RE.test(val) || ASSET_LIKE_RE.test(val)) continue;
+      segs.push({ key, val });
+    }
+
+    const joinedDialogueParts: string[] = [];
+    for (const seg of segs) {
+      const { key, val } = seg;
+      if (key === 'savetitle') {
+        const resolvedTitle = resolveLineTranslation(val, transMap, glossary);
+        if (resolvedTitle.text && !firstLabelHeading) {
+          firstLabelHeading = resolvedTitle.text;
+        }
+        continue;
+      }
+      if (key === 'name' || currentSection === 'name') {
+        currentSpeaker = resolveSpeakerName(val, transMap, glossary, hasAnyTranslations) || undefined;
+        continue;
+      }
+      if (currentSection === 'select' || key === 'select') {
+        totalLineCount++;
+        const resolved = resolveLineTranslation(val, transMap, glossary);
+        if (resolved.isTranslated) translatedLineCount++;
+        if (resolved.text && !(hasAnyTranslations && !resolved.isTranslated && HAS_JP_KANA_RE.test(resolved.text))) {
+          pendingChoices.push(resolved.text);
+        }
+        continue;
+      }
+
+      const explicitlyText =
+        key === 'ja' || key === 'text' || currentSection === 'ja' || currentSection === 'text';
+      if (!explicitlyText && !HAS_JP_KANA_RE.test(val) && !transMap.has(val)) continue;
+
+      flushChoices();
       totalLineCount++;
       const resolved = resolveLineTranslation(val, transMap, glossary);
       if (resolved.isTranslated) translatedLineCount++;
-      if (resolved.text && !(hasAnyTranslations && !resolved.isTranslated && HAS_JP_KANA_RE.test(resolved.text))) {
-        pendingChoices.push(resolved.text);
+      if (!resolved.text) continue;
+      if (hasAnyTranslations && !resolved.isTranslated && HAS_JP_KANA_RE.test(resolved.text)) {
+        continue;
       }
-      continue;
+      joinedDialogueParts.push(resolved.text);
     }
 
-    const explicitlyText = key === 'ja' || key === 'text' || currentSection === 'ja' || currentSection === 'text';
-    if (!explicitlyText && !HAS_JP_KANA_RE.test(val) && !transMap.has(val)) continue;
-
-    flushChoices();
-    totalLineCount++;
-    const resolved = resolveLineTranslation(val, transMap, glossary);
-    if (resolved.isTranslated) translatedLineCount++;
-    if (!resolved.text) continue;
-    if (hasAnyTranslations && !resolved.isTranslated && HAS_JP_KANA_RE.test(resolved.text)) {
-      currentSpeaker = undefined;
-      continue;
-    }
-
-    if (currentSpeaker || /^[「『（]/.test(resolved.text)) {
-      blocks.push({ kind: 'dialogue', speaker: currentSpeaker, text: resolved.text });
-      currentSpeaker = undefined;
-    } else {
-      blocks.push({ kind: 'narration', text: resolved.text });
+    if (joinedDialogueParts.length > 0) {
+      const combinedText = joinedDialogueParts.join('');
+      if (currentSpeaker || /^[「『（]/.test(combinedText)) {
+        blocks.push({ kind: 'dialogue', speaker: currentSpeaker, text: combinedText });
+        currentSpeaker = undefined;
+      } else {
+        blocks.push({ kind: 'narration', text: combinedText });
+      }
     }
   }
 
   flushChoices();
-  return { blocks, translatedLineCount, totalLineCount };
+  return { blocks, firstLabelHeading, translatedLineCount, totalLineCount };
 }
 
 /**

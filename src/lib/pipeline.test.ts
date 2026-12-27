@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.6 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.7 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.6');
-  assert.equal(APP_VERSION, '3.0.6');
+  assert.equal(pkg.version, '3.0.7');
+  assert.equal(APP_VERSION, '3.0.7');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.6/m, 'README.md must include a v3.0.6 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.6-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.7/m, 'README.md must include a v3.0.7 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.7-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -11034,6 +11034,281 @@ test('v3.0.6 ExternMessage.js CSV root-cause fix (メッセージID header, quot
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('v3.0.7 Artemis Engine (PRISON_ACADEMIA) full parity: pf8/pf6 multi-volume PFS reader/writer, strict glossary speaker names, F8 CG unlock + TC font Lua hook, Novel PDF, root .dat saves, and clean restore', async () => {
+  const {
+    buildMergedArtemisPfsMap,
+    buildPfsArchiveBuffer,
+    extractPfsEntryBytes,
+    inspectPfsArchive,
+    writePfsArchive,
+  } = await import('./pfsArchive');
+  const {
+    extractAdvEntries,
+    extractAdvTerms,
+    inspectAdvGame,
+    patchAdvGame,
+    readAdvGameTitle,
+    restoreAdvGame,
+  } = await import('./advParser');
+  const { buildAdvNovelChapters } = await import('./advNovelPdf');
+  const { resolveGameTargetPath, quickDetectGameEngine } = await import('./fastScanner');
+  const { listUniversalSaves } = await import('./saveSync');
+  const { ARTEMIS_FAPTOOL_LUA_MARKER, scanArtemisCgFlagsFromScripts } = await import('./localeFixer');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-artemis-307-'));
+  try {
+    // 1. Unit-test pf8 (SHA-1 XOR) & pf6 (unencrypted) binary round-trip + unencrypted .mp4 handling
+    const pf8Buf = buildPfsArchiveBuffer(
+      [
+        { name: 'script/01_01.ast', data: Buffer.from('ast = { text = { "テスト" } }', 'utf8') },
+        { name: 'movie/op.mp4', data: Buffer.from('FAKE_MP4_UNENCRYPTED_BYTES', 'utf8') },
+      ],
+      'pf8',
+    );
+    const tmpPf8 = path.join(tmpDir, 'unit_test.pfs');
+    fs.writeFileSync(tmpPf8, pf8Buf);
+    assert.equal(pf8Buf.subarray(0, 3).toString('ascii'), 'pf8');
+    // Encrypted .ast payload must NOT appear as plaintext inside pf8 archive, while .mp4 stays plaintext
+    assert.equal(pf8Buf.includes(Buffer.from('テスト', 'utf8')), false, 'pf8 .ast payload must be SHA-1 XOR encrypted');
+    assert.equal(pf8Buf.includes(Buffer.from('FAKE_MP4_UNENCRYPTED_BYTES', 'utf8')), true, 'pf8 .mp4 payload must remain unencrypted');
+
+    const pf8Info = inspectPfsArchive(tmpPf8);
+    assert.equal(pf8Info.valid, true);
+    assert.equal(pf8Info.version, 'pf8');
+    assert.equal(pf8Info.entries.length, 2);
+    assert.ok(pf8Info.xorKey && pf8Info.xorKey.length === 20);
+    const astEntry = pf8Info.entries.find((e) => e.name === 'script/01_01.ast')!;
+    const decAst = extractPfsEntryBytes(tmpPf8, astEntry, pf8Info.xorKey)!;
+    assert.equal(decAst.toString('utf8'), 'ast = { text = { "テスト" } }');
+    fs.unlinkSync(tmpPf8);
+
+    const pf6Buf = buildPfsArchiveBuffer(
+      [{ name: 'script/01.ast', data: Buffer.from('pf6 plain payload', 'utf8') }],
+      'pf6',
+    );
+    const tmpPf6 = path.join(tmpDir, 'unit_test_pf6.pfs');
+    fs.writeFileSync(tmpPf6, pf6Buf);
+    const pf6Info = inspectPfsArchive(tmpPf6);
+    assert.equal(pf6Info.valid, true);
+    assert.equal(pf6Info.version, 'pf6');
+    assert.equal(pf6Info.xorKey, null);
+    assert.equal(extractPfsEntryBytes(tmpPf6, pf6Info.entries[0], null)?.toString('utf8'), 'pf6 plain payload');
+    fs.unlinkSync(tmpPf6);
+
+    // 2. Build a realistic PRISON_ACADEMIA-style multi-volume Artemis game:
+    //    PRISON_ACADEMIA.exe + root.pfs + root.pfs.000 + root.pfs.002 + root-level saveg.dat/autosave.dat/system.dat
+    const gameDir = path.join(tmpDir, 'PRISON_ACADEMIA');
+    fs.mkdirSync(gameDir, { recursive: true });
+    // Minimal fake x86 PE header for PRISON_ACADEMIA.exe
+    const fakeExe = Buffer.alloc(256, 0);
+    fakeExe.write('MZ', 0, 'ascii');
+    fakeExe.writeUInt32LE(0x80, 0x3c);
+    fakeExe.write('PE\0\0', 0x80, 'ascii');
+    fakeExe.writeUInt16LE(0x014c, 0x84);
+    fs.writeFileSync(path.join(gameDir, 'PRISON_ACADEMIA.exe'), fakeExe);
+    fs.writeFileSync(path.join(gameDir, 'autosave.dat'), Buffer.alloc(32, 1));
+    fs.writeFileSync(path.join(gameDir, 'saveg.dat'), Buffer.alloc(32, 2));
+    fs.writeFileSync(path.join(gameDir, 'system.dat'), Buffer.alloc(32, 3));
+
+    const astV1Old = [
+      'astver = 2.0',
+      'ast = {',
+      '  block_00001 = {',
+      '    {"savetitle", text="旧章タイトル"},',
+      '    text = {',
+      '      ja = {',
+      '        { "「古いセリフです。」", {"rt2"} },',
+      '      },',
+      '    },',
+      '  },',
+      '}',
+    ].join('\n');
+
+    const astV2Updated = [
+      'astver = 2.0',
+      'ast = {',
+      '  block_00001 = {',
+      '    {"evset", file="ev_eliza_01"},',
+      '    {"sceneset", id="scene_eliza_01"},',
+      '    savetitle = "第1章 監獄学園潜入",',
+      '    text = {',
+      '      ja = {',
+      '        {',
+      '          name = { "エリザ", "エリザ" },',
+      '          "「おはよう、", {"ruby", text="せんぱい"}, "先輩", {"/ruby"}, "！今日も監視の時間よ。」", {"rt2"},',
+      '        },',
+      '        {',
+      '          name = { "クロエ" },',
+      '          "「エリザさん、落ち着いてください！」", {"rt2"},',
+      '        },',
+      '      },',
+      '    },',
+      '  },',
+      '  block_00002 = {',
+      '    select = {',
+      '      "エリザに従う",',
+      '      "クロエを庇う",',
+      '    },',
+      '  },',
+      '}',
+    ].join('\n');
+
+    const initLua = [
+      'init = {',
+      '  game_title = "監獄アカデミア",',
+      '  font = { face = "MS Gothic", size = 24 },',
+      '}',
+    ].join('\n');
+
+    const extendScriptLua = [
+      '-- Original Artemis extend script',
+      'function check_extra()',
+      '  local v = gscr.ev_eliza_01 and sys.extra.scene_01 and sys.bgm_vol',
+      '  return v',
+      'end',
+    ].join('\n');
+
+    // root.pfs has old script + system lua + CG asset; root.pfs.000 has extra lua; root.pfs.002 overrides script/01_01.ast!
+    writePfsArchive(
+      path.join(gameDir, 'root.pfs'),
+      [
+        { name: 'script/01_01.ast', data: Buffer.from(astV1Old, 'utf8') },
+        { name: 'system/init.lua', data: Buffer.from(initLua, 'utf8') },
+        { name: 'image/ev_eliza_02.png', data: Buffer.from('PNGDATA', 'utf8') },
+      ],
+      'pf8',
+    );
+    writePfsArchive(
+      path.join(gameDir, 'root.pfs.000'),
+      [{ name: 'system/extend/script.lua', data: Buffer.from(extendScriptLua, 'utf8') }],
+      'pf8',
+    );
+    writePfsArchive(
+      path.join(gameDir, 'root.pfs.002'),
+      [{ name: 'script/01_01.ast', data: Buffer.from(astV2Updated, 'utf8') }],
+      'pf8',
+    );
+
+    // 3. FastScanner & inspectAdvGame & readAdvGameTitle & root-level save detection
+    assert.equal(resolveGameTargetPath(path.join(gameDir, 'root.pfs.002')), path.resolve(gameDir));
+    const quick = quickDetectGameEngine(gameDir);
+    assert.equal(quick.isGame, true);
+    assert.equal(quick.engine, 'Artemis');
+
+    const inspected = inspectAdvGame(gameDir);
+    assert.ok(inspected);
+    assert.equal(inspected!.engine, 'Artemis');
+    assert.equal(inspected!.pfsFiles?.length, 3);
+    assert.equal(inspected!.pfsScriptCount, 1);
+    assert.equal(readAdvGameTitle(gameDir), '監獄アカデミア');
+
+    const saves = listUniversalSaves(gameDir, 'Artemis');
+    assert.equal(saves.count, 3, 'Must detect root-level autosave.dat, saveg.dat, system.dat');
+
+    // 4. Verify multi-volume override precedence (root.pfs.002 overrides root.pfs) & term/speaker extraction
+    const entries = extractAdvEntries(gameDir);
+    const texts = entries.map((e) => e.text);
+    assert.ok(texts.includes('エリザ'), 'Must extract speaker エリザ from 2-element name table');
+    assert.ok(texts.includes('クロエ'), 'Must extract speaker クロエ from 1-element name table');
+    assert.ok(texts.includes('「おはよう、'), 'Must extract multi-segment ja dialogue');
+    assert.ok(texts.includes('第1章 監獄学園潜入'), 'Must extract savetitle');
+    assert.ok(texts.includes('エリザに従う'), 'Must extract select choice');
+    assert.ok(!texts.includes('「古いセリフです。」'), 'Old root.pfs script must be overridden by root.pfs.002');
+    assert.ok(!texts.includes('rt2') && !texts.includes('せんぱい'), 'Engine tags and ruby furigana must NOT be extracted');
+
+    const terms = extractAdvTerms(gameDir);
+    assert.ok(terms.includes('エリザ') && terms.includes('クロエ'), 'extractAdvTerms must detect Artemis speaker names');
+
+    // 5. Patch with strict glossary speaker override (glossary MUST beat conflicting AI cache!) + F8 CG Unlock
+    const origRootPfsHash = fs.readFileSync(path.join(gameDir, 'root.pfs'));
+    const origRoot002Hash = fs.readFileSync(path.join(gameDir, 'root.pfs.002'));
+    const translations: Record<string, string> = {
+      'エリザ': '錯誤AI譯名艾麗莎',
+      'クロエ': '錯誤AI譯名克蘿伊',
+      '「おはよう、': '「早安，',
+      '先輩': '學長',
+      '！今日も監視の時間よ。」': '！今天也是監視的時間喔。」',
+      '「エリザさん、落ち着いてください！」': '「伊莉莎小姐，請冷靜點！」',
+      '第1章 監獄学園潜入': '第1章 潛入監獄學園',
+      'エリザに従う': '服從伊莉莎',
+      'クロエを庇う': '袒護克洛伊',
+    };
+    const glossary: Record<string, string> = {
+      'エリザ': '伊莉莎',
+      'クロエ': '克洛伊',
+    };
+
+    const stats = patchAdvGame(gameDir, translations, {
+      createBackup: true,
+      applyLocaleFix: true,
+      enableCgUnlock: true,
+      glossary,
+    });
+
+    assert.equal(stats.engine, 'Artemis');
+    assert.equal(stats.patch_pfs, 'root.pfs.003', 'Must generate next sequential patch archive root.pfs.003');
+    assert.equal(stats.artemis_lua_patched, true);
+    assert.equal(stats.cg_unlock_enabled, true);
+    assert.ok((stats.cg_flags_detected || 0) >= 3, `Must detect safe CG/scene flags (got ${stats.cg_flags_detected})`);
+    assert.ok(stats.locale_launcher, 'Must generate Windows免轉區啟動.bat');
+
+    // Original GB-scale archives must remain 100% untouched byte-for-byte
+    assert.equal(Buffer.compare(fs.readFileSync(path.join(gameDir, 'root.pfs')), origRootPfsHash), 0);
+    assert.equal(Buffer.compare(fs.readFileSync(path.join(gameDir, 'root.pfs.002')), origRoot002Hash), 0);
+
+    // Inspect generated root.pfs.003 and verify strict glossary speaker names + Lua hook + audio key protection
+    const patchPfsPath = path.join(gameDir, 'root.pfs.003');
+    assert.ok(fs.existsSync(patchPfsPath));
+    const mergedAfter = buildMergedArtemisPfsMap([
+      path.join(gameDir, 'root.pfs'),
+      path.join(gameDir, 'root.pfs.000'),
+      path.join(gameDir, 'root.pfs.002'),
+      patchPfsPath,
+    ]);
+    const patchedAstHit = mergedAfter.merged.get('script/01_01.ast')!;
+    const patchedAstText = extractPfsEntryBytes(patchedAstHit.archivePath, patchedAstHit.entry, patchedAstHit.xorKey)!.toString('utf8');
+    assert.ok(patchedAstText.includes('name = { "エリザ", "伊莉莎" }'), `2-element name must keep ID and enforce glossary:\n${patchedAstText}`);
+    assert.ok(patchedAstText.includes('name = { "クロエ", "克洛伊" }'), `1-element name must preserve ID + add glossary display name:\n${patchedAstText}`);
+    assert.ok(!patchedAstText.includes('錯誤AI譯名'), 'Glossary MUST override conflicting AI cache speaker names');
+    assert.ok(patchedAstText.includes('「早安，') && patchedAstText.includes('服從伊莉莎') && patchedAstText.includes('第1章 潛入監獄學園'));
+
+    const patchedLuaHit = mergedAfter.merged.get('system/extend/script.lua')!;
+    const patchedLuaText = extractPfsEntryBytes(patchedLuaHit.archivePath, patchedLuaHit.entry, patchedLuaHit.xorKey)!.toString('utf8');
+    assert.ok(patchedLuaText.includes('function check_extra()'), 'Original Lua must be preserved');
+    assert.ok(patchedLuaText.includes(ARTEMIS_FAPTOOL_LUA_MARKER), 'FapTool Artemis QoL Lua hook must be appended');
+    assert.ok(patchedLuaText.includes('Microsoft JhengHei'), 'Traditional Chinese font override must be present');
+    assert.ok(patchedLuaText.includes('["エリザ"]="伊莉莎"'), 'Runtime glossary name hook must embed glossary');
+    assert.ok(patchedLuaText.includes('__ft_artemis_toggle_cg') && patchedLuaText.includes('"F8"'), 'F8 CG unlock hook must be present');
+    // Safety check: bgm_vol must NEVER be included in scanned CG flags
+    const scannedFlags = scanArtemisCgFlagsFromScripts([{ name: 'system/extend/script.lua', content: extendScriptLua }]);
+    assert.ok(!scannedFlags.some((f) => f.key.includes('vol') || f.subKey?.includes('vol')), 'Volume/audio keys must be strictly excluded from CG unlock flags');
+
+    // Re-inspecting after patching must NOT double-count FapTool's own root.pfs.003
+    const reInspected = inspectAdvGame(gameDir)!;
+    assert.equal(reInspected.pfsFiles?.length, 3);
+    assert.equal(reInspected.patchPfsExists, true);
+
+    // 6. Verify Novel PDF chapter generation reads directly from Artemis .pfs with glossary speakers
+    const novel = buildAdvNovelChapters(gameDir, translations, glossary);
+    assert.equal(novel.engine, 'Artemis');
+    assert.equal(novel.chapters.length, 1);
+    assert.ok(
+      novel.chapters[0].blocks.some((b) => b.kind === 'dialogue' && b.speaker === '伊莉莎'),
+      'Novel PDF must render glossary speaker name 伊莉莎 from .pfs .ast',
+    );
+
+    // 7. Clean 1-click restore must remove root.pfs.003 + launcher without touching original root.pfs*
+    const restored = restoreAdvGame(gameDir);
+    assert.equal(restored.ok, true);
+    assert.equal(fs.existsSync(patchPfsPath), false, 'restoreAdvGame must delete FapTool-created root.pfs.003');
+    assert.equal(fs.existsSync(path.join(gameDir, 'root.pfs')), true);
+    assert.equal(fs.existsSync(path.join(gameDir, 'root.pfs.002')), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 
 
 
