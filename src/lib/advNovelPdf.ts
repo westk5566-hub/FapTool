@@ -26,6 +26,7 @@ import {
   type AdvCollectedScript,
   type AdvEngine,
 } from './advParser';
+import { isArtemisAsbBuffer, parseArtemisAsbToNovelBlocks } from './artemisAsb';
 import { ensureNotoSansTc } from './fontManager';
 import type { TextEntry } from './rpgmParser';
 
@@ -1537,6 +1538,20 @@ export function buildAdvNovelChapters(
       parsed = parseKsScriptToNovelBlocks(text, transMap, glossary);
     } else if (info.engine === 'RenPy') {
       parsed = parseRenpyScriptToNovelBlocks(text, renpyCharMap, transMap, glossary);
+    } else if (script.artemisFormat === 'asb' || isArtemisAsbBuffer(script.buf)) {
+      const asbParsed = parseArtemisAsbToNovelBlocks(script.buf, transMap, glossary);
+      parsed = {
+        blocks: asbParsed.blocks.map((b): NovelBlock => {
+          if (b.kind === 'choice') return { kind: 'choice', options: b.options || [] };
+          if (b.kind === 'dialogue') return { kind: 'dialogue', speaker: b.speaker, text: b.text || '' };
+          return { kind: 'narration', text: b.text || '' };
+        }),
+        firstLabelHeading: asbParsed.firstLabelHeading,
+        translatedLineCount: asbParsed.translatedLineCount,
+        totalLineCount: asbParsed.totalLineCount,
+      };
+    } else if (script.artemisFormat === 'txt') {
+      parsed = parseKsScriptToNovelBlocks(text, transMap, glossary);
     } else {
       parsed = parseArtemisScriptToNovelBlocks(text, transMap, glossary);
     }

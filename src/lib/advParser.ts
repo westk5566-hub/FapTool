@@ -16,6 +16,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  isArtemisAsbBuffer,
+  processArtemisAsbBuffer,
+  scanArtemisAsbCgFlags,
+} from './artemisAsb';
+import {
   buildArtemisQolLuaHook,
   buildKiriKiriTcFontOverrideTjs,
   KIRIKIRI_AFTERINIT_TJS_NAME,
@@ -27,6 +32,7 @@ import {
   scanKiriKiriCgFlagsFromScripts,
   stripPreviousFapToolArtemisLuaHook,
   writeWindowsLocaleSupportFiles,
+  type ArtemisCgFlagSpec,
 } from './localeFixer';
 import {
   buildMergedArtemisPfsMap,
@@ -37,6 +43,7 @@ import {
   sortArtemisPfsFiles,
   writePfsArchive,
   type PfsEntry,
+  type PfsVersion,
   type PfsWriteFile,
 } from './pfsArchive';
 import { isR18Text } from './prompts';
@@ -121,6 +128,10 @@ export interface AdvInspection {
   pfsScriptCount?: number;
   patchPfsExists?: boolean;
   pfsFormat?: 'pf8' | 'pf6';
+  pfsTotalFiles?: number;
+  pfsArchiveVersions?: PfsVersion[];
+  pfsScriptFormats?: Record<string, number>;
+  pfsTopExtensions?: Array<{ ext: string; count: number }>;
 }
 
 export interface DiscoveredAdvGame {
@@ -487,7 +498,7 @@ export function inspectAdvGame(gameDir: string): AdvInspection | null {
     (manifest?.createdFiles ?? []).map((rel) => path.resolve(root, rel)),
   );
 
-  // 3. Artemis Engine (*.pfs / *.pfs.NNN archives or loose *.ast scripts)
+  // 3. Artemis Engine (*.pfs / *.pfs.NNN archives or loose *.ast / *.asb / *.art scripts)
   const allPfs = sortArtemisPfsFiles(
     listFilesRecursive(root, 1, (full, n) => isPfsFileName(n) && isPfsFile(full)),
   );
@@ -495,23 +506,49 @@ export function inspectAdvGame(gameDir: string): AdvInspection | null {
   const patchPfsExists = Boolean(
     manifest?.createdFiles?.some((rel) => isPfsFileName(rel) && fs.existsSync(path.join(root, rel))),
   );
-  const astFiles = listFilesRecursive(root, 3, (_p, n) => /\.ast$/i.test(n)).filter(
-    (p) => !fapCreatedSet.has(path.resolve(p)),
-  );
-  if (astFiles.length > 0 || scanPfs.length > 0 || allPfs.length > 0) {
+  const looseArtemisFiles = listFilesRecursive(root, 3, (full, n) => {
+    const rel = path.relative(root, full).replace(/\\/g, '/');
+    return isArtemisLooseScriptCandidate(rel, n, full);
+  }).filter((p) => !fapCreatedSet.has(path.resolve(p)));
+  if (looseArtemisFiles.length > 0 || scanPfs.length > 0 || allPfs.length > 0) {
     const mergedPfs = scanPfs.length > 0 ? buildMergedArtemisPfsMap(scanPfs) : null;
     let pfsScriptCount = 0;
+    const pfsScriptFormats: Record<string, number> = {};
     if (mergedPfs) {
-      for (const entryInfo of mergedPfs.merged.values()) {
-        if (/\.ast$/i.test(entryInfo.entry.name)) {
+      for (const hit of mergedPfs.merged.values()) {
+        const cls = classifyArtemisPfsCandidate(hit.entry.name, hit.entry.size);
+        if (!cls) continue;
+        // For ambiguous `.iet`/`.txt`/`.lua`, verify quickly via header/content so non-script files aren't miscounted
+        if (cls.needsContentCheck) {
+          const bytes = extractPfsEntryBytes(hit.archivePath, hit.entry, hit.xorKey);
+          if (!bytes) continue;
+          const detected = detectArtemisBufferFormat(hit.entry.name, bytes);
+          if (!detected) continue;
+        }
+        pfsScriptCount++;
+        const ext = path.extname(hit.entry.name).toLowerCase() || '(script)';
+        pfsScriptFormats[ext] = (pfsScriptFormats[ext] || 0) + 1;
+      }
+      // Fallback: if 0 scripts matched standard extensions, check extensionless/exotic files under script/ or scenario/
+      if (pfsScriptCount === 0) {
+        for (const hit of mergedPfs.merged.values()) {
+          if (hit.entry.size < 16 || hit.entry.size > 8 * 1024 * 1024) continue;
+          if (!/(?:^|\/)(?:script|scripts|scenario|scn|story|text|adv)\//i.test(hit.entry.name)) continue;
+          if (ARTEMIS_BINARY_ASSET_EXT_RE.test(hit.entry.name)) continue;
+          const bytes = extractPfsEntryBytes(hit.archivePath, hit.entry, hit.xorKey);
+          if (!bytes) continue;
+          const detected = detectArtemisBufferFormat(hit.entry.name, bytes, true);
+          if (!detected) continue;
           pfsScriptCount++;
+          const ext = path.extname(hit.entry.name).toLowerCase() || `(${detected})`;
+          pfsScriptFormats[ext] = (pfsScriptFormats[ext] || 0) + 1;
         }
       }
     }
     return {
       engine: 'Artemis',
       rootDir: root,
-      looseScriptFiles: astFiles,
+      looseScriptFiles: looseArtemisFiles,
       xp3Files: [],
       unencryptedXp3Files: [],
       encryptedXp3Files: [],
@@ -521,6 +558,10 @@ export function inspectAdvGame(gameDir: string): AdvInspection | null {
       pfsScriptCount,
       patchPfsExists,
       pfsFormat: mergedPfs?.detectedVersion ?? 'pf8',
+      pfsTotalFiles: mergedPfs?.merged.size ?? 0,
+      pfsArchiveVersions: mergedPfs?.archiveVersions ?? [],
+      pfsScriptFormats,
+      pfsTopExtensions: mergedPfs?.topExtensions ?? [],
     };
   }
 
@@ -2582,6 +2623,326 @@ export function processArtemisContent(
 }
 
 // ---------------------------------------------------------------------------
+// Artemis Engine Multi-Format Script Detection (.ast / .asb / .iet / .txt / .art / .scr)
+// ---------------------------------------------------------------------------
+
+export type ArtemisScriptFormat = 'ast' | 'asb' | 'txt';
+
+const ARTEMIS_BINARY_ASSET_EXT_RE =
+  /\.(?:png|jpe?g|bmp|webp|tga|gif|ipt|ico|ogg|wav|mp3|opus|flac|m4a|mp4|mpe?g|wmv|avi|ogv|flv|mkv|ttf|otf|ttc|woff2?|dat|sav|dll|exe|so|dylib|pfs|zip|7z|rar|pdf|css|js|html?|xml|svg|psd)$/i;
+
+const ARTEMIS_NON_SCRIPT_TXT_BASE_RE =
+  /^(?:readme|read_me|license|licence|copying|credits?|staff|history|changelog|manual|guide|howto|version|filelist|list|config|setting|settings|system|font|fonts|macro|macros|init|startup|log|debug|error|note|notes|todo|build)\b/i;
+
+const ARTEMIS_SCRIPT_DIR_RE =
+  /(?:^|\/)(?:script|scripts|scenario|scenarios|scn|story|event|events|text|texts|adv|chapter|chapters)\//i;
+
+function classifyArtemisPfsCandidate(
+  entryName: string,
+  entrySize: number,
+): { needsContentCheck: boolean } | null {
+  if (entrySize < 9 || entrySize > 16 * 1024 * 1024) return null;
+  if (ARTEMIS_BINARY_ASSET_EXT_RE.test(entryName)) return null;
+  const lower = entryName.toLowerCase();
+  const ext = path.posix.extname(lower);
+  const base = path.posix.basename(lower, ext);
+
+  if (ext === '.ast' || ext === '.asb') {
+    return { needsContentCheck: false };
+  }
+  if (ext === '.art' || ext === '.scr' || ext === '.scn' || ext === '.ks') {
+    return { needsContentCheck: false };
+  }
+  if (ext === '.iet') {
+    return { needsContentCheck: true };
+  }
+  if (ext === '.txt') {
+    if (/(?:^|\/)system\//i.test(lower)) return null;
+    if (ARTEMIS_NON_SCRIPT_TXT_BASE_RE.test(base) && !ARTEMIS_SCRIPT_DIR_RE.test(lower)) {
+      return null;
+    }
+    return { needsContentCheck: true };
+  }
+  if (ext === '.lua') {
+    // Only check `.lua` inside script/scenario folders (NEVER engine `system/*.lua`)
+    if (!ARTEMIS_SCRIPT_DIR_RE.test(lower) || /(?:^|\/)system\//i.test(lower)) return null;
+    return { needsContentCheck: true };
+  }
+  return null;
+}
+
+function isArtemisLooseScriptCandidate(relPosix: string, fileName: string, fullPath: string): boolean {
+  const lower = fileName.toLowerCase();
+  if (/\.ast$|\.asb$|\.art$/i.test(lower)) return true;
+  if (/\.iet$/i.test(lower)) {
+    try {
+      const fd = fs.openSync(fullPath, 'r');
+      const hdr = Buffer.alloc(5);
+      const n = fs.readSync(fd, hdr, 0, 5, 0);
+      fs.closeSync(fd);
+      return n === 5 && isArtemisAsbBuffer(Buffer.concat([hdr, Buffer.alloc(4)]));
+    } catch {
+      return false;
+    }
+  }
+  if (/\.txt$|\.scr$/i.test(lower) && ARTEMIS_SCRIPT_DIR_RE.test(relPosix)) {
+    const base = path.basename(lower, path.extname(lower));
+    if (ARTEMIS_NON_SCRIPT_TXT_BASE_RE.test(base)) return false;
+    try {
+      const st = fs.statSync(fullPath);
+      if (st.size < 16 || st.size > 16 * 1024 * 1024) return false;
+      const buf = fs.readFileSync(fullPath);
+      return detectArtemisBufferFormat(relPosix, buf) !== null;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function detectArtemisBufferFormat(
+  filePath: string,
+  buf: Buffer,
+  allowMagicFallback = false,
+): ArtemisScriptFormat | null {
+  if (buf.length < 9) return null;
+  // 1. Binary Artemis ASB (`ASB\0\0`) — always detected by exact magic regardless of extension
+  if (isArtemisAsbBuffer(buf)) return 'asb';
+
+  const ext = path.extname(filePath).toLowerCase();
+  // `.iet` files that are NOT `ASB\0\0` are typically non-script layout/image tables
+  if (ext === '.iet') return null;
+
+  const decoded = decodeScriptBuffer(buf);
+  if (looksLikeBinaryOrGarbledText(decoded.text)) return null;
+  const sample = decoded.text.slice(0, 8192);
+
+  // 2. Artemis `.ast` Lua-table script (`astver =` or `ast = {`)
+  if (/(?:^|\n)\s*astver\s*=|(?:^|\n)\s*ast\s*=\s*\{/i.test(sample)) {
+    return 'ast';
+  }
+  if (ext === '.ast') {
+    return 'ast';
+  }
+  if (ext === '.lua') {
+    // Only treat `.lua` as script when it literally declares `astver` / `ast = {`
+    return null;
+  }
+
+  // 3. Artemis plain-text script (`.art`, `.scr`, `.scn`, `.ks`, `.txt`)
+  if (ext === '.art' || ext === '.scr' || ext === '.scn' || ext === '.ks' || ext === '.txt') {
+    const looksLikeArtemisTxt =
+      /(?:^|\n)\s*\[(?:name|sel_text|select|text|msgon|print|savetitle|bg|fg|bgm|vo|se|rt|r|p|cm|er)\b/im.test(sample) ||
+      /(?:^|\n)\s*#[^\s#]{1,20}\s*(?:\n|$)/m.test(sample) ||
+      (/[「『]/.test(sample) && HAS_JAPANESE_CHAR.test(sample));
+    if (looksLikeArtemisTxt) return 'txt';
+    if (ext === '.art' || ext === '.scr') return 'txt';
+    return null;
+  }
+
+  if (allowMagicFallback) {
+    if (
+      /(?:^|\n)\s*\[(?:name|sel_text|select|msgon|print|savetitle)\b/im.test(sample) &&
+      HAS_JAPANESE_CHAR.test(sample)
+    ) {
+      return 'txt';
+    }
+  }
+  return null;
+}
+
+const ARTEMIS_TXT_HASH_NON_SPEAKER_RE =
+  /^(?:BGM|SE|FG|FGA|BG|CG|EV|MOVIE|WAIT|FADE|QUAKE|FLASH|VOICE|VO|SYS|SYSTEM|VAR|FLAG|IF|ELSE|ENDIF|GOTO|CALL|JUMP|RETURN|END|LABEL|SCRIPT|SCENE|CHAPTER|服装)$/i;
+
+const ARTEMIS_TXT_TAG_LINE_RE =
+  /^(\s*)\[([A-Za-z0-9_/-]+)((?:\s+[^\]]*)?)\](\s*(?:(?:\/\/|;).*)?)$/;
+
+/**
+ * Extracts or patches Artemis plain-text scripts (`.art`, `.txt`, `.scr`, `.scn`, `.ks`),
+ * covering VNTextPatch (`[name ...]` / `[sel_text text="..."]`), msg-tool `artemis-txt`
+ * (`#Speaker` + dialogue), and Panmimisoft tag scripts with strict glossary enforcement.
+ */
+export function processArtemisTxtContent(
+  content: string,
+  translations?: Map<string, string>,
+  onEntry?: (text: string, category: EntryCategory, isSpeaker: boolean) => void,
+  glossary?: Record<string, string>,
+): { patched: string; replacements: number } {
+  const usesCrLf = content.includes('\r\n');
+  const lines = content.split(/\r?\n/);
+  const outLines: string[] = [];
+  let replacements = 0;
+
+  const hasGlossary = Boolean(glossary && Object.keys(glossary).length > 0);
+  const sortedGlossaryKeys = hasGlossary
+    ? Object.keys(glossary!).sort((a, b) => b.length - a.length)
+    : [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith(';') || trimmed.startsWith('*')) {
+      outLines.push(line);
+      continue;
+    }
+
+    // 1. `#Speaker` lines (msg-tool `artemis-txt` format)
+    if (trimmed.startsWith('#')) {
+      const hashMatch = /^(\s*#\s*)(\S+)([\s\S]*)$/.exec(line);
+      if (hashMatch) {
+        const prefix = hashMatch[1];
+        const token = hashMatch[2];
+        const rest = hashMatch[3];
+        if (!ARTEMIS_TXT_HASH_NON_SPEAKER_RE.test(token) && isReasonableAdvText(token)) {
+          if (onEntry) onEntry(token, classifyAdvText(token, 'ui'), true);
+          if (translations || hasGlossary) {
+            const resolved = resolveKsSpeakerTranslation(token, translations, glossary, sortedGlossaryKeys);
+            if (resolved && resolved.trim() && resolved !== token) {
+              outLines.push(`${prefix}${resolved.trim()}${rest}`);
+              replacements++;
+              continue;
+            }
+          }
+        }
+      }
+      outLines.push(line);
+      continue;
+    }
+
+    // 2. Standalone `[tag ...]` lines (`[name エリザ]`, `[sel_text text="..."]`, `[savetitle text="..."]`)
+    const tagMatch = ARTEMIS_TXT_TAG_LINE_RE.exec(line);
+    if (tagMatch) {
+      const lead = tagMatch[1];
+      const cmdName = tagMatch[2];
+      const cmdLower = cmdName.toLowerCase();
+      const rawAttrs = tagMatch[3] || '';
+      const tail = tagMatch[4] || '';
+
+      if (cmdLower === 'name') {
+        // `[name text="エリザ"]` or `[name エリザ]` or `[name エリザ 表示名]`
+        const quotedAttrRe = /\b(text|disp|name)\s*=\s*(["'])((?:\\.|(?!\2).)+)\2/i;
+        const qa = quotedAttrRe.exec(rawAttrs);
+        if (qa) {
+          const val = unescapeRenpyLiteral(qa[3], qa[2]);
+          if (isReasonableAdvText(val)) {
+            if (onEntry) onEntry(val, classifyAdvText(val, 'ui'), true);
+            if (translations || hasGlossary) {
+              const resolved = resolveKsSpeakerTranslation(val, translations, glossary, sortedGlossaryKeys);
+              if (resolved && resolved.trim() && resolved !== val) {
+                const esc = escapeRenpyLiteral(resolved.trim(), qa[2]);
+                const patchedAttrs =
+                  rawAttrs.slice(0, qa.index) +
+                  `${qa[1]}=${qa[2]}${esc}${qa[2]}` +
+                  rawAttrs.slice(qa.index + qa[0].length);
+                outLines.push(`${lead}[${cmdName}${patchedAttrs}]${tail}`);
+                replacements++;
+                continue;
+              }
+            }
+          }
+        } else {
+          // Positional tokens: `[name エリザ]` or `[name エリザ 表示名]` or `[name "エリザ"]`
+          const posTokens: Array<{ start: number; end: number; quote: string; val: string }> = [];
+          const tokRe = /(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)'|([^\s\]=]+))/g;
+          let tm: RegExpExecArray | null;
+          while ((tm = tokRe.exec(rawAttrs)) !== null) {
+            // Skip `key=val` attributes
+            const after = rawAttrs.slice(tm.index + tm[0].length);
+            if (/^\s*=/.test(after)) continue;
+            const quote = tm[1] !== undefined ? '"' : tm[2] !== undefined ? "'" : '';
+            const val = tm[1] ?? tm[2] ?? tm[3] ?? '';
+            posTokens.push({ start: tm.index, end: tm.index + tm[0].length, quote, val });
+          }
+          if (posTokens.length > 0) {
+            const targetTok = posTokens[posTokens.length - 1];
+            if (isReasonableAdvText(targetTok.val)) {
+              if (onEntry) onEntry(targetTok.val, classifyAdvText(targetTok.val, 'ui'), true);
+              if (translations || hasGlossary) {
+                const resolved = resolveKsSpeakerTranslation(
+                  targetTok.val,
+                  translations,
+                  glossary,
+                  sortedGlossaryKeys,
+                );
+                if (resolved && resolved.trim() && resolved !== targetTok.val) {
+                  const cleanTr = resolved.trim();
+                  const formatted =
+                    targetTok.quote || /\s/.test(cleanTr)
+                      ? `"${escapeRenpyLiteral(cleanTr, '"')}"`
+                      : cleanTr;
+                  const patchedAttrs =
+                    posTokens.length === 1
+                      ? `${rawAttrs.slice(0, targetTok.end)} ${formatted}${rawAttrs.slice(targetTok.end)}`
+                      : `${rawAttrs.slice(0, targetTok.start)}${formatted}${rawAttrs.slice(targetTok.end)}`;
+                  outLines.push(`${lead}[${cmdName}${patchedAttrs}]${tail}`);
+                  replacements++;
+                  continue;
+                }
+              }
+            }
+          }
+        }
+        outLines.push(line);
+        continue;
+      }
+
+      if (cmdLower === 'sel_text' || cmdLower === 'select' || cmdLower === 'savetitle' || cmdLower === 'title') {
+        const textAttrRe = /\b(text|title)\s*=\s*(?:(["'])((?:\\.|(?!\2).)+)\2|([^\s\]]+))/i;
+        const ta = textAttrRe.exec(rawAttrs);
+        if (ta) {
+          const quote = ta[2] || '';
+          const val = quote ? unescapeRenpyLiteral(ta[3], quote) : ta[4];
+          if (isReasonableAdvText(val)) {
+            if (onEntry) onEntry(val, classifyAdvText(val, 'ui'), false);
+            if (translations) {
+              const direct = translations.get(val);
+              if (direct && direct.trim() && direct !== val) {
+                const tr = enforceGlossaryOnDialogueSpeaker(val, direct.trim(), glossary, sortedGlossaryKeys);
+                const outQ = quote || (/\s/.test(tr) ? '"' : '');
+                const formatted = outQ ? `${outQ}${escapeRenpyLiteral(tr, outQ)}${outQ}` : tr;
+                const patchedAttrs =
+                  rawAttrs.slice(0, ta.index) +
+                  `${ta[1]}=${formatted}` +
+                  rawAttrs.slice(ta.index + ta[0].length);
+                outLines.push(`${lead}[${cmdName}${patchedAttrs}]${tail}`);
+                replacements++;
+                continue;
+              }
+            }
+          }
+        }
+      }
+
+      outLines.push(line);
+      continue;
+    }
+
+    // 3. Plain dialogue / narration text line (strip trailing comment only for non-dialogue)
+    const leadWs = /^(\s*)/.exec(line)?.[1] ?? '';
+    const trailWs = /(\s*)$/.exec(line)?.[1] ?? '';
+    const core = trimmed;
+    if (isReasonableAdvText(core) && (HAS_JAPANESE_CHAR.test(core) || /^[「『（]/.test(core))) {
+      if (onEntry) onEntry(core, classifyAdvText(core, 'dialogue'), false);
+      if (translations) {
+        const direct = translations.get(core);
+        if (direct && direct.trim() && direct !== core) {
+          const tr = enforceGlossaryOnDialogueSpeaker(core, direct.trim(), glossary, sortedGlossaryKeys);
+          outLines.push(`${leadWs}${tr}${trailWs}`);
+          replacements++;
+          continue;
+        }
+      }
+    }
+
+    outLines.push(line);
+  }
+
+  return {
+    patched: outLines.join(usesCrLf ? '\r\n' : '\n'),
+    replacements,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Unified Extract, Term Extraction, Patch, Backup/Restore & ZIP Collector
 // ---------------------------------------------------------------------------
 
@@ -2593,6 +2954,7 @@ export interface AdvCollectedScript {
   pfsPath?: string;
   pfsEntry?: PfsEntry;
   pfsXorKey?: Buffer | null;
+  artemisFormat?: ArtemisScriptFormat;
   buf: Buffer;
 }
 
@@ -2624,37 +2986,73 @@ export function collectAdvScripts(info: AdvInspection): AdvCollectedScript[] {
   }
 
   if (info.engine === 'Artemis' && info.pfsFiles && info.pfsFiles.length > 0) {
-    // Loose files override PFS in Artemis; avoid duplicate extraction of shadowed .ast files
+    // Loose files override PFS in Artemis; avoid duplicate extraction of shadowed script files
     const looseRelLowerSet = new Set(
       info.looseScriptFiles.map((fp) => path.relative(root, fp).replace(/\\/g, '/').toLowerCase()),
     );
     const { merged } = buildMergedArtemisPfsMap(info.pfsFiles);
     const sortedKeys = Array.from(merged.keys()).sort();
+    let pfsFoundCount = 0;
+
     for (const key of sortedKeys) {
       const hit = merged.get(key)!;
-      if (!/\.ast$/i.test(hit.entry.name)) continue;
       if (looseRelLowerSet.has(key)) continue;
+      const cls = classifyArtemisPfsCandidate(hit.entry.name, hit.entry.size);
+      if (!cls) continue;
       const bytes = extractPfsEntryBytes(hit.archivePath, hit.entry, hit.xorKey);
       if (!bytes) continue;
-      const decoded = decodeScriptBuffer(bytes);
-      if (looksLikeBinaryOrGarbledText(decoded.text)) continue;
+      const fmt = detectArtemisBufferFormat(hit.entry.name, bytes);
+      if (!fmt) continue;
+      pfsFoundCount++;
       items.push({
         kind: 'pfs',
         filePath: hit.entry.name,
         pfsPath: hit.archivePath,
         pfsEntry: hit.entry,
         pfsXorKey: hit.xorKey,
+        artemisFormat: fmt,
         buf: bytes,
       });
+    }
+
+    // Fallback: extensionless or custom-extension scripts inside script/ or scenario/
+    if (pfsFoundCount === 0) {
+      for (const key of sortedKeys) {
+        const hit = merged.get(key)!;
+        if (looseRelLowerSet.has(key)) continue;
+        if (hit.entry.size < 16 || hit.entry.size > 8 * 1024 * 1024) continue;
+        if (!ARTEMIS_SCRIPT_DIR_RE.test(hit.entry.name) || ARTEMIS_BINARY_ASSET_EXT_RE.test(hit.entry.name)) {
+          continue;
+        }
+        const bytes = extractPfsEntryBytes(hit.archivePath, hit.entry, hit.xorKey);
+        if (!bytes) continue;
+        const fmt = detectArtemisBufferFormat(hit.entry.name, bytes, true);
+        if (!fmt) continue;
+        items.push({
+          kind: 'pfs',
+          filePath: hit.entry.name,
+          pfsPath: hit.archivePath,
+          pfsEntry: hit.entry,
+          pfsXorKey: hit.xorKey,
+          artemisFormat: fmt,
+          buf: bytes,
+        });
+      }
     }
   }
 
   for (const fp of info.looseScriptFiles) {
     try {
+      const buf = readOriginalLooseBuffer(root, fp);
+      const artemisFormat =
+        info.engine === 'Artemis'
+          ? (detectArtemisBufferFormat(fp, buf, true) ?? 'ast')
+          : undefined;
       items.push({
         kind: 'loose',
         filePath: fp,
-        buf: readOriginalLooseBuffer(root, fp),
+        artemisFormat,
+        buf,
       });
     } catch {
       // ignore unreadable file
@@ -2679,13 +3077,27 @@ export function extractAdvEntries(gameDir: string): TextEntry[] {
   };
 
   for (const script of collectAdvScripts(info)) {
+    if (info.engine === 'Artemis' && (script.artemisFormat === 'asb' || isArtemisAsbBuffer(script.buf))) {
+      const asbRes = processArtemisAsbBuffer(script.buf, 'extract');
+      for (const item of asbRes.entries) {
+        const defaultCat: EntryCategory =
+          item.isSpeaker || item.context === 'choice' || item.context === 'title' ? 'ui' : 'dialogue';
+        pushEntry(item.text, classifyAdvText(item.text, defaultCat));
+      }
+      continue;
+    }
+
     const { text } = decodeScriptBuffer(script.buf);
     if (info.engine === 'KiriKiri' || info.engine === 'TyranoScript') {
       processKsContent(text, undefined, (t, cat) => pushEntry(t, cat));
     } else if (info.engine === 'RenPy') {
       processRenpyContent(text, undefined, (t, cat) => pushEntry(t, cat));
     } else if (info.engine === 'Artemis') {
-      processArtemisContent(text, undefined, (t, cat) => pushEntry(t, cat));
+      if (script.artemisFormat === 'txt') {
+        processArtemisTxtContent(text, undefined, (t, cat) => pushEntry(t, cat));
+      } else {
+        processArtemisContent(text, undefined, (t, cat) => pushEntry(t, cat));
+      }
     }
   }
 
@@ -3029,6 +3441,42 @@ export function extractAdvTerms(gameDir: string, limit = 300): string[] {
   };
 
   for (const script of collectAdvScripts(info)) {
+    const collector = (val: string, cat: EntryCategory, isSpeaker: boolean) => {
+      const clean = val.trim();
+      if (!clean) return;
+      if (isSpeaker) {
+        for (const nm of normalizeAdvCandidateName(clean)) {
+          bump(speakerCounts, nm, 2);
+        }
+        return;
+      }
+      scanDialogueForProperNouns(clean);
+      if (
+        cat === 'ui' &&
+        !/[。！？「」『』]/.test(clean) &&
+        clean.length >= 2 &&
+        clean.length <= 16
+      ) {
+        bump(shortTermCounts, clean, 1);
+      }
+    };
+
+    if (info.engine === 'Artemis' && (script.artemisFormat === 'asb' || isArtemisAsbBuffer(script.buf))) {
+      const asbRes = processArtemisAsbBuffer(script.buf, 'extract');
+      for (const sp of asbRes.speakers) {
+        collector(sp, 'ui', true);
+      }
+      for (const item of asbRes.entries) {
+        if (item.isSpeaker) {
+          collector(item.text, 'ui', true);
+        } else {
+          const cat: EntryCategory = item.context === 'choice' || item.context === 'title' ? 'ui' : 'dialogue';
+          collector(item.text, classifyAdvText(item.text, cat), false);
+        }
+      }
+      continue;
+    }
+
     const { text } = decodeScriptBuffer(script.buf);
 
     if (info.engine === 'KiriKiri' || info.engine === 'TyranoScript') {
@@ -3050,32 +3498,16 @@ export function extractAdvTerms(gameDir: string, limit = 300): string[] {
       }
     }
 
-    const collector = (val: string, cat: EntryCategory, isSpeaker: boolean) => {
-      const clean = val.trim();
-      if (!clean) return;
-      if (isSpeaker) {
-        for (const nm of normalizeAdvCandidateName(clean)) {
-          bump(speakerCounts, nm, 2);
-        }
-        return;
-      }
-      scanDialogueForProperNouns(clean);
-      if (
-        cat === 'ui' &&
-        !/[。！？「」『』]/.test(clean) &&
-        clean.length >= 2 &&
-        clean.length <= 16
-      ) {
-        bump(shortTermCounts, clean, 1);
-      }
-    };
-
     if (info.engine === 'KiriKiri' || info.engine === 'TyranoScript') {
       processKsContent(text, undefined, collector);
     } else if (info.engine === 'RenPy') {
       processRenpyContent(text, undefined, collector);
     } else if (info.engine === 'Artemis') {
-      processArtemisContent(text, undefined, collector);
+      if (script.artemisFormat === 'txt') {
+        processArtemisTxtContent(text, undefined, collector);
+      } else {
+        processArtemisContent(text, undefined, collector);
+      }
     }
   }
 
@@ -3300,6 +3732,21 @@ export function patchAdvGame(
   };
 
   for (const script of collectedScripts) {
+    // Artemis binary `.asb` / `.iet` scripts: zero-drift binary patch (never shifts `\x0bindex`!)
+    if (info.engine === 'Artemis' && (script.artemisFormat === 'asb' || isArtemisAsbBuffer(script.buf))) {
+      const asbRes = processArtemisAsbBuffer(script.buf, 'patch', translations, effectiveGlossary);
+      if (!asbRes.valid || asbRes.replaced <= 0) continue;
+      stringsReplaced += asbRes.replaced;
+      filesModified++;
+      if (script.kind === 'loose') {
+        if (createBackup) backupLooseFileOnce(root, script.filePath, manifest);
+        fs.writeFileSync(script.filePath, asbRes.patchedBuffer);
+      } else if (script.kind === 'pfs') {
+        pfsPatchEntries.set(script.filePath, asbRes.patchedBuffer);
+      }
+      continue;
+    }
+
     const { text, encoding } = decodeScriptBuffer(script.buf);
     let result: { patched: string; replacements: number };
 
@@ -3307,6 +3754,8 @@ export function patchAdvGame(
       result = processKsContent(text, transMap, undefined, effectiveGlossary);
     } else if (info.engine === 'RenPy') {
       result = processRenpyContent(text, transMap);
+    } else if (script.artemisFormat === 'txt') {
+      result = processArtemisTxtContent(text, transMap, undefined, effectiveGlossary);
     } else {
       result = processArtemisContent(text, transMap, undefined, effectiveGlossary);
     }
@@ -3375,7 +3824,7 @@ export function patchAdvGame(
         registerPatchXp3Aliases(script.filePath, encoded);
       }
     } else if (script.kind === 'pfs') {
-      // Artemis `.ast` scripts inside `.pfs` are packed non-destructively into the next sequential `root.pfs.NNN`
+      // Artemis scripts inside `.pfs` are packed non-destructively into the next sequential `root.pfs.NNN`
       const encoded = Buffer.from(result.patched, 'utf8');
       pfsPatchEntries.set(script.filePath, encoded);
     }
@@ -3728,9 +4177,16 @@ export function patchAdvGame(
         artemisScanSources.push({ name, content });
       };
 
+      const asbCgFlags: ArtemisCgFlagSpec[] = [];
       if (enableCgUnlock) {
         for (const sc of collectedScripts) {
           try {
+            if (sc.artemisFormat === 'asb' || isArtemisAsbBuffer(sc.buf)) {
+              for (const flg of scanArtemisAsbCgFlags(sc.filePath, sc.buf)) {
+                asbCgFlags.push(flg);
+              }
+              continue;
+            }
             const decoded = decodeScriptBuffer(sc.buf).text;
             if (!looksLikeBinaryOrGarbledText(decoded)) {
               pushArtSource(sc.filePath, decoded);
@@ -3792,9 +4248,15 @@ export function patchAdvGame(
         }
       }
 
-      const scannedArtFlags = enableCgUnlock
+      const scannedArtFlagsRaw = enableCgUnlock
         ? scanArtemisCgFlagsFromScripts(artemisScanSources, 1600, artemisAssetNames)
         : [];
+      const mergedArtFlagsMap = new Map<string, ArtemisCgFlagSpec>();
+      for (const f of [...scannedArtFlagsRaw, ...asbCgFlags]) {
+        const k = `${f.table}:${f.key}:${f.subKey || ''}`;
+        if (!mergedArtFlagsMap.has(k)) mergedArtFlagsMap.set(k, f);
+      }
+      const scannedArtFlags = Array.from(mergedArtFlagsMap.values()).slice(0, 1600);
       cgFlagsDetected = scannedArtFlags.length;
 
       const artemisHookLua = buildArtemisQolLuaHook({

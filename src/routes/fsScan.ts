@@ -263,9 +263,24 @@ export function registerFsAndScanRoutes(app: Express, ctx: ServerContext): void 
           : wolfInfo && wolfInfo.unpackedDataRequired
             ? ` | 注意：偵測到未解包封包 (${wolfInfo.wolfArchives.map((p) => path.basename(p)).join(', ')})`
             : '';
+      const artemisDiag =
+        advInfo && advInfo.engine === 'Artemis' && (advInfo.pfsFiles?.length || 0) > 0
+          ? (() => {
+              const fmts = Object.entries(advInfo.pfsScriptFormats || {})
+                .map(([ext, cnt]) => `${ext}×${cnt}`)
+                .join(', ');
+              const vers = (advInfo.pfsArchiveVersions || []).join('/') || advInfo.pfsFormat || 'pf8';
+              if (fmts) return ` | PFS(${vers}) 內含劇本：${fmts}`;
+              const topExts = (advInfo.pfsTopExtensions || [])
+                .slice(0, 6)
+                .map((x) => `${x.ext}×${x.count}`)
+                .join(', ');
+              return ` | PFS(${vers}) 共 ${advInfo.pfsTotalFiles || 0} 檔${topExts ? ` [${topExts}]` : ''}`;
+            })()
+          : '';
       ctx.appendLog(
         `掃描完成 [${engine}]：${path.basename(gameDir)} | 總計 ${summary.entries.length} 句 (${totalChars.toLocaleString()} 字) | ` +
-          `已譯 ${summary.translatedCount} / 未譯 ${summary.untranslatedCount} (含失敗 ${summary.failedCount})${cleanedNote}${encWarn}`,
+          `已譯 ${summary.translatedCount} / 未譯 ${summary.untranslatedCount} (含失敗 ${summary.failedCount})${cleanedNote}${encWarn}${artemisDiag}`,
       );
 
       res.json({
@@ -286,6 +301,10 @@ export function registerFsAndScanRoutes(app: Express, ctx: ServerContext): void 
                 pfs_count: advInfo.pfsFiles?.length || 0,
                 pfs_files: (advInfo.pfsFiles || []).map((p) => path.basename(p)),
                 pfs_script_count: advInfo.pfsScriptCount || 0,
+                pfs_total_files: advInfo.pfsTotalFiles || 0,
+                pfs_archive_versions: advInfo.pfsArchiveVersions || [],
+                pfs_script_formats: advInfo.pfsScriptFormats || {},
+                pfs_top_extensions: advInfo.pfsTopExtensions || [],
                 patch_pfs_exists: Boolean(advInfo.patchPfsExists),
                 unpacked_rpy_required: Boolean(advInfo.unpackedRpyRequired),
                 patch_xp3_exists: advInfo.patchXp3Exists,

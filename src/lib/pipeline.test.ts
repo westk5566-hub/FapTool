@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.7 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.8 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.7');
-  assert.equal(APP_VERSION, '3.0.7');
+  assert.equal(pkg.version, '3.0.8');
+  assert.equal(APP_VERSION, '3.0.8');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.7/m, 'README.md must include a v3.0.7 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.7-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.8/m, 'README.md must include a v3.0.8 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.8-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -11308,6 +11308,230 @@ test('v3.0.7 Artemis Engine (PRISON_ACADEMIA) full parity: pf8/pf6 multi-volume 
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('v3.0.8 Artemis Engine .asb binary + .txt/.art scripts inside root.pfs: zero-drift \\x0bindex patching, strict glossary speaker ID+display preservation, F8 CG unlock, Novel PDF, and PFS diagnostics', async () => {
+  const {
+    buildArtemisAsbBuffer,
+    parseArtemisAsb,
+    processArtemisAsbBuffer,
+  } = await import('./artemisAsb');
+  const {
+    buildMergedArtemisPfsMap,
+    extractPfsEntryBytes,
+    writePfsArchive,
+  } = await import('./pfsArchive');
+  const {
+    extractAdvEntries,
+    extractAdvTerms,
+    inspectAdvGame,
+    patchAdvGame,
+    restoreAdvGame,
+  } = await import('./advParser');
+  const { buildAdvNovelChapters } = await import('./advNovelPdf');
+  const { ARTEMIS_FAPTOOL_LUA_MARKER } = await import('./localeFixer');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-artemis-asb-308-'));
+  try {
+    // 1. Construct a realistic 2017 Artemis `.asb` binary script containing:
+    //    - Labels, `if`/`\x0bgoto` with exact `\x0bindex` jump targets
+    //    - `[name エリザ]` (1-arg ID) and `[name クロエ クロエ]` (2-arg ID+display)
+    //    - Multi-part `print` + `ruby` + `print` + `/ruby` + `print` + `rt` + `print`
+    //    - `sel_text`, `RegisterTextToHistory`, `savetitle`, `evset`, and `lua` CG flag
+    const origItems: Parameters<typeof buildArtemisAsbBuffer>[0] = [
+      { kind: 'label', name: 'start' },
+      { kind: 'command', name: 'savetitle', lineNumber: 1, attrs: [['text', '監獄学園・序章']] },
+      { kind: 'command', name: 'evset', lineNumber: 2, attrs: [['file', 'ev_prison_01']] },
+      { kind: 'command', name: 'lua', lineNumber: 3, attrs: [['script', 'gscr.scene_prison_01 = 1']] },
+      { kind: 'command', name: 'if', lineNumber: 4, attrs: [['\x0bindex', '15'], ['cond', 'f.flag == 1']] },
+      { kind: 'command', name: 'name', lineNumber: 5, attrs: [['0', 'エリザ']] },
+      { kind: 'command', name: 'print', lineNumber: 6, attrs: [['data', '「ようこそ、']] },
+      { kind: 'command', name: 'ruby', lineNumber: 6, attrs: [['text', 'しゅうじん']] },
+      { kind: 'command', name: 'print', lineNumber: 6, attrs: [['data', '囚人']] },
+      { kind: 'command', name: '/ruby', lineNumber: 6, attrs: [] },
+      { kind: 'command', name: 'print', lineNumber: 6, attrs: [['data', 'くん。']] },
+      { kind: 'command', name: 'rt', lineNumber: 6, attrs: [] },
+      { kind: 'command', name: 'print', lineNumber: 7, attrs: [['data', '逃げられないわよ。」']] },
+      { kind: 'command', name: 'hcls', lineNumber: 8, attrs: [['0', '1']] },
+      { kind: 'command', name: '\x0bgoto', lineNumber: 9, attrs: [['\x0bindex', '19']] },
+      { kind: 'command', name: 'name', lineNumber: 10, attrs: [['0', 'クロエ'], ['1', 'クロエ']] },
+      { kind: 'command', name: 'print', lineNumber: 11, attrs: [['data', '「エリザ様、お控えください！」']] },
+      { kind: 'command', name: 'sel_text', lineNumber: 12, attrs: [['text', 'エリザに従う']] },
+      { kind: 'command', name: 'RegisterTextToHistory', lineNumber: 13, attrs: [['0', '1'], ['1', '履歴メッセージです。']] },
+      { kind: 'label', name: 'end_block' },
+    ];
+    const asbBuf = buildArtemisAsbBuffer(origItems);
+    assert.equal(asbBuf.subarray(0, 5).toString('ascii'), 'ASB\0\0');
+
+    // Also include a plain-text Artemis script (`script/extra.txt`) in `root.pfs.001`
+    const artemisTxtScript = [
+      '// Extra scene',
+      '*extra_start',
+      '[name エリザ]',
+      '「特別監視の時間よ。」',
+      '[sel_text text="受け入れる"]',
+    ].join('\n');
+
+    const gameDir = path.join(tmpDir, 'PRISON_ACADEMIA');
+    fs.mkdirSync(gameDir, { recursive: true });
+    fs.writeFileSync(path.join(gameDir, 'PRISON_ACADEMIA.exe'), Buffer.from('MZ'));
+
+    writePfsArchive(
+      path.join(gameDir, 'root.pfs'),
+      [
+        { name: 'script/01_01.asb', data: asbBuf },
+        { name: 'system/init.lua', data: Buffer.from('init = { game_title = "PRISON ACADEMIA" }', 'utf8') },
+        { name: 'readme.txt', data: Buffer.from('Copyright 2017 Anime Lilith', 'utf8') },
+      ],
+      'pf8',
+    );
+    writePfsArchive(
+      path.join(gameDir, 'root.pfs.000'),
+      [{ name: 'system/extend/script.lua', data: Buffer.from('-- extend\nfunction init_ex() end\n', 'utf8') }],
+      'pf8',
+    );
+    writePfsArchive(
+      path.join(gameDir, 'root.pfs.001'),
+      [{ name: 'script/extra.txt', data: Buffer.from(artemisTxtScript, 'utf8') }],
+      'pf8',
+    );
+    writePfsArchive(
+      path.join(gameDir, 'root.pfs.002'),
+      [{ name: 'image/ev_prison_01.png', data: Buffer.from([0x89, 0x50, 0x4e, 0x47]) }],
+      'pf8',
+    );
+
+    // 2. Inspect must find BOTH `.asb` and `.txt` scripts (and ignore `readme.txt`) + populate diagnostics
+    const inspected = inspectAdvGame(gameDir)!;
+    assert.equal(inspected.engine, 'Artemis');
+    assert.equal(inspected.pfsFiles?.length, 4);
+    assert.equal(inspected.pfsScriptCount, 2, 'Must detect script/01_01.asb and script/extra.txt');
+    assert.equal(inspected.pfsScriptFormats?.['.asb'], 1);
+    assert.equal(inspected.pfsScriptFormats?.['.txt'], 1);
+    assert.ok((inspected.pfsTotalFiles || 0) >= 6);
+    assert.ok(inspected.pfsArchiveVersions?.includes('pf8'));
+
+    // 3. Extract entries & terms from `.asb` + `.txt` inside `.pfs`
+    const entries = extractAdvEntries(gameDir);
+    const texts = entries.map((e) => e.text);
+    assert.ok(texts.includes('エリザ'), 'Must extract speaker エリザ from .asb [name]');
+    assert.ok(texts.includes('クロエ'), 'Must extract speaker クロエ from .asb [name]');
+    assert.ok(
+      texts.includes('「ようこそ、囚人くん。\n逃げられないわよ。」'),
+      `Must merge print+ruby+rt into coherent sentence; got: ${JSON.stringify(texts)}`,
+    );
+    assert.ok(texts.includes('エリザに従う'), 'Must extract sel_text choice');
+    assert.ok(texts.includes('履歴メッセージです。'), 'Must extract RegisterTextToHistory');
+    assert.ok(texts.includes('監獄学園・序章'), 'Must extract savetitle');
+    assert.ok(texts.includes('「特別監視の時間よ。」'), 'Must extract Artemis .txt dialogue');
+    assert.ok(texts.includes('受け入れる'), 'Must extract Artemis .txt sel_text choice');
+    assert.ok(!texts.includes('しゅうじん'), 'Ruby furigana must NOT be extracted as standalone dialogue');
+
+    const terms = extractAdvTerms(gameDir);
+    assert.ok(terms.includes('エリザ') && terms.includes('クロエ'), 'extractAdvTerms must collect .asb speakers');
+
+    // 4. Patch with strict glossary override + F8 CG Unlock
+    const translations: Record<string, string> = {
+      'エリザ': '錯誤AI譯名艾莉莎',
+      'クロエ': '錯誤AI譯名克蘿伊',
+      '監獄学園・序章': '監獄學園・序章',
+      '「ようこそ、囚人くん。\n逃げられないわよ。」': '「歡迎光臨，囚犯君。\n你已經逃不掉了喔。」',
+      '「エリザ様、お控えください！」': '「伊莉莎大人，請手下留情！」',
+      'エリザに従う': '服從伊莉莎',
+      '履歴メッセージです。': '這是歷史紀錄訊息。',
+      '「特別監視の時間よ。」': '「特別監視的時間到了喔。」',
+      '受け入れる': '接受',
+    };
+    const glossary: Record<string, string> = {
+      'エリザ': '伊莉莎',
+      'クロエ': '克洛伊',
+    };
+
+    const stats = patchAdvGame(gameDir, translations, {
+      createBackup: true,
+      applyLocaleFix: true,
+      enableCgUnlock: true,
+      glossary,
+    });
+    assert.equal(stats.patch_pfs, 'root.pfs.003');
+    assert.equal(stats.files_modified, 2);
+    assert.equal(stats.artemis_lua_patched, true);
+    assert.ok((stats.cg_flags_detected || 0) >= 2, 'Must detect CG/scene flags from .asb evset + lua commands');
+
+    // 5. Verify patched `.asb` binary preserves EXACT `items.length` (ZERO `\x0bindex` drift!)
+    const mergedAfter = buildMergedArtemisPfsMap([
+      path.join(gameDir, 'root.pfs'),
+      path.join(gameDir, 'root.pfs.000'),
+      path.join(gameDir, 'root.pfs.001'),
+      path.join(gameDir, 'root.pfs.002'),
+      path.join(gameDir, 'root.pfs.003'),
+    ]);
+    const patchedAsbHit = mergedAfter.merged.get('script/01_01.asb')!;
+    const patchedAsbBytes = extractPfsEntryBytes(patchedAsbHit.archivePath, patchedAsbHit.entry, patchedAsbHit.xorKey)!;
+    const reparsed = parseArtemisAsb(patchedAsbBytes)!;
+    assert.ok(reparsed, 'Patched .asb must re-parse cleanly');
+    assert.equal(reparsed.items.length, origItems.length, 'items.length MUST stay identical to preserve all \\x0bindex jump targets!');
+
+    // Verify `[name エリザ]` kept `"0": "エリザ"` (voice ID) AND added `"1": "伊莉莎"` (strict glossary display name!)
+    const name1 = reparsed.items[5];
+    assert.equal(name1.kind, 'command');
+    if (name1.kind === 'command') {
+      assert.deepEqual(name1.attrs, [['0', 'エリザ'], ['1', '伊莉莎']]);
+    }
+    const name2 = reparsed.items[15];
+    if (name2.kind === 'command') {
+      assert.deepEqual(name2.attrs, [['0', 'クロエ'], ['1', '克洛伊']]);
+    }
+    // Verify `if` / `\x0bgoto` jump indices are untouched
+    const ifCmd = reparsed.items[4];
+    const gotoCmd = reparsed.items[14];
+    if (ifCmd.kind === 'command') assert.equal(ifCmd.attrs[0][1], '15');
+    if (gotoCmd.kind === 'command') assert.equal(gotoCmd.attrs[0][1], '19');
+
+    // Verify patched print run cleared Japanese ruby furigana and wrote both translated lines
+    const p1 = reparsed.items[6];
+    const rubyCmd = reparsed.items[7];
+    const p2 = reparsed.items[12];
+    if (p1.kind === 'command') assert.equal(p1.attrs[0][1], '「歡迎光臨，囚犯君。');
+    if (rubyCmd.kind === 'command') assert.equal(rubyCmd.attrs[0][1], '');
+    if (p2.kind === 'command') assert.equal(p2.attrs[0][1], '你已經逃不掉了喔。」');
+
+    // Verify patched `.txt` inside `root.pfs.003` used strict glossary speaker + dialogue
+    const patchedTxtHit = mergedAfter.merged.get('script/extra.txt')!;
+    const patchedTxt = extractPfsEntryBytes(patchedTxtHit.archivePath, patchedTxtHit.entry, patchedTxtHit.xorKey)!.toString('utf8');
+    assert.ok(patchedTxt.includes('[name エリザ 伊莉莎]'), `Expected [name エリザ 伊莉莎], got:\n${patchedTxt}`);
+    assert.ok(patchedTxt.includes('「特別監視的時間到了喔。」'));
+    assert.ok(patchedTxt.includes('[sel_text text="接受"]'));
+
+    // Verify Lua hook was injected into `root.pfs.003`
+    const patchedLuaHit = mergedAfter.merged.get('system/extend/script.lua')!;
+    const patchedLua = extractPfsEntryBytes(patchedLuaHit.archivePath, patchedLuaHit.entry, patchedLuaHit.xorKey)!.toString('utf8');
+    assert.ok(patchedLua.includes(ARTEMIS_FAPTOOL_LUA_MARKER));
+    assert.ok(patchedLua.includes('ev_prison_01') || patchedLua.includes('scene_prison_01'));
+
+    // 6. Novel PDF chapter builder must read directly from `.asb` inside `.pfs` with glossary speaker
+    const novel = buildAdvNovelChapters(gameDir, translations, glossary);
+    assert.equal(novel.engine, 'Artemis');
+    assert.ok(novel.chapters.length >= 1);
+    const allNovelBlocks = novel.chapters.flatMap((c) => c.blocks);
+    assert.ok(
+      allNovelBlocks.some((b) => b.kind === 'dialogue' && b.speaker === '伊莉莎' && b.text.includes('囚犯君')),
+      'Novel PDF must render translated .asb dialogue with strict glossary speaker 伊莉莎',
+    );
+
+    // 7. Clean 1-click restore removes `root.pfs.003`
+    const restored = restoreAdvGame(gameDir);
+    assert.equal(restored.ok, true);
+    assert.equal(fs.existsSync(path.join(gameDir, 'root.pfs.003')), false);
+    assert.equal(fs.existsSync(path.join(gameDir, 'root.pfs')), true);
+
+    // Sanity check processArtemisAsbBuffer directly on non-ASB buffer returns valid: false
+    const bad = processArtemisAsbBuffer(Buffer.from('not asb'), 'extract');
+    assert.equal(bad.valid, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 
 
 

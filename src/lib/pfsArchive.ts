@@ -34,7 +34,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export type PfsVersion = 'pf8' | 'pf6' | 'pf2';
+export type PfsVersion = 'pf9' | 'pf8' | 'pf6' | 'pf5' | 'pf4' | 'pf2';
+
+const PFS_ENCRYPTED_VERSIONS = new Set<PfsVersion>(['pf4', 'pf5', 'pf8', 'pf9']);
 
 export interface PfsEntry {
   /** Normalized POSIX path inside archive (e.g. `script/01_01.ast`). */
@@ -111,8 +113,11 @@ function decodePfsFileName(bytes: Buffer): string {
 
 function parsePfsVersionMagic(buf: Buffer): PfsVersion | null {
   if (buf.length < 3 || buf[0] !== 0x70 || buf[1] !== 0x66) return null; // "pf"
+  if (buf[2] === 0x39) return 'pf9';
   if (buf[2] === 0x38) return 'pf8';
   if (buf[2] === 0x36) return 'pf6';
+  if (buf[2] === 0x35) return 'pf5';
+  if (buf[2] === 0x34) return 'pf4';
   if (buf[2] === 0x32) return 'pf2';
   return null;
 }
@@ -283,7 +288,8 @@ export function inspectPfsArchive(filePath: string): PfsArchiveInfo {
       };
     }
 
-    // pf6 & pf8
+    // pf4 / pf5 / pf6 / pf8 / pf9
+    const isEncryptedVersion = PFS_ENCRYPTED_VERSIONS.has(version);
     const count = indexBuf.readUInt32LE(0);
     if (count > MAX_SANE_ENTRY_COUNT) return invalid;
 
@@ -301,13 +307,14 @@ export function inspectPfsArchive(filePath: string): PfsArchiveInfo {
       if (offset + size > st.size) return invalid;
       const name = normalizePfsEntryPath(rawName);
       if (name) {
-        const encrypted = version === 'pf8' && !PFS_UNENCRYPTED_EXT_RE.test(name);
+        const encrypted = isEncryptedVersion && !PFS_UNENCRYPTED_EXT_RE.test(name);
         entries.push({ name, rawName, offset, size, encrypted });
       }
     }
 
-    const xorKey =
-      version === 'pf8' ? crypto.createHash('sha1').update(indexBuf).digest() : null;
+    const xorKey = isEncryptedVersion
+      ? crypto.createHash('sha1').update(indexBuf).digest()
+      : null;
 
     return {
       valid: true,
@@ -384,18 +391,22 @@ export function buildMergedArtemisPfsMap(
   merged: Map<string, MergedPfsEntry>;
   detectedVersion: 'pf8' | 'pf6';
   validArchives: string[];
+  archiveVersions: PfsVersion[];
+  topExtensions: Array<{ ext: string; count: number }>;
 } {
   const sorted = sortArtemisPfsFiles(pfsFiles);
   const merged = new Map<string, MergedPfsEntry>();
   const validArchives: string[] = [];
-  let hasPf8 = false;
+  const versionSet = new Set<PfsVersion>();
+  let hasEncrypted = false;
   let hasPf6 = false;
 
   for (const fp of sorted) {
     const info = inspectPfsArchive(fp);
     if (!info.valid || !info.version) continue;
     validArchives.push(fp);
-    if (info.version === 'pf8') hasPf8 = true;
+    versionSet.add(info.version);
+    if (PFS_ENCRYPTED_VERSIONS.has(info.version)) hasEncrypted = true;
     if (info.version === 'pf6') hasPf6 = true;
     for (const entry of info.entries) {
       merged.set(entry.name.toLowerCase(), {
@@ -407,10 +418,22 @@ export function buildMergedArtemisPfsMap(
     }
   }
 
+  const extCounts = new Map<string, number>();
+  for (const item of merged.values()) {
+    const ext = path.extname(item.entry.name).toLowerCase() || '(無副檔名)';
+    extCounts.set(ext, (extCounts.get(ext) || 0) + 1);
+  }
+  const topExtensions = Array.from(extCounts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 8)
+    .map(([ext, count]) => ({ ext, count }));
+
   return {
     merged,
-    detectedVersion: hasPf8 || !hasPf6 ? 'pf8' : 'pf6',
+    detectedVersion: hasEncrypted || !hasPf6 ? 'pf8' : 'pf6',
     validArchives,
+    archiveVersions: Array.from(versionSet),
+    topExtensions,
   };
 }
 

@@ -504,11 +504,22 @@ async function scanGame() {
           } else if (d.engine === "RenPy") {
             detail = `已載入 <code>.rpy</code> 劇本 <strong>${ai.loose_script_count}</strong> 個（保留對話角色、選項與 <code>{tag}/[var]</code> 標籤，原檔自動備份於 <code>faptool_adv_backup</code>）。`;
           } else {
+            const fmtParts = Object.entries(ai.pfs_script_formats || {})
+              .map(([ext, cnt]) => `<code>${escapeHtml(ext)}</code>×${cnt}`)
+              .join("、");
+            const fmtSuffix = fmtParts ? `（${fmtParts}）` : "";
             const pfsInfo = ai.pfs_count > 0
-              ? `封包 <strong>${ai.pfs_count}</strong> 個（<code>${escapeHtml((ai.pfs_files || []).join(", "))}</code>，含 <strong>${ai.pfs_script_count || 0}</strong> 個 <code>.ast</code> 劇本）` +
+              ? `封包 <strong>${ai.pfs_count}</strong> 個（<code>${escapeHtml((ai.pfs_files || []).join(", "))}</code>，含 <strong>${ai.pfs_script_count || 0}</strong> 個劇本${fmtSuffix}）` +
                 (ai.loose_script_count > 0 ? `、散檔劇本 <strong>${ai.loose_script_count}</strong> 個` : "")
-              : `散檔 <code>.ast</code> 劇本 <strong>${ai.loose_script_count}</strong> 個`;
-            detail = `已載入 Artemis ${pfsInfo} · 寫回時將比照 KiriKiri 管線嚴格依術語表翻譯人物姓名與對話，無損打包為遞增補丁封包（如 <code>root.pfs.003</code>，絕不改動原始大型封包），並同步注入繁體字型覆寫、執行期術語表人名修正、<strong>F8 安全全開 CG／回想</strong>外掛與免轉區啟動檔（可於 <code>faptool_adv_backup</code> 一鍵還原）。`;
+              : `散檔劇本 <strong>${ai.loose_script_count}</strong> 個`;
+            const zeroDiag = (ai.pfs_count > 0 && (ai.pfs_script_count || 0) === 0 && (ai.loose_script_count || 0) === 0)
+              ? `<div style="color:#fbbf24;margin-top:4px">封包診斷：版本 <code>${escapeHtml((ai.pfs_archive_versions || []).join("/") || "未知")}</code>，共索引 <strong>${ai.pfs_total_files || 0}</strong> 檔` +
+                ((ai.pfs_top_extensions || []).length > 0
+                  ? `（主要副檔名：<code>${escapeHtml(ai.pfs_top_extensions.slice(0, 6).map((x) => `${x.ext}×${x.count}`).join(", "))}</code>）`
+                  : "（封包索引格式可能為特殊加密變體）") +
+                `</div>`
+              : "";
+            detail = `已載入 Artemis ${pfsInfo} · 寫回時將比照 KiriKiri 管線嚴格依術語表翻譯人物姓名與對話（支援 <code>.asb</code> 二進位、<code>.ast</code> 與 <code>.txt/.art</code> 劇本），無損打包為遞增補丁封包（如 <code>root.pfs.003</code>，絕不改動原始大型封包），並同步注入繁體字型覆寫、執行期術語表人名修正、<strong>F8 安全全開 CG／回想</strong>外掛與免轉區啟動檔（可於 <code>faptool_adv_backup</code> 一鍵還原）。${zeroDiag}`;
           }
           const novelPdfBtnHtml = d.cached_count > 0
             ? `<button type="button" class="btn btn-sm" id="btn-adv-banner-novel" onclick='exportNovelPdf(${jsAttr(d.game_dir)})' data-tip="立即將目前已翻譯的劇本依章節、角色與對話整理成繁體小說 PDF 並存入遊戲資料夾">輸出小說 PDF</button>`
