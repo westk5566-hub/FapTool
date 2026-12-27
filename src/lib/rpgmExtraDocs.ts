@@ -88,9 +88,13 @@ const SAFE_TEXT_KEY_RE =
 const DANGEROUS_KEY_RE =
   /(?:^|_|-)(?:id|uid|uuid|key|code|symbol|sym|file|filename|filepath|path|dir|folder|url|uri|img|image|pic|picture|bg|background|icon|face|char|character|sprite|motion|audio|bgm|bgs|me|se|sound|voice|vo|cv|font|switch|sw|var|variable|script|eval|formula|cond|condition|expr|expression|regex|regexp|type|kind|tag|meta|note|command|cmd|event|map|common|flag|color|colour|align|width|height|size|x|y|z|ox|oy|pos|opacity|alpha|vol|volume|pitch|pan|rate|ratio|min|max|num|count|index|idx|order|sort|priority|param|params|anim|animation|effect|se_name|bgm_name)(?:$|_|-)|(?:ファイル|画像|音声|効果音|ボイス|スイッチ|変数|シンボル|タグ|スクリプト|計算式|条件|座標|幅|高さ|番号|識別子)/i;
 
-// Case-sensitive camelCase/PascalCase suffix check (e.g. MessageID, messageId, textId, voiceFile, bgmName)
+// Case-sensitive camelCase/PascalCase suffix check (e.g. MessageID, messageId, textId, voiceFile, bgmName, メッセージID)
 const CAMEL_DANGEROUS_KEY_RE =
-  /[a-z0-9](?:Id|ID|Uid|UUID|Key|Code|File|Path|Url|Uri|Tag|Cmd|Flag|Var|Switch|Expr|Formula|Script|Symbol|Index|Idx|Type|Kind)$/;
+  /[a-z0-9\u3040-\u30ff\u4e00-\u9fff](?:Id|ID|Uid|UUID|Key|Code|File|Path|Url|Uri|Tag|Cmd|Flag|Var|Switch|Expr|Formula|Script|Symbol|Index|Idx|Type|Kind)$/;
+
+// CJK-prefixed ID/key/code columns (e.g. メッセージID, メッセージid, メッセージＩＤ, テキストキー, 用語コード)
+const CJK_DANGEROUS_KEY_RE =
+  /[\u3040-\u30ff\u4e00-\u9fff](?:id|uid|uuid|key|code|ＩＤ|キー|コード)$/i;
 
 export interface ExtraDocEntry {
   text: string;
@@ -135,13 +139,15 @@ export function isSafeExtraTextValue(val: unknown): val is string {
 
 export function isSafeTextKeyName(key: string): boolean {
   if (!key) return false;
-  if (DANGEROUS_KEY_RE.test(key) || CAMEL_DANGEROUS_KEY_RE.test(key)) return false;
+  if (DANGEROUS_KEY_RE.test(key) || CAMEL_DANGEROUS_KEY_RE.test(key) || CJK_DANGEROUS_KEY_RE.test(key)) {
+    return false;
+  }
   return SAFE_TEXT_KEY_RE.test(key);
 }
 
 export function isDangerousKeyName(key: string): boolean {
   if (!key) return false;
-  return DANGEROUS_KEY_RE.test(key) || CAMEL_DANGEROUS_KEY_RE.test(key);
+  return DANGEROUS_KEY_RE.test(key) || CAMEL_DANGEROUS_KEY_RE.test(key) || CJK_DANGEROUS_KEY_RE.test(key);
 }
 
 /**
@@ -177,9 +183,98 @@ export function decodeExtraDocBuffer(buf: Buffer): {
 }
 
 /**
- * RFC-4180 compliant CSV / TSV parser supporting multi-line quoted cells and `""` escapes.
+ * Exact loop-safe simulation of `ExternMessage.js` (`into-vision/ExternMessage`)
+ * `CsvImportor.parseFromCSV`, used to validate that patched CSV output never causes
+ * quote desync or `ExternalMessage: Do not use '[',']' in MessageID.` crashes.
  */
-export function parseDelimitedTable(text: string, delimiter: ',' | '\t'): string[][] {
+export function parseExternMessageCsvRaw(rawText: string): string[][] {
+  const text = rawText.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  const result: string[][] = [];
+  let currentLine: string[] = [];
+  let begin = 0;
+
+  const getToken = (b: number, count: number): string => {
+    if (count >= 2 && text[b] === '"') {
+      return text.substring(b + 1, b + count - 1);
+    }
+    return text.substring(b, b + count);
+  };
+
+  const nextDoubleQuat = (startIdx: number): number => {
+    let idx = startIdx;
+    while (idx < text.length) {
+      idx = text.indexOf('"', idx);
+      if (idx < 0) return text.length;
+      if (text[idx - 1] === '\\') {
+        idx++;
+        continue;
+      }
+      return idx;
+    }
+    return text.length;
+  };
+
+  const pushToken = (endIdx: number) => {
+    currentLine.push(getToken(begin, endIdx - begin));
+    begin = endIdx + 1;
+  };
+
+  for (let index = 0; index < text.length; ++index) {
+    const c = text[index];
+    if (c === ',') {
+      pushToken(index);
+    } else if (c === '"') {
+      index = nextDoubleQuat(index + 1);
+    } else if (c === '\n') {
+      pushToken(index);
+      result.push(currentLine);
+      currentLine = [];
+    }
+  }
+  if (text.length !== begin || currentLine.length > 0) {
+    pushToken(text.length);
+    result.push(currentLine);
+  }
+  return result;
+}
+
+function detectBackslashQuoteEscapeInCsv(text: string, delimiter: ',' | '\t'): boolean {
+  // Detect ExternMessage-style `\"` escaped quotes inside a quoted field
+  // (where `\"` is NOT immediately followed by delimiter / CR / LF / EOF / `"`)
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '\\' && text[i + 1] === '"') {
+        const after = text[i + 2];
+        if (after !== undefined && after !== delimiter && after !== '\r' && after !== '\n' && after !== '"') {
+          return true;
+        }
+      }
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          i++;
+          continue;
+        }
+        inQuotes = false;
+      }
+    } else if (ch === '"' && (i === 0 || text[i - 1] === delimiter || text[i - 1] === '\n' || text[i - 1] === '\r')) {
+      inQuotes = true;
+    }
+  }
+  return false;
+}
+
+/**
+ * RFC-4180 compliant CSV / TSV parser supporting multi-line quoted cells, `""` escapes,
+ * and optional `ExternMessage.js`-style `\"` quote escapes inside quoted cells.
+ */
+export function parseDelimitedTable(
+  text: string,
+  delimiter: ',' | '\t',
+  options?: { backslashQuoteEscape?: boolean },
+): string[][] {
+  const allowBackslashEscape = Boolean(options?.backslashQuoteEscape);
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = '';
@@ -190,6 +285,11 @@ export function parseDelimitedTable(text: string, delimiter: ',' | '\t'): string
   while (i < len) {
     const ch = text[i];
     if (inQuotes) {
+      if (allowBackslashEscape && ch === '\\' && i + 1 < len && text[i + 1] === '"') {
+        cell += '\\"';
+        i += 2;
+        continue;
+      }
       if (ch === '"') {
         if (i + 1 < len && text[i + 1] === '"') {
           cell += '"';
@@ -241,10 +341,25 @@ export function serializeDelimitedTable(
   delimiter: ',' | '\t',
   eol: '\r\n' | '\n',
   trailingNewline: boolean,
+  options?: { externMessageSafe?: boolean },
 ): string {
+  const externSafe = Boolean(options?.externMessageSafe);
   const quoteCell = (val: string): string => {
-    if (val.includes('"') || val.includes(delimiter) || val.includes('\n') || val.includes('\r')) {
-      return `"${val.replace(/"/g, '""')}"`;
+    const needsQuote = val.includes('"') || val.includes(delimiter) || val.includes('\n') || val.includes('\r');
+    if (needsQuote) {
+      let safeVal = val;
+      if (externSafe) {
+        // ExternMessage.js CsvImportor.nextDoubleQuat loops `while (text[index - 1] == '\\')`:
+        // 1) A quoted cell ending with `\` causes ExternMessage.js to swallow the closing `"` and
+        //    corrupt subsequent rows (throwing "Do not use '[',']' in MessageID.").
+        // 2) `\"` followed by `"` (from RFC-4180 doubling) also breaks quote pairing.
+        safeVal = safeVal.replace(/\\"/g, '”').replace(/"/g, '”');
+        if (safeVal.endsWith('\\')) {
+          safeVal += ' ';
+        }
+        return `"${safeVal}"`;
+      }
+      return `"${safeVal.replace(/"/g, '""')}"`;
     }
     return val;
   };
@@ -523,6 +638,54 @@ function encodeExtraDocText(
     : Buffer.from(outStr, 'utf8');
 }
 
+/**
+ * Sanitizes a translated CSV/TSV cell before serialization so `ExternMessage.js`
+ * (`CsvImportor.parseFromCSV`) and other RPG Maker CSV loaders never suffer quote desync,
+ * unexpected line splits, or trailing-backslash quote swallowing.
+ */
+export function sanitizeExtraCsvTranslatedCell(
+  originalCell: string,
+  translatedCell: string,
+  eol: '\r\n' | '\n' = '\n',
+): string {
+  if (!translatedCell) return translatedCell;
+  let out = translatedCell;
+
+  // 1. If the original cell had no physical newline, collapse any AI-inserted physical newline
+  //    so naive line-splitting CSV loaders never split the row and treat line 2 as a MessageID.
+  if (!originalCell.includes('\n') && !originalCell.includes('\r')) {
+    if (out.includes('\n') || out.includes('\r')) {
+      const replacement = originalCell.includes('\\n') ? '\\n' : ' ';
+      out = out.replace(/\r?\n/g, replacement);
+    }
+  } else {
+    out = out.replace(/\r?\n/g, eol);
+  }
+
+  // 2. If the original cell had no ASCII double quote `"`, convert AI-inserted ASCII `"`
+  //    to safe full-width quotes so `ExternMessage.js` never encounters `""` or `\"` desync.
+  if (!originalCell.includes('"') && out.includes('"')) {
+    out = out.replace(/"([^"\r\n]+)"/g, '「$1」').replace(/"/g, '”');
+  }
+
+  // 3. Never allow a translated cell to end with a stray bare backslash `\` when original didn't,
+  //    because ExternMessage.js's `nextDoubleQuat` checks `text[index - 1] == '\\'` and swallows the closing `"`.
+  if (!originalCell.endsWith('\\') && out.endsWith('\\')) {
+    out = out.replace(/\\+$/, '');
+  }
+
+  return out;
+}
+
+function hasExternMessageInvalidIds(rows: string[][]): boolean {
+  for (const row of rows) {
+    const id = row[0] ?? '';
+    if (!id) continue;
+    if (id.includes('[')) return true;
+  }
+  return false;
+}
+
 function visitCsvDocument(
   filePath: string,
   buf: Buffer,
@@ -530,12 +693,20 @@ function visitCsvDocument(
 ): { modified: boolean; serialized?: Buffer } {
   const decoded = decodeExtraDocBuffer(buf);
   const delimiter = detectDelimiter(filePath, decoded.text);
-  const rows = parseDelimitedTable(decoded.text, delimiter);
+  const usesBackslashEscape = detectBackslashQuoteEscapeInCsv(decoded.text, delimiter);
+  const rows = parseDelimitedTable(decoded.text, delimiter, { backslashQuoteEscape: usesBackslashEscape });
   if (rows.length === 0) return { modified: false };
+
+  const isExternFile = /extern/i.test(path.basename(filePath));
+  let maxCols = 0;
+  for (const r of rows) {
+    if (r.length > maxCols) maxCols = r.length;
+  }
 
   const hasHeader = looksLikeCsvHeaderRow(rows[0]);
   const headerRow = hasHeader ? rows[0].map((c) => c.trim()) : [];
   const startRow = hasHeader ? 1 : 0;
+  const origRowsSnapshot = rows.map((r) => r.slice());
   let changed = false;
 
   for (let r = startRow; r < rows.length; r++) {
@@ -555,25 +726,63 @@ function visitCsvDocument(
     for (let c = 0; c < row.length; c++) {
       const colHeader = headerRow[c] || '';
       if (colHeader && isDangerousKeyName(colHeader)) continue;
-      // In multi-column CSVs, column 0 is almost always the lookup ID (`\TX[id]` / `\TERM[id]` / `MessageID`).
-      // Only translate column 0 if header explicitly marks it as a text column.
-      if (c === 0 && row.length >= 2 && !(colHeader && isSafeTextKeyName(colHeader))) {
-        continue;
+      // In ExternMessage CSVs and multi-column CSVs (maxCols >= 2), column 0 is almost always
+      // the lookup ID (`MessageID` / `\TX[id]` / `\TERM[id]`). Never translate column 0 even on
+      // 1-column rows unless header explicitly marks it as a safe non-ID text column AND it's not an ExternMessage CSV.
+      if (c === 0) {
+        if (isExternFile) continue;
+        if (maxCols >= 2 && !(colHeader && isSafeTextKeyName(colHeader))) continue;
       }
       const val = row[c];
-      if (c === 0 && val.trim().startsWith('[')) continue;
+      if (c === 0 && (val.trim().startsWith('[') || val.includes('['))) continue;
       if (!isSafeExtraTextValue(val)) continue;
       const next = visitor(val, classifyExtraText(val));
       if (next !== null && next !== val) {
-        row[c] = c === 0 ? sanitizeExtraTxtTranslatedLine(val, next, decoded.eol) : next;
-        changed = true;
+        let safeCell = sanitizeExtraCsvTranslatedCell(val, next, decoded.eol);
+        if (c === 0) {
+          safeCell = sanitizeExtraTxtTranslatedLine(val, safeCell, decoded.eol);
+        }
+        if (safeCell !== val) {
+          row[c] = safeCell;
+          changed = true;
+        }
       }
     }
   }
 
   if (!changed) return { modified: false };
   const trailingNewline = decoded.text.endsWith('\n') || decoded.text.endsWith('\r');
-  const outStr = serializeDelimitedTable(rows, delimiter, decoded.eol, trailingNewline);
+  const externSafeMode = delimiter === ',' && (isExternFile || maxCols >= 2);
+  let outStr = serializeDelimitedTable(rows, delimiter, decoded.eol, trailingNewline, {
+    externMessageSafe: externSafeMode,
+  });
+
+  // Final ironclad verification for comma-delimited CSVs (e.g. ExternMessage.csv):
+  // If original CSV parsed cleanly under ExternMessage.js (`CsvImportor.parseFromCSV`) without `[` in column 0,
+  // verify serialized output ALSO parses cleanly with identical column-0 IDs.
+  if (delimiter === ',') {
+    const origExternRows = parseExternMessageCsvRaw(decoded.text);
+    if (!hasExternMessageInvalidIds(origExternRows)) {
+      const nextExternRows = parseExternMessageCsvRaw(outStr);
+      if (hasExternMessageInvalidIds(nextExternRows) || nextExternRows.length !== origExternRows.length) {
+        // Restore any row whose serialized form breaks ExternMessage parsing
+        const safeRows = rows.map((row, idx) => {
+          const singleOut = serializeDelimitedTable([row], delimiter, decoded.eol, false, {
+            externMessageSafe: true,
+          });
+          const testParsed = parseExternMessageCsvRaw(singleOut);
+          if (testParsed.length !== 1 || hasExternMessageInvalidIds(testParsed)) {
+            return origRowsSnapshot[idx] || row;
+          }
+          return row;
+        });
+        outStr = serializeDelimitedTable(safeRows, delimiter, decoded.eol, trailingNewline, {
+          externMessageSafe: true,
+        });
+      }
+    }
+  }
+
   return { modified: true, serialized: encodeExtraDocText(outStr, decoded.encoding, decoded.hasBom) };
 }
 
@@ -707,6 +916,136 @@ export function healMutatedExtraTxtIfNeeded(webRoot: string, absTxtPath: string)
 }
 
 /**
+ * Self-heals an already-patched `.csv` / `.tsv` external message file (especially `ExternMessage.csv`)
+ * against its pristine backup in `<webRoot>/faptool_extra_backup/<relPath>`:
+ * - Restores column 0 (`MessageID`) verbatim if an older FapTool version ever mutated it.
+ * - Sanitizes any translated cell whose ASCII quotes (`"` / `\"`), trailing backslash (`\`), or
+ *   injected newlines cause `ExternMessage.js` (`CsvImportor.parseFromCSV`) quote desync or
+ *   `ExternalMessage: Do not use '[',']' in MessageID.` crashes.
+ * Returns true if the file on disk was repaired.
+ */
+export function healMutatedExtraCsvIfNeeded(webRoot: string, absCsvPath: string): boolean {
+  try {
+    const normWeb = path.resolve(webRoot);
+    const resolved = path.resolve(absCsvPath);
+    if (!resolved.startsWith(normWeb + path.sep)) return false;
+    const relPath = path.relative(normWeb, resolved).replace(/\\/g, '/');
+    const bakPath = getExtraBackupPath(normWeb, relPath);
+    if (!fs.existsSync(bakPath) || !fs.statSync(bakPath).isFile()) return false;
+
+    const origDecoded = decodeExtraDocBuffer(fs.readFileSync(bakPath));
+    const curDecoded = decodeExtraDocBuffer(fs.readFileSync(resolved));
+    const delimiter = detectDelimiter(resolved, origDecoded.text);
+    const origUsesBs = detectBackslashQuoteEscapeInCsv(origDecoded.text, delimiter);
+    const curUsesBs = detectBackslashQuoteEscapeInCsv(curDecoded.text, delimiter);
+    const origRows = parseDelimitedTable(origDecoded.text, delimiter, { backslashQuoteEscape: origUsesBs });
+    const curRows = parseDelimitedTable(curDecoded.text, delimiter, { backslashQuoteEscape: curUsesBs });
+    if (origRows.length === 0) return false;
+
+    const isExternFile = /extern/i.test(path.basename(resolved));
+    let maxCols = 0;
+    for (const r of origRows) {
+      if (r.length > maxCols) maxCols = r.length;
+    }
+    const hasHeader = looksLikeCsvHeaderRow(origRows[0]);
+    const headerRow = hasHeader ? origRows[0].map((c) => c.trim()) : [];
+    const protectCol0 = isExternFile || (maxCols >= 2 && !(headerRow[0] && isSafeTextKeyName(headerRow[0])));
+
+    let healed = false;
+    let outRows = curRows;
+
+    if (origRows.length === curRows.length) {
+      for (let r = 0; r < curRows.length; r++) {
+        const oRow = origRows[r];
+        const cRow = curRows[r];
+        if (!oRow || !cRow) continue;
+        if (hasHeader && r === 0) {
+          for (let c = 0; c < Math.min(oRow.length, cRow.length); c++) {
+            if (cRow[c] !== oRow[c]) {
+              cRow[c] = oRow[c];
+              healed = true;
+            }
+          }
+          continue;
+        }
+        if (protectCol0 && oRow.length > 0 && cRow.length > 0 && cRow[0] !== oRow[0]) {
+          cRow[0] = oRow[0];
+          healed = true;
+        }
+        for (let c = 0; c < Math.min(oRow.length, cRow.length); c++) {
+          const colHeader = headerRow[c] || '';
+          if (colHeader && isDangerousKeyName(colHeader)) {
+            if (cRow[c] !== oRow[c]) {
+              cRow[c] = oRow[c];
+              healed = true;
+            }
+            continue;
+          }
+          if (cRow[c] !== oRow[c]) {
+            const fixed = sanitizeExtraCsvTranslatedCell(oRow[c], cRow[c], curDecoded.eol);
+            if (fixed !== cRow[c]) {
+              cRow[c] = fixed;
+              healed = true;
+            }
+          }
+        }
+      }
+    } else if (delimiter === ',') {
+      // Row count mismatch (e.g. broken quote/newline desync from an older patch):
+      // Re-align translated rows by col 0 ID onto pristine backup rows, keeping valid translations.
+      const curById = new Map<string, string[]>();
+      for (const cr of curRows) {
+        const id = (cr[0] || '').trim();
+        if (id && !id.includes('[') && !curById.has(id)) {
+          curById.set(id, cr);
+        }
+      }
+      outRows = origRows.map((oRow, idx) => {
+        if (hasHeader && idx === 0) return oRow.slice();
+        const id = (oRow[0] || '').trim();
+        const matched = id ? curById.get(id) : undefined;
+        if (!matched || matched.length !== oRow.length) return oRow.slice();
+        const merged = oRow.slice();
+        for (let c = protectCol0 ? 1 : 0; c < oRow.length; c++) {
+          const colHeader = headerRow[c] || '';
+          if (colHeader && isDangerousKeyName(colHeader)) continue;
+          if (matched[c] && matched[c] !== oRow[c]) {
+            merged[c] = sanitizeExtraCsvTranslatedCell(oRow[c], matched[c], curDecoded.eol);
+          }
+        }
+        return merged;
+      });
+      healed = true;
+    }
+
+    // Also check if live raw text breaks ExternMessage.js's `CsvImportor.parseFromCSV` even when RFC-4180 parsed fine!
+    if (delimiter === ',') {
+      const origExternRows = parseExternMessageCsvRaw(origDecoded.text);
+      const curExternRows = parseExternMessageCsvRaw(curDecoded.text);
+      if (
+        !hasExternMessageInvalidIds(origExternRows) &&
+        (hasExternMessageInvalidIds(curExternRows) || curExternRows.length !== origExternRows.length)
+      ) {
+        healed = true;
+      }
+    }
+
+    if (!healed) return false;
+    const trailingNewline = curDecoded.text.endsWith('\n') || curDecoded.text.endsWith('\r');
+    const outStr = serializeDelimitedTable(outRows, delimiter, curDecoded.eol, trailingNewline, {
+      externMessageSafe: delimiter === ',' && (isExternFile || maxCols >= 2),
+    });
+    const outBuf = encodeExtraDocText(outStr, curDecoded.encoding, curDecoded.hasBom);
+    const tmpPath = `${resolved}.heal.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpPath, outBuf);
+    fs.renameSync(tmpPath, resolved);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Self-heals an already-patched custom `.json` file by restoring any dangerous identifier fields
  * (such as camelCase `MessageID` / `messageId`) verbatim from its pristine backup.
  */
@@ -755,6 +1094,243 @@ export function healMutatedExtraJsonIfNeeded(webRoot: string, absJsonPath: strin
   } catch {
     return false;
   }
+}
+
+/**
+ * Lists relative paths (under `webRoot`, e.g. `data/ExternMessage.csv`) of patched extra `.csv`/`.tsv`/`.txt`
+ * files that FapTool has written as UTF-8 (backed up in `faptool_extra_backup/`).
+ * Used at runtime so plugins like `ExternMessage.js` (which defaults to `CsvFileEncode = 'shift_jis'`)
+ * decode FapTool's UTF-8 translated CSVs cleanly as UTF-8 instead of Shift-JIS mojibake.
+ */
+export function listPatchedUtf8ExtraDocs(webRoot: string): string[] {
+  try {
+    const normWeb = path.resolve(webRoot);
+    const bakRoot = path.join(normWeb, EXTRA_DOCS_BACKUP_DIR_NAME);
+    if (!fs.existsSync(bakRoot) || !fs.statSync(bakRoot).isDirectory()) return [];
+    const results: string[] = [];
+    const walk = (dir: string) => {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+          walk(full);
+        } else if (ent.isFile() && /\.(?:csv|tsv|txt)$/i.test(ent.name)) {
+          const rel = path.relative(bakRoot, full).replace(/\\/g, '/');
+          const live = path.resolve(normWeb, rel);
+          if (live.startsWith(normWeb + path.sep) && fs.existsSync(live)) {
+            const buf = fs.readFileSync(live);
+            const dec = decodeExtraDocBuffer(buf);
+            if (dec.encoding === 'utf8') {
+              results.push(rel);
+            }
+          }
+        }
+      }
+    };
+    walk(bakRoot);
+    results.sort();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Generates a self-contained, non-destructive runtime guard for `ExternMessage.js`
+ * (`into-vision/ExternMessage`) embedded in both `FapTool_MenuTranslate.js` (standalone + web)
+ * and `__r18_save_sync.js` (web play):
+ *  1. Auto-switches `$externMessage.CsvFileEncode` (and matching XHR `overrideMimeType`) from
+ *     `shift_jis` to `utf-8` when FapTool patched that CSV to UTF-8.
+ *  2. Hardens `CsvImportor.parseFromCSV` so UTF-8 BOM, RFC-4180 `""` quotes, `\"` escapes,
+ *     trailing `\` before closing `"`, and unclosed quotes never hang or desync rows.
+ *  3. Wraps `$externMessage.setup` so an `ExternalMessage: Do not use '[',']' in MessageID.`
+ *     or `Do not use numeric-only MessageID.` FailSafe error self-recovers cleanly by rebuilding
+ *     `this._map` with all valid MessageID rows instead of crashing the game.
+ */
+export function renderExternMessageRuntimeGuardSnippet(utf8ExtraPaths: string[] = []): string {
+  const safePathsJson = JSON.stringify(
+    Array.from(new Set(utf8ExtraPaths.map((p) => String(p || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase()).filter(Boolean))),
+  ).replace(/<\//g, '<\\/');
+  return `
+    (function() {
+      var PATCHED_UTF8_FILES = ${safePathsJson};
+
+      function isPatchedUtf8Path(rawUrl) {
+        if (!rawUrl) return false;
+        var norm = String(rawUrl).split("?")[0].split("#")[0].replace(/\\\\/g, "/").replace(/^\\.?\\/+/, "").toLowerCase();
+        if (!norm) return false;
+        for (var i = 0; i < PATCHED_UTF8_FILES.length; i++) {
+          var p = PATCHED_UTF8_FILES[i];
+          if (norm === p || norm.endsWith("/" + p) || p.endsWith("/" + norm)) return true;
+        }
+        return false;
+      }
+
+      function parseSafeExternCsv(rawText) {
+        if (typeof rawText !== "string") return [];
+        var text = rawText.charCodeAt(0) === 0xFEFF ? rawText.slice(1) : rawText;
+        text = text.replace(/\\r\\n/g, "\\n").replace(/\\r/g, "\\n");
+        var rows = [];
+        var row = [];
+        var cell = "";
+        var inQuotes = false;
+        var len = text.length;
+        for (var i = 0; i < len; i++) {
+          var ch = text[i];
+          if (inQuotes) {
+            if (ch === "\\\\" && text[i + 1] === "\\"" && text[i - 1] !== "\\\\") {
+              var afterBs = text[i + 2];
+              var isMultiLineBsQuote = false;
+              if (afterBs === "\\n") {
+                var nextNl = text.indexOf("\\n", i + 3);
+                var nextLineEnd = nextNl === -1 ? len : nextNl;
+                var nextLine = text.slice(i + 3, nextLineEnd);
+                if (nextLine.indexOf("\\"") !== -1 && (nextLine.indexOf(",") === -1 || nextLine.indexOf("\\"") < nextLine.indexOf(","))) {
+                  isMultiLineBsQuote = true;
+                }
+              }
+              if ((afterBs !== undefined && afterBs !== "," && afterBs !== "\\n" && afterBs !== "\\"") || isMultiLineBsQuote) {
+                cell += "\\"";
+                i++;
+                continue;
+              }
+            }
+            if (ch === "\\"") {
+              if (text[i + 1] === "\\"") {
+                cell += "\\"";
+                i++;
+                continue;
+              }
+              inQuotes = false;
+              continue;
+            }
+            cell += ch;
+          } else {
+            if (ch === "\\"" && cell.length === 0) {
+              inQuotes = true;
+            } else if (ch === ",") {
+              row.push(cell);
+              cell = "";
+            } else if (ch === "\\n") {
+              row.push(cell);
+              rows.push(row);
+              row = [];
+              cell = "";
+            } else {
+              cell += ch;
+            }
+          }
+        }
+        if (cell.length > 0 || row.length > 0) {
+          row.push(cell);
+          rows.push(row);
+        }
+        return rows;
+      }
+
+      // Upgrade shift_jis XHR overrideMimeType -> utf-8 for FapTool-patched UTF-8 CSV/TSV/TXT files
+      if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype && !XMLHttpRequest.prototype.__faptoolUtf8MimeGuarded) {
+        XMLHttpRequest.prototype.__faptoolUtf8MimeGuarded = true;
+        var _ftOrigOpen = XMLHttpRequest.prototype.open;
+        var _ftOrigOverride = XMLHttpRequest.prototype.overrideMimeType;
+        XMLHttpRequest.prototype.open = function(method, url) {
+          try { this.__ftReqUrl = String(url || ""); } catch (_) {}
+          return _ftOrigOpen.apply(this, arguments);
+        };
+        if (typeof _ftOrigOverride === "function") {
+          XMLHttpRequest.prototype.overrideMimeType = function(mime) {
+            try {
+              var m = String(mime || "");
+              if (/charset\\s*=\\s*(?:shift[_-]?jis|sjis|cp932|windows-31j)/i.test(m) && isPatchedUtf8Path(this.__ftReqUrl)) {
+                mime = m.replace(/charset\\s*=\\s*(?:shift[_-]?jis|sjis|cp932|windows-31j)/i, "charset=utf-8");
+              }
+            } catch (_) {}
+            return _ftOrigOverride.call(this, mime);
+          };
+        }
+      }
+
+      function installExternMessageGuards() {
+        try {
+          var ci = (typeof CsvImportor !== "undefined" ? CsvImportor : window.CsvImportor);
+          if (ci && typeof ci.parseFromCSV === "function" && !ci.parseFromCSV.__faptoolGuarded) {
+            var safeParse = function(text) {
+              return parseSafeExternCsv(text);
+            };
+            safeParse.__faptoolGuarded = true;
+            ci.parseFromCSV = safeParse;
+          }
+
+          var em = (typeof $externMessage !== "undefined" ? $externMessage : window.$externMessage);
+          if (!em) return false;
+
+          if (typeof em.CsvFileEncode === "string" && /^(?:shift[_-]?jis|sjis|cp932|windows-31j)$/i.test(em.CsvFileEncode.trim())) {
+            var csvRel = String(em.CsvFilePath || "ExternMessage.csv");
+            if (isPatchedUtf8Path("data/" + csvRel) || isPatchedUtf8Path(csvRel)) {
+              em.CsvFileEncode = "utf-8";
+            }
+          }
+
+          if (typeof em.setup === "function" && !em.setup.__faptoolGuarded) {
+            var _origSetup = em.setup;
+            var guardedSetup = function() {
+              try {
+                if (typeof $externMessageCSV === "string" && $externMessageCSV.charCodeAt(0) === 0xFEFF) {
+                  $externMessageCSV = $externMessageCSV.slice(1);
+                } else if (typeof window.$externMessageCSV === "string" && window.$externMessageCSV.charCodeAt(0) === 0xFEFF) {
+                  window.$externMessageCSV = window.$externMessageCSV.slice(1);
+                }
+              } catch (_) {}
+              try {
+                return _origSetup.apply(this, arguments);
+              } catch (err) {
+                var msg = err && err.message ? String(err.message) : String(err || "");
+                if (/ExternalMessage:/i.test(msg) || /MessageID/i.test(msg)) {
+                  var rawCsv = "";
+                  try {
+                    rawCsv = typeof $externMessageCSV === "string"
+                      ? $externMessageCSV
+                      : (typeof window.$externMessageCSV === "string" ? window.$externMessageCSV : "");
+                  } catch (_) {
+                    rawCsv = typeof window.$externMessageCSV === "string" ? window.$externMessageCSV : "";
+                  }
+                  var parsed = parseSafeExternCsv(rawCsv);
+                  var recovered = [];
+                  var skipped = 0;
+                  for (var i = 0; i < parsed.length; i++) {
+                    var line = parsed[i];
+                    if (!line || line.length === 0) continue;
+                    var id = String(line[0] == null ? "" : line[0]).replace(/^\\uFEFF/, "");
+                    if (!id) continue;
+                    if (id.indexOf("[") !== -1 || id.indexOf("]") !== -1 || !isNaN(Number(id))) {
+                      skipped++;
+                      continue;
+                    }
+                    recovered[id] = line.slice(1);
+                  }
+                  this._map = recovered;
+                  try {
+                    if (typeof console !== "undefined" && console.warn) {
+                      console.warn("[FapTool] Recovered ExternMessage setup after FailSafe error (skipped " + skipped + " invalid row(s)):", msg);
+                    }
+                  } catch (_) {}
+                  return;
+                }
+                throw err;
+              }
+            };
+            guardedSetup.__faptoolGuarded = true;
+            em.setup = guardedSetup;
+          }
+          return true;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      window.__ftInstallExternMessageGuards = installExternMessageGuards;
+      installExternMessageGuards();
+    })();
+  `;
 }
 
 /**
@@ -880,6 +1456,11 @@ export function restoreRpgmExtraDocs(webRoot: string): number {
         const dst = path.resolve(normWeb, rel);
         if (dst.startsWith(normWeb + path.sep)) {
           fs.mkdirSync(path.dirname(dst), { recursive: true });
+          try {
+            if (fs.existsSync(dst)) fs.chmodSync(dst, 0o666);
+          } catch {
+            // ignore
+          }
           fs.copyFileSync(full, dst);
           restored++;
         }

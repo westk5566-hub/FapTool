@@ -16,7 +16,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { renderAntiWatermarkRuntimeSnippet } from './antiWatermark';
 import { upsertFapToolPlugin } from './pluginsConfig';
-import { isLikelyJsCodeString } from './rpgmExtraDocs';
+import {
+  isLikelyJsCodeString,
+  listPatchedUtf8ExtraDocs,
+  renderExternMessageRuntimeGuardSnippet,
+} from './rpgmExtraDocs';
 import { findDataDir } from './rpgmParser';
 
 const HAS_JP_CHAR_RE = /[\u3040-\u30ff\u4e00-\u9fff]/;
@@ -230,17 +234,23 @@ const MENU_HOOK_TEMPLATE = `//==================================================
 
     __ANTI_WATERMARK_SNIPPET__
 
+    __EXTERN_MESSAGE_GUARD_SNIPPET__
+
     window.__FAPTOOL_MENU_TRANSLATE__ = translateDisplay;
 })();
 `;
 
-export function renderMenuHookPluginJs(dict: Record<string, string>): string {
+export function renderMenuHookPluginJs(
+  dict: Record<string, string>,
+  utf8ExtraPaths: string[] = [],
+): string {
   // Escape </script> just in case for safety; use function replacer so $& / $' / $$ never corrupt JS
   const safeJson = JSON.stringify(dict).replace(/<\//g, '<\\/');
-  return MENU_HOOK_TEMPLATE.replace('__MENU_DICT_JSON__', () => safeJson).replace(
-    '__ANTI_WATERMARK_SNIPPET__',
-    () => renderAntiWatermarkRuntimeSnippet(),
-  );
+  return MENU_HOOK_TEMPLATE.replace('__MENU_DICT_JSON__', () => safeJson)
+    .replace('__ANTI_WATERMARK_SNIPPET__', () => renderAntiWatermarkRuntimeSnippet())
+    .replace('__EXTERN_MESSAGE_GUARD_SNIPPET__', () =>
+      renderExternMessageRuntimeGuardSnippet(utf8ExtraPaths),
+    );
 }
 
 function findJsDir(gameRoot: string): string {
@@ -263,7 +273,9 @@ export function installMenuHookPlugin(
   fs.mkdirSync(pluginsDir, { recursive: true });
 
   const dict = buildMenuHookDictionary(translations, prioritySources);
-  const code = renderMenuHookPluginJs(dict);
+  const webRoot = path.dirname(jsDir);
+  const utf8ExtraPaths = listPatchedUtf8ExtraDocs(webRoot);
+  const code = renderMenuHookPluginJs(dict, utf8ExtraPaths);
   const pluginFile = path.join(pluginsDir, MENU_HOOK_PLUGIN_FILE);
   fs.writeFileSync(pluginFile, code, 'utf8');
 

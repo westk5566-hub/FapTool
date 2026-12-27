@@ -89,6 +89,49 @@ export async function ensureNotoSansTc(
   );
 }
 
+function safeOverwriteFile(src: string, dst: string): void {
+  if (fs.existsSync(dst)) {
+    try {
+      fs.chmodSync(dst, 0o666);
+    } catch {
+      // ignore chmod failures on restricted filesystems
+    }
+  }
+  try {
+    fs.copyFileSync(src, dst);
+    return;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') {
+      throw err;
+    }
+  }
+  // Fallback for Windows read-only / cross-drive / ACL copyfile EPERM errors
+  const bytes = fs.readFileSync(src);
+  try {
+    fs.writeFileSync(dst, bytes);
+    return;
+  } catch {
+    const tmp = `${dst}.faptool.${process.pid}.${Date.now()}`;
+    try {
+      fs.writeFileSync(tmp, bytes);
+      try {
+        if (fs.existsSync(dst)) fs.chmodSync(dst, 0o666);
+      } catch {
+        // ignore
+      }
+      fs.renameSync(tmp, dst);
+    } catch (renameErr) {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {
+        // ignore
+      }
+      throw renameErr;
+    }
+  }
+}
+
 export function applyTcFont(
   gameRoot: string,
   tcFontPath: string,
@@ -100,6 +143,7 @@ export function applyTcFont(
   const dataDir = findDataDir(gameRoot);
   const fontsDir = findFontsDir(gameRoot);
   const replaced: string[] = [];
+  let firstErr: unknown = null;
 
   const targets = new Set<string>([path.join(fontsDir, 'mplus-1m-regular.ttf')]);
   for (const name of fs.readdirSync(fontsDir)) {
@@ -110,15 +154,6 @@ export function applyTcFont(
     }
   }
 
-  for (const target of targets) {
-    const bak = `${target}.bak`;
-    if (fs.existsSync(target) && !fs.existsSync(bak)) {
-      fs.copyFileSync(target, bak);
-    }
-    fs.copyFileSync(tcFontPath, target);
-    replaced.push(path.basename(target));
-  }
-
   const sysJson = path.join(dataDir, 'System.json');
   if (fs.existsSync(sysJson)) {
     try {
@@ -126,17 +161,29 @@ export function applyTcFont(
       const rawMzFontName = sysData?.advanced?.mainFontFilename;
       const mzFontName = typeof rawMzFontName === 'string' ? path.basename(rawMzFontName.trim()) : '';
       if (mzFontName && !SKIP_NON_TEXT_FONT_RE.test(mzFontName)) {
-        const mzTarget = path.join(fontsDir, mzFontName);
-        const mzBak = `${mzTarget}.bak`;
-        if (fs.existsSync(mzTarget) && !fs.existsSync(mzBak)) {
-          fs.copyFileSync(mzTarget, mzBak);
-        }
-        fs.copyFileSync(tcFontPath, mzTarget);
-        if (!replaced.includes(mzFontName)) replaced.push(mzFontName);
+        targets.add(path.join(fontsDir, mzFontName));
       }
     } catch {
       // ignore
     }
+  }
+
+  for (const target of targets) {
+    try {
+      const bak = `${target}.bak`;
+      if (fs.existsSync(target) && !fs.existsSync(bak)) {
+        safeOverwriteFile(target, bak);
+      }
+      safeOverwriteFile(tcFontPath, target);
+      const base = path.basename(target);
+      if (!replaced.includes(base)) replaced.push(base);
+    } catch (err) {
+      if (!firstErr) firstErr = err;
+    }
+  }
+
+  if (replaced.length === 0 && firstErr) {
+    throw firstErr;
   }
 
   return { fonts_dir: fontsDir, replaced_files: replaced };
@@ -147,7 +194,7 @@ export function restoreTcFont(gameRoot: string): number {
   let restored = 0;
   for (const name of fs.readdirSync(fontsDir)) {
     if (name.endsWith('.bak')) {
-      fs.copyFileSync(path.join(fontsDir, name), path.join(fontsDir, name.slice(0, -4)));
+      safeOverwriteFile(path.join(fontsDir, name), path.join(fontsDir, name.slice(0, -4)));
       restored++;
     }
   }

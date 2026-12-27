@@ -1,4 +1,4 @@
-# FapTool v3.0.5
+# FapTool v3.0.6
 
 專為 **RPG Maker MV / MZ**、**WOLF RPG** 與 **ADV 視覺小說／拔作（KiriKiri / XP3、TyranoScript、Ren'Py、Artemis）** 打造的繁體中文 AI 翻譯工作台、安全外掛與跨裝置遠端遊玩工具（Windows x64 免安裝隨身版）。
 
@@ -6,7 +6,7 @@
 
 ## 快速開始（Windows 免安裝版）
 
-1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.5-win-x64-portable.zip`**。
+1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.6-win-x64-portable.zip`**。
 2. 解壓至任意資料夾（例如 `D:\Tools\FapTool\`），雙擊 **`FapTool.exe`** 啟動。
 3. 所有設定、API Key 與翻譯快取皆保存在同目錄 `./data/`，不寫入系統登錄檔。
 
@@ -35,6 +35,7 @@
 
 ## 更新重點
 
+- **v3.0.6**：徹底根治 **RPG Maker MV/MZ `ExternMessage.js`（`into-vision` CSV 外部訊息插件）啟動新遊戲時 `Do not use '[',']' in MessageID.` 崩潰與 Shift-JIS 亂碼**（修正日文複合 ID 欄名如 `メッセージID` 誤判翻譯第 0 欄、全面防護 `ExternMessage.csv` 內引號 `"`／`\"`／尾端反斜線 `\` 與意外換行造成的 `CsvImportor` 引號錯位、新增 `.csv`／`.tsv` 伺服器即時自癒，並於網頁遊玩與單機選單插件加入非破壞執行期防護：自動將已寫回 UTF-8 的 CSV 編碼由 `shift_jis` 升級為 `utf-8`、強化 `CsvImportor.parseFromCSV` 防死循環與錯位、並為 `$externMessage.setup` 加上 FailSafe 安全復原）；同步修復 **Windows 唯讀字型檔覆寫 `EPERM: operation not permitted, copyfile` 略過警告**。
 - **v3.0.5**：修復 **RPG Maker MV/MZ `ExternMessage.js` 啟動新遊戲時 `Do not use '[',']' in MessageID.` 崩潰**（嚴格保護外部 `.txt`／`.csv` 中的 `[MessageID]` 標頭、區塊註解、`MessageID`／駝峰式識別欄位與 `ExternMessage` 插件指令，自動將翻譯內容中非控制碼半形 `[...]` 轉為全形 `【...】` 並完整保留 `\C[2]`、`\N[1]` 等控制碼；網頁遊玩並會自動從備份即時自癒先前已受影響的 `.txt` 與自訂 `.json` 檔）。
 - **v3.0.4**：修復 **KiriKiri 人物姓名未翻譯並強制嚴格套用術語表**（完整擷取與寫回 `@nm`／`[name]`／`[cn]`／`[chara_new]`／`#角色`／`【角色】`／合體說話者與句首說話者前綴，翻譯快取與執行期 `Override.tjs`（`emb`／`ch`／`MessageLayer.drawText`）同步以術語表覆蓋偏移譯名，舊補丁啟動即自動升級）；修復 **KiriKiri `F8` 場景回想與動畫回想失效問題**（恢復 `sys_kaisou`／`sys_anime`／`sys_cg` 等鑑賞劇本掃描，支援二維陣列、位元遮罩 OR、角色名旗標與深層還原）；修復 **RPG Maker MV/MZ 外部文本與防非公式翻譯遊戲抓不到待翻譯文檔**（完整支援外部 `.csv`／`.tsv`／`.txt`、自訂 `.json`、`TextScriptBase`／`SceneCustomMenuEx` 長參數、MZ `101`／`357` 與執行期 `convertEscapeCharactersEx` 翻譯）。
 - **v3.0.3**：新增 **RPG Maker MV/MZ 非公式翻譯浮水印自動移除**（不破壞原插件檔案，透過伺服器即時淨化明文／`\uXXXX`／`String.fromCharCode`／字元碼陣列／Base64 與多層執行期攔截 `drawText`／`drawTextEx`／`addCommand`／Canvas／PIXI，徹底清除「【非公式翻訳 / Unofficial Translation】」重疊字樣並恢復選單翻譯）；擴充 **KiriKiri `F8` 全開至場景回想與動畫／影片回想**（支援 `scene`／`kaisou`／`hscene`／`movie`／`anime`／`video`／`motion` 旗標、位元遮罩、`trail_*` 劇本跳轉軌跡、`.mpg`／`.wmv`／`.mp4`／`.asd` 素材與 `[playvideo]` 空路徑防護，並自動升級舊版 `Override.tjs`）。

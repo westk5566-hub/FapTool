@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { renderAntiWatermarkRuntimeSnippet } from './antiWatermark';
 import { findWebRoot } from './library';
+import { renderExternMessageRuntimeGuardSnippet } from './rpgmExtraDocs';
 import { detectRpgmEngine } from './rpgmParser';
 
 const SAFE_SLOT_RE = /^[a-zA-Z0-9_-](?:[a-zA-Z0-9_.-]{0,62}[a-zA-Z0-9_-])?$/;
@@ -427,6 +428,7 @@ export function renderSaveSyncBridgeJs(
   gid: string,
   engine: 'MV' | 'MZ',
   instanceId = '',
+  patchedUtf8ExtraPaths: string[] = [],
 ): string {
   const safeGid = JSON.stringify(gid);
   const safeEngine = JSON.stringify(engine);
@@ -1599,6 +1601,7 @@ export function renderSaveSyncBridgeJs(
           installEscapeCharacterGuards();
           wrapGameSystemPrototype();
           if (typeof window.__ftInstallAntiWatermarkHooks === "function") window.__ftInstallAntiWatermarkHooks();
+          if (typeof window.__ftInstallExternMessageGuards === "function") window.__ftInstallExternMessageGuards();
           return _origBootStart.apply(this, arguments);
         };
         guardedBootStart.__faptoolBootStartGuarded = true;
@@ -1648,6 +1651,7 @@ export function renderSaveSyncBridgeJs(
           installEscapeCharacterGuards();
           installSceneBootDataGate();
           if (typeof window.__ftInstallAntiWatermarkHooks === "function") window.__ftInstallAntiWatermarkHooks();
+          if (typeof window.__ftInstallExternMessageGuards === "function") window.__ftInstallExternMessageGuards();
         }
       } catch (_) {}
     }, true);
@@ -1751,6 +1755,7 @@ export function renderSaveSyncBridgeJs(
         wrapGameSystemPrototype();
         installEscapeCharacterGuards();
         if (typeof window.__ftInstallAntiWatermarkHooks === "function") window.__ftInstallAntiWatermarkHooks();
+        if (typeof window.__ftInstallExternMessageGuards === "function") window.__ftInstallExternMessageGuards();
         return _origCreateGameObjects.apply(this, arguments);
       };
       return true;
@@ -1760,6 +1765,7 @@ export function renderSaveSyncBridgeJs(
   }
 
   ${renderAntiWatermarkRuntimeSnippet()}
+  ${renderExternMessageRuntimeGuardSnippet(patchedUtf8ExtraPaths)}
 
   // Attach hooks as soon as PluginManager / StorageManager / SceneManager / Graphics are defined.
   // Capture-phase "load" fires synchronously right after rmmz_managers.js / rpg_managers.js runs,
@@ -1772,6 +1778,7 @@ export function renderSaveSyncBridgeJs(
   installEscapeCharacterGuards();
   installSceneBootDataGate();
   if (typeof window.__ftInstallAntiWatermarkHooks === "function") window.__ftInstallAntiWatermarkHooks();
+  if (typeof window.__ftInstallExternMessageGuards === "function") window.__ftInstallExternMessageGuards();
 
   function tryAttachAllBootHooks() {
     if (!paramGuardReady) paramGuardReady = installPluginParamGuard();
@@ -1783,6 +1790,7 @@ export function renderSaveSyncBridgeJs(
     installEscapeCharacterGuards();
     installSceneBootDataGate();
     if (typeof window.__ftInstallAntiWatermarkHooks === "function") window.__ftInstallAntiWatermarkHooks();
+    if (typeof window.__ftInstallExternMessageGuards === "function") window.__ftInstallExternMessageGuards();
     return storageReady && errHooksReady && paramGuardReady;
   }
 

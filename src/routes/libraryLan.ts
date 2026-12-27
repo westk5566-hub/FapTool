@@ -34,7 +34,12 @@ import {
 } from '../lib/pluginsConfig';
 import { renderQolPluginJs } from '../lib/qolPlugin';
 import { isDesktopRemoteStreamEngine, type RemoteInputEvent } from '../lib/remoteDesktopStream';
-import { healMutatedExtraJsonIfNeeded, healMutatedExtraTxtIfNeeded } from '../lib/rpgmExtraDocs';
+import {
+  healMutatedExtraCsvIfNeeded,
+  healMutatedExtraJsonIfNeeded,
+  healMutatedExtraTxtIfNeeded,
+  listPatchedUtf8ExtraDocs,
+} from '../lib/rpgmExtraDocs';
 import { detectRpgmEngine, findDataDir, hasBackupDir } from '../lib/rpgmParser';
 import {
   backupUniversalSaves,
@@ -937,9 +942,15 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
     if (relRaw === '__r18_save_sync.js') {
       const cfg = loadConfig(ctx.configPath);
       const eng = detectRpgmEngine(game.game_dir) === 'MV' ? 'MV' : 'MZ';
+      let utf8ExtraPaths: string[] = [];
+      try {
+        utf8ExtraPaths = listPatchedUtf8ExtraDocs(findWebRoot(game.game_dir));
+      } catch {
+        utf8ExtraPaths = [];
+      }
       res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.send(renderSaveSyncBridgeJs(gid, eng, cfg.instance_id));
+      res.send(renderSaveSyncBridgeJs(gid, eng, cfg.instance_id, utf8ExtraPaths));
       return;
     }
 
@@ -991,6 +1002,11 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
       }
       res.setHeader('Cache-Control', 'no-store');
     } else if (/\.(?:csv|tsv)$/i.test(relRaw)) {
+      try {
+        healMutatedExtraCsvIfNeeded(normalizedRoot, target);
+      } catch {
+        // Non-fatal
+      }
       res.setHeader('Cache-Control', 'no-store');
     } else if (/\.json$/i.test(relRaw)) {
       try {

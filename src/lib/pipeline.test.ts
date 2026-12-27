@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.5 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.6 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.5');
-  assert.equal(APP_VERSION, '3.0.5');
+  assert.equal(pkg.version, '3.0.6');
+  assert.equal(APP_VERSION, '3.0.6');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.5/m, 'README.md must include a v3.0.5 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.5-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.6/m, 'README.md must include a v3.0.6 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.6-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -10768,6 +10768,273 @@ test('ExternMessage.js crash fix: [MessageID] header & camelCase MessageID prote
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('v3.0.6 ExternMessage.js CSV root-cause fix (メッセージID header, quote/backslash desync, CSV self-heal, Shift-JIS->UTF-8 + FailSafe runtime guard) & read-only font EPERM fix', async () => {
+  const {
+    extractRpgmExtraDocEntries,
+    patchRpgmExtraDocs,
+    healMutatedExtraCsvIfNeeded,
+    listPatchedUtf8ExtraDocs,
+    parseExternMessageCsvRaw,
+    isDangerousKeyName,
+    isSafeTextKeyName,
+  } = await import('./rpgmExtraDocs');
+  const { renderMenuHookPluginJs } = await import('./menuHookPlugin');
+  const { applyTcFont } = await import('./fontManager');
+
+  // 1. Japanese-prefixed ID headers (official ExternMessage.js README uses `メッセージID,メッセージ`) must be dangerous!
+  assert.equal(isDangerousKeyName('メッセージID'), true);
+  assert.equal(isDangerousKeyName('メッセージid'), true);
+  assert.equal(isDangerousKeyName('メッセージＩＤ'), true);
+  assert.equal(isDangerousKeyName('テキストキー'), true);
+  assert.equal(isSafeTextKeyName('メッセージID'), false);
+  assert.equal(isSafeTextKeyName('メッセージ'), true);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-extern-csv-v306-'));
+  try {
+    const dataDir = path.join(tmpRoot, 'data');
+    const fontsDir = path.join(tmpRoot, 'fonts');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(fontsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'System.json'),
+      JSON.stringify({ gameTitle: 'ExternCsvTest', advanced: { mainFontFilename: 'GenEiLateMinN_v2.ttf' } }),
+      'utf8',
+    );
+
+    // 2. Real-world ExternMessage.csv with:
+    //    - Japanese header `メッセージID,メッセージ`
+    //    - Japanese MessageID values (must NEVER be translated!)
+    //    - Multi-line quoted dialogue with `\C[2]...\C[0]`
+    //    - ExternMessage `\"` escaped quotes inside a multi-line cell
+    //    - A 1-column section comment row
+    const origCsv = [
+      'メッセージID,メッセージ',
+      '序章_会話01,"「ようこそ、\\"ミラ\\"！',
+      '\\C[2]気をつけて進め！\\C[0]」"',
+      '序章_会話02,「敵が現れた！」',
+      'セクション見出し',
+      '序章_会話03,"「\\C[1]大丈夫？\\C[0]」"',
+      '',
+    ].join('\r\n');
+    const csvPath = path.join(dataDir, 'ExternMessage.csv');
+    fs.writeFileSync(csvPath, origCsv, 'utf8');
+
+    const extracted = extractRpgmExtraDocEntries(tmpRoot, dataDir);
+    const extractedTexts = new Set(extracted.map((e) => e.text));
+    assert.ok(!extractedTexts.has('序章_会話01'), 'Japanese MessageID in col 0 MUST NOT be extracted');
+    assert.ok(!extractedTexts.has('序章_会話02'), 'Japanese MessageID in col 0 MUST NOT be extracted');
+    assert.ok(!extractedTexts.has('セクション見出し'), '1-column row in ExternMessage.csv MUST NOT be extracted');
+    assert.ok(extractedTexts.has('「敵が現れた！」'), 'Message column MUST be extracted');
+
+    // Patch with adversarial AI translations:
+    // - Trailing backslash `\` (which previously made ExternMessage.js CsvImportor.nextDoubleQuat swallow the closing `"` and throw!)
+    // - ASCII double quotes `"敵人"`
+    // - Unexpected physical newline injected into a single-line CSV cell
+    patchRpgmExtraDocs(tmpRoot, dataDir, {
+      '序章_会話01': '[序章_01]',
+      '「ようこそ、\\"ミラ\\"！\r\n\\C[2]気をつけて進め！\\C[0]」':
+        '「歡迎來到、"米菈"！\n\\C[2]小心前進！\\C[0]」\\',
+      '「敵が現れた！」': '「"敵人"出現了！\n\\C[3]準備戰鬥！\\C[0]」',
+      '「\\C[1]大丈夫？\\C[0]」': '「\\C[1]你沒事吧？\\C[0]」',
+    });
+
+    const patchedCsv = fs.readFileSync(csvPath, 'utf8');
+    // Validate with EXACT into-vision/ExternMessage.js CsvImportor.parseFromCSV + FailSafe check!
+    const parsedByExtern = parseExternMessageCsvRaw(patchedCsv);
+    assert.equal(parsedByExtern[0][0], 'メッセージID');
+    assert.equal(parsedByExtern[1][0], '序章_会話01');
+    assert.equal(parsedByExtern[2][0], '序章_会話02');
+    assert.equal(parsedByExtern[4][0], '序章_会話03');
+    for (const row of parsedByExtern) {
+      const id = row[0] || '';
+      assert.ok(!id.includes('['), `ExternMessage.js FailSafe: MessageID must never contain '[' (got: ${id})`);
+    }
+    assert.ok(parsedByExtern[1][1].includes('米菈') && parsedByExtern[1][1].includes('\\C[2]小心前進！\\C[0]'));
+    assert.ok(parsedByExtern[2][1].includes('「敵人」出現了！') && !parsedByExtern[2][1].includes('\n'));
+
+    // Verify listPatchedUtf8ExtraDocs lists `data/ExternMessage.csv`
+    const utf8List = listPatchedUtf8ExtraDocs(tmpRoot);
+    assert.ok(utf8List.includes('data/ExternMessage.csv'), `Expected data/ExternMessage.csv in ${JSON.stringify(utf8List)}`);
+
+    // 3. Simulate an already-corrupted v3.0.4/v3.0.5 ExternMessage.csv on disk (mutated col 0 + trailing `\` quote desync!)
+    const brokenCsv = [
+      'メッセージID,メッセージ',
+      '[序章_01],"「歡迎！\\"',
+      '序章_会話02,"「\\C[2]第一行',
+      '\\C[3]第二行\\C[0]」"',
+      'セクション見出し',
+      '序章_会話03,"「\\C[1]沒事吧？\\C[0]」"',
+      '',
+    ].join('\r\n');
+    fs.writeFileSync(csvPath, brokenCsv, 'utf8');
+    // Confirm the broken file WOULD crash ExternMessage.js before healing
+    const brokenRows = parseExternMessageCsvRaw(fs.readFileSync(csvPath, 'utf8'));
+    assert.ok(brokenRows.some((r) => (r[0] || '').includes('[')), 'Corrupted CSV should trigger ExternMessage FailSafe before heal');
+    // Heal on disk and re-verify!
+    assert.equal(healMutatedExtraCsvIfNeeded(tmpRoot, csvPath), true);
+    const healedRows = parseExternMessageCsvRaw(fs.readFileSync(csvPath, 'utf8'));
+    assert.equal(healedRows[1][0], '序章_会話01', 'Mutated col 0 ID must be restored from backup');
+    for (const row of healedRows) {
+      assert.ok(!(row[0] || '').includes('['), `Healed CSV must have zero '[' in MessageID (got: ${row[0]})`);
+    }
+
+    // 4. Verify runtime guard in BOTH renderSaveSyncBridgeJs AND renderMenuHookPluginJs inside a real VM running into-vision/ExternMessage.js!
+    const runExternRuntimeTest = (guardScript: string, label: string) => {
+      const mimeCalls: Array<{ url: string; mime: string }> = [];
+      class MockXHR {
+        _url = '';
+        open(_m: string, url: string) {
+          this._url = url;
+        }
+        overrideMimeType(mime: string) {
+          mimeCalls.push({ url: this._url, mime });
+        }
+        addEventListener() {}
+        send() {}
+      }
+      const listeners: Record<string, Array<(ev: unknown) => void>> = {};
+      const sandbox: Record<string, unknown> = {
+        console,
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 0,
+        clearInterval() {},
+        addEventListener() {},
+        removeEventListener() {},
+        fetch: async () => ({ ok: true, status: 200, json: async () => ({ slots: {} }) }),
+        navigator: {},
+        location: { href: 'http://127.0.0.1:3000/game/0f498301d3/', origin: 'http://127.0.0.1:3000' },
+        XMLHttpRequest: MockXHR,
+        document: {
+          addEventListener(type: string, fn: (ev: unknown) => void) {
+            (listeners[type] = listeners[type] || []).push(fn);
+          },
+          removeEventListener() {},
+          getElementsByTagName: () => [],
+        },
+        DataManager: {
+          _databaseFiles: [],
+          createGameObjects() {},
+        },
+      };
+      sandbox.window = sandbox;
+      const ctx = vm.createContext(sandbox);
+
+      // Load bridge/plugin guard first (for saveSync) OR after ExternMessage (for MenuTranslate)
+      const externPluginCode = `
+        var CsvImportor = {
+          parseFromCSV: function(text) {
+            text = text.replace(/\\r\\n/g, "\\n");
+            var result = [], currentLine = [], begin = 0;
+            var pushToken = function(idx) {
+              var b = begin, c = idx - begin;
+              currentLine.push(text[b] === '"' ? text.substring(b + 1, b + c - 1) : text.substring(b, b + c));
+              begin = idx + 1;
+            };
+            for (var index = 0; index < text.length; ++index) {
+              var ch = text[index];
+              if (ch === ',') pushToken(index);
+              else if (ch === '"') { do { index = text.indexOf('"', index + 1); } while (text[index - 1] === '\\\\'); }
+              else if (ch === '\\n') { pushToken(index); result.push(currentLine); currentLine = []; }
+            }
+            if (index !== begin || currentLine.length > 0) { pushToken(text.length); result.push(currentLine); }
+            return result;
+          }
+        };
+        var $externMessageCSV = null;
+        var $externMessage = {
+          CsvFilePath: 'ExternMessage.csv',
+          CsvFileEncode: 'shift_jis',
+          FailSafe: true,
+          setup: function() {
+            if (this._map) return;
+            $externMessageCSV = $externMessageCSV.replace("\\r\\n", "\\n");
+            var result = CsvImportor.parseFromCSV($externMessageCSV);
+            this._map = [];
+            for (var i = 0; i < result.length; i++) {
+              var currentLine = result[i];
+              var messageID = currentLine[0];
+              if (messageID === '') continue;
+              if ($externMessage.FailSafe) {
+                if (!isNaN(messageID)) throw new Error("ExternalMessage: Do not use numeric-only MessageID.");
+                if (messageID.includes('[')) throw new Error("ExternalMessage: Do not use '[',']' in MessageID.");
+              }
+              this._map[messageID] = currentLine.slice(1);
+            }
+          }
+        };
+      `;
+
+      if (label === 'saveSync') {
+        vm.runInContext(guardScript, ctx);
+        vm.runInContext(externPluginCode, ctx);
+        for (const fn of listeners.load || []) {
+          fn({ target: { tagName: 'SCRIPT', getAttribute: () => 'js/plugins/ExternMessage.js' } });
+        }
+      } else {
+        vm.runInContext(externPluginCode, ctx);
+        vm.runInContext(guardScript, ctx);
+      }
+
+      // A) Shift-JIS -> UTF-8 upgrade on patched CSV (while unpatched CSV stays shift_jis)
+      assert.equal(
+        (sandbox.$externMessage as { CsvFileEncode: string }).CsvFileEncode,
+        'utf-8',
+        `${label}: must upgrade $externMessage.CsvFileEncode from shift_jis to utf-8`,
+      );
+      vm.runInContext(`
+        var x1 = new XMLHttpRequest(); x1.open('GET', 'data/ExternMessage.csv'); x1.overrideMimeType('text/plain; charset=shift_jis');
+        var x2 = new XMLHttpRequest(); x2.open('GET', 'data/Unpatched.csv'); x2.overrideMimeType('text/plain; charset=shift_jis');
+      `, ctx);
+      assert.equal(mimeCalls[0].mime, 'text/plain; charset=utf-8', `${label}: patched CSV XHR charset must upgrade to utf-8`);
+      assert.equal(mimeCalls[1].mime, 'text/plain; charset=shift_jis', `${label}: unpatched CSV XHR charset must remain shift_jis`);
+
+      // B) Even with UTF-8 BOM + RFC-4180 "" + ExternMessage \" before newline + trailing \\ + rogue `[bad_id]` row,
+      //    $externMessage.setup() MUST NOT crash and must preserve every valid MessageID!
+      sandbox.$externMessageCSV = [
+        '\uFEFFmsg_ok,"正常""對話""',
+        '\\C[2]第二行\\C[0]"',
+        'msg_bs,"外掛\\"引號\\"',
+        '\\C[3]反斜線續行\\C[0]"',
+        'msg_trail,"末尾反斜線\\\\"',
+        '[bad_id],壞掉的行',
+        'msg_ok2,第二句',
+      ].join('\n');
+      assert.doesNotThrow(() => {
+        (sandbox.$externMessage as { setup: () => void }).setup();
+      }, `${label}: $externMessage.setup() must self-recover instead of throwing Do not use '[',']' in MessageID.`);
+      const loadedMap = (sandbox.$externMessage as { _map: Record<string, string[]> })._map;
+      assert.ok(loadedMap['msg_ok'] && loadedMap['msg_ok'][0].includes('第二行'), `${label}: valid multi-line msg_ok must survive recovery`);
+      assert.ok(loadedMap['msg_bs'] && loadedMap['msg_bs'][0].includes('反斜線續行'), `${label}: valid multi-line msg_bs with \\" must survive recovery`);
+      assert.ok(loadedMap['msg_trail'] && loadedMap['msg_trail'][0].includes('末尾反斜線'), `${label}: trailing backslash row must survive recovery`);
+      assert.equal(loadedMap['msg_ok2']?.[0], '第二句', `${label}: valid msg_ok2 must survive recovery`);
+      assert.equal(loadedMap['[bad_id]'], undefined, `${label}: invalid [bad_id] row must be cleanly skipped`);
+    };
+
+    runExternRuntimeTest(
+      renderSaveSyncBridgeJs('0f498301d3', 'MZ', 'inst-306', utf8List),
+      'saveSync',
+    );
+    runExternRuntimeTest(
+      renderMenuHookPluginJs({ 'テスト': '測試' }, utf8List),
+      'menuHook',
+    );
+
+    // 5. Verify applyTcFont succeeds even when target game font is read-only (0o444, preventing Windows EPERM copyfile)
+    const roFont = path.join(fontsDir, 'GenEiLateMinN_v2.ttf');
+    const fakeTcFont = path.join(tmpRoot, 'NotoSansTC-Regular.otf');
+    fs.writeFileSync(roFont, Buffer.concat([Buffer.from('OTTO'), Buffer.alloc(128, 0x11)]));
+    fs.writeFileSync(fakeTcFont, Buffer.concat([Buffer.from('OTTO'), Buffer.alloc(256, 0x22)]));
+    fs.chmodSync(roFont, 0o444);
+    const fontRes = applyTcFont(tmpRoot, fakeTcFont);
+    assert.ok(fontRes.replaced_files.includes('GenEiLateMinN_v2.ttf'));
+    assert.equal(fs.readFileSync(roFont).length, 260, 'Read-only font must be cleanly replaced with TC font');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 
 
 
