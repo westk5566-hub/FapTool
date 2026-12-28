@@ -438,6 +438,218 @@ export function renderSaveSyncBridgeJs(
   "use strict";
   if (window.__FAPTOOL_SAVE_SYNC__) return;
 
+  // Browser-safe NW.js / Node require() compatibility shim for web/mobile RPG Maker MV/MZ play.
+  // Prevents desktop-only plugins (e.g. DRS_AllDataExtractor.js, NWjs helpers, Steam/Greenworks wrappers)
+  // that call require("fs") / require("path") / process.mainModule at top-level from crashing with
+  // ReferenceError: require is not defined — while keeping Utils.isNwjs() === false!
+  // (RPG Maker MV/MZ checks 'typeof require === "function" && typeof process === "object"'; using a
+  //  callable function for window.process makes typeof process === "function" -> Utils.isNwjs() stays false!)
+  try {
+    if (typeof window.require === "undefined") {
+      var _ftNormPath = function (p) {
+        return String(p || "").replace(/\\\\/g, "/").replace(/\\/+/g, "/");
+      };
+      var _ftPathShim = {
+        sep: "/",
+        delimiter: ":",
+        normalize: function (p) { return _ftNormPath(p) || "."; },
+        isAbsolute: function (p) { return _ftNormPath(p).charAt(0) === "/"; },
+        dirname: function (p) {
+          var s = _ftNormPath(p).replace(/\\/+$/, "");
+          var i = s.lastIndexOf("/");
+          if (i < 0) return ".";
+          return i === 0 ? "/" : s.slice(0, i);
+        },
+        basename: function (p, ext) {
+          var s = _ftNormPath(p).replace(/\\/+$/, "");
+          var i = s.lastIndexOf("/");
+          var b = i >= 0 ? s.slice(i + 1) : s;
+          if (ext && b.slice(-ext.length) === ext) b = b.slice(0, -ext.length);
+          return b;
+        },
+        extname: function (p) {
+          var b = _ftPathShim.basename(p);
+          var i = b.lastIndexOf(".");
+          return i > 0 ? b.slice(i) : "";
+        },
+        join: function () {
+          var parts = [];
+          for (var i = 0; i < arguments.length; i++) {
+            var seg = String(arguments[i] || "");
+            if (seg) parts.push(seg);
+          }
+          return _ftNormPath(parts.join("/")) || ".";
+        },
+        resolve: function () {
+          var joined = _ftPathShim.join.apply(null, arguments);
+          return joined.charAt(0) === "/" ? joined : "/" + joined;
+        },
+        relative: function (_from, to) { return _ftNormPath(to); },
+        parse: function (p) {
+          var dir = _ftPathShim.dirname(p);
+          var base = _ftPathShim.basename(p);
+          var ext = _ftPathShim.extname(p);
+          return { root: "/", dir: dir, base: base, ext: ext, name: ext ? base.slice(0, -ext.length) : base };
+        }
+      };
+      _ftPathShim.posix = _ftPathShim;
+      _ftPathShim.win32 = _ftPathShim;
+
+      var _ftEmptyStat = function () {
+        return {
+          isFile: function () { return false; },
+          isDirectory: function () { return false; },
+          isSymbolicLink: function () { return false; },
+          size: 0,
+          mtimeMs: 0,
+          mtime: new Date(0)
+        };
+      };
+      var _ftNoopCb = function (args, val) {
+        var last = args.length > 0 ? args[args.length - 1] : null;
+        if (typeof last === "function") {
+          try { last(null, val); } catch (_) {}
+        }
+      };
+      var _ftFsShim = {
+        existsSync: function () { return false; },
+        readdirSync: function () { return []; },
+        readFileSync: function (_p, opt) {
+          if (typeof opt === "string" || (opt && typeof opt === "object" && opt.encoding)) return "";
+          return typeof Uint8Array !== "undefined" ? new Uint8Array(0) : "";
+        },
+        writeFileSync: function () {},
+        appendFileSync: function () {},
+        mkdirSync: function () {},
+        unlinkSync: function () {},
+        rmdirSync: function () {},
+        rmSync: function () {},
+        renameSync: function () {},
+        copyFileSync: function () {},
+        chmodSync: function () {},
+        accessSync: function () {},
+        statSync: _ftEmptyStat,
+        lstatSync: _ftEmptyStat,
+        realpathSync: function (p) { return _ftNormPath(p); },
+        readFile: function () { _ftNoopCb(arguments, ""); },
+        writeFile: function () { _ftNoopCb(arguments, undefined); },
+        appendFile: function () { _ftNoopCb(arguments, undefined); },
+        readdir: function () { _ftNoopCb(arguments, []); },
+        mkdir: function () { _ftNoopCb(arguments, undefined); },
+        unlink: function () { _ftNoopCb(arguments, undefined); },
+        stat: function () { _ftNoopCb(arguments, _ftEmptyStat()); },
+        access: function () { _ftNoopCb(arguments, undefined); },
+        exists: function (_p, cb) { if (typeof cb === "function") try { cb(false); } catch (_) {} },
+        createReadStream: function () { return { on: function () { return this; }, pipe: function (d) { return d; }, close: function () {} }; },
+        createWriteStream: function () { return { on: function () { return this; }, write: function () { return true; }, end: function () {}, close: function () {} }; },
+        promises: {
+          readFile: function () { return Promise.resolve(""); },
+          writeFile: function () { return Promise.resolve(); },
+          appendFile: function () { return Promise.resolve(); },
+          readdir: function () { return Promise.resolve([]); },
+          mkdir: function () { return Promise.resolve(); },
+          unlink: function () { return Promise.resolve(); },
+          stat: function () { return Promise.resolve(_ftEmptyStat()); },
+          access: function () { return Promise.resolve(); }
+        }
+      };
+
+      var _ftOsShim = {
+        platform: function () { return "browser"; },
+        type: function () { return "Browser"; },
+        release: function () { return ""; },
+        arch: function () { return "x64"; },
+        homedir: function () { return "/"; },
+        tmpdir: function () { return "/tmp"; },
+        hostname: function () { return "localhost"; },
+        cpus: function () { return []; },
+        EOL: "\\n"
+      };
+
+      var _ftNwWin = {
+        title: (typeof document !== "undefined" && document.title) ? document.title : "",
+        isFullscreen: false,
+        x: 0, y: 0,
+        width: typeof window !== "undefined" ? (window.innerWidth || 816) : 816,
+        height: typeof window !== "undefined" ? (window.innerHeight || 624) : 624,
+        show: function () {}, hide: function () {}, focus: function () {}, blur: function () {},
+        close: function () {}, maximize: function () {}, unmaximize: function () {},
+        minimize: function () {}, restore: function () {},
+        enterFullscreen: function () {}, leaveFullscreen: function () {}, toggleFullscreen: function () {},
+        on: function () { return _ftNwWin; }, once: function () { return _ftNwWin; },
+        removeListener: function () { return _ftNwWin; }, off: function () { return _ftNwWin; },
+        setResizable: function () {}, resizeTo: function () {}, moveTo: function () {},
+        setPosition: function () {}, setMinimumSize: function () {}, setMaximumSize: function () {},
+        showDevTools: function () {}, closeDevTools: function () {},
+        cookies: { getAll: function (_d, cb) { if (typeof cb === "function") cb([]); } }
+      };
+      var _ftNwGuiShim = {
+        Window: { get: function () { return _ftNwWin; } },
+        App: { argv: [], fullArgv: [], dataPath: "/", manifest: {}, quit: function () {}, closeAllWindows: function () {}, clearCache: function () {} },
+        Shell: { openExternal: function () {}, openItem: function () {}, showItemInFolder: function () {} },
+        Clipboard: { get: function () { return { get: function () { return ""; }, set: function () {}, clear: function () {} }; } },
+        Screen: { Init: function () {}, screens: [] },
+        Menu: function () { this.items = []; this.append = function () {}; },
+        MenuItem: function () {}
+      };
+
+      var _ftZlibShim = {
+        deflateSync: function (d) { return d || ""; },
+        inflateSync: function (d) { return d || ""; },
+        gzipSync: function (d) { return d || ""; },
+        gunzipSync: function (d) { return d || ""; }
+      };
+
+      var _ftChildProcShim = {
+        exec: function () { _ftNoopCb(arguments, ""); return { on: function () {} }; },
+        execSync: function () { return ""; },
+        spawn: function () { return { on: function () {}, stdout: { on: function () {} }, stderr: { on: function () {} }, kill: function () {} }; },
+        spawnSync: function () { return { status: 0, stdout: "", stderr: "" }; }
+      };
+
+      var _ftModuleMap = {
+        fs: _ftFsShim,
+        "node:fs": _ftFsShim,
+        path: _ftPathShim,
+        "node:path": _ftPathShim,
+        os: _ftOsShim,
+        "node:os": _ftOsShim,
+        "nw.gui": _ftNwGuiShim,
+        zlib: _ftZlibShim,
+        "node:zlib": _ftZlibShim,
+        child_process: _ftChildProcShim,
+        "node:child_process": _ftChildProcShim,
+        events: { EventEmitter: function () { this.on = function () { return this; }; this.emit = function () { return false; }; } }
+      };
+
+      var _ftRequire = function (modName) {
+        var key = String(modName || "").trim();
+        if (Object.prototype.hasOwnProperty.call(_ftModuleMap, key)) {
+          return _ftModuleMap[key];
+        }
+        return {};
+      };
+      _ftRequire.__faptoolBrowserShim = true;
+      window.require = _ftRequire;
+      window.__FAPTOOL_BROWSER_REQUIRE_SHIM__ = true;
+
+      if (typeof window.process === "undefined") {
+        // Callable function so typeof process === "function" (keeping Utils.isNwjs() false in MV/MZ core)
+        // while still safely serving process.mainModule.filename, process.cwd(), and process.env.
+        var _ftProcessShim = function () {};
+        _ftProcessShim.mainModule = { filename: "/index.html" };
+        _ftProcessShim.cwd = function () { return "/"; };
+        _ftProcessShim.env = {};
+        _ftProcessShim.argv = [];
+        _ftProcessShim.versions = {};
+        _ftProcessShim.platform = "browser";
+        _ftProcessShim.nextTick = function (fn) { if (typeof fn === "function") setTimeout(fn, 0); };
+        _ftProcessShim.__faptoolBrowserShim = true;
+        window.process = _ftProcessShim;
+      }
+    }
+  } catch (_) {}
+
   var GAME_ID = ${safeGid};
   var ENGINE = ${safeEngine};
   var INSTANCE_ID = ${safeInstanceId};

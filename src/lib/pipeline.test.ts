@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.10 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.11 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.10');
-  assert.equal(APP_VERSION, '3.0.10');
+  assert.equal(pkg.version, '3.0.11');
+  assert.equal(APP_VERSION, '3.0.11');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.10/m, 'README.md must include a v3.0.10 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.10-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.11/m, 'README.md must include a v3.0.11 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.11-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -11784,7 +11784,7 @@ test('v3.0.10 Artemis boot crash fix: plain-text Shift-JIS .iet (0x81 0x5B [lua]
   const { buildMergedArtemisPfsMap, extractPfsEntryBytes, writePfsArchive } = await import('./pfsArchive');
   const { injectArtemisLuaHookSafely, isArtemisPureReturnDataLua, patchArtemisPlainIetFontTags } = await import('./localeFixer');
 
-  assert.equal(CURRENT_ADV_PATCH_VERSION, 9);
+  assert.equal(CURRENT_ADV_PATCH_VERSION, 10);
 
   // 1. Lua 5.1 return-safe hook injection & pure return-table detection
   assert.equal(isArtemisPureReturnDataLua('-- comment\nreturn {\n  "system/adv/var",\n}\n'), true);
@@ -11953,6 +11953,511 @@ test('v3.0.10 Artemis boot crash fix: plain-text Shift-JIS .iet (0x81 0x5B [lua]
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('v3.0.11 fixes: ADV DWM video capture, KiriKiri playvideo/title2 image fallback, RPGM browser require shim, and Artemis black-screen root causes', async () => {
+  const vm = await import('node:vm');
+  const { buildWindowsCapturePowerShellScript } = await import('./remoteDesktopStream');
+  const {
+    buildKiriKiriTcFontOverrideTjs,
+    scanKiriKiriCgFlagsFromScripts,
+    decodeShiftJisLuaSafe,
+    hasTopLevelLuaReturn,
+    injectArtemisLuaHookSafely,
+    buildArtemisQolLuaHook,
+  } = await import('./localeFixer');
+  const { renderSaveSyncBridgeJs } = await import('./saveSync');
+  const { buildArtemisAsbBuffer, parseArtemisAsb, patchArtemisAsbFontAndScale } = await import('./artemisAsb');
+  const { patchAdvGame, needsAdvRepatch, ADV_BACKUP_DIR_NAME, CURRENT_ADV_PATCH_VERSION } = await import('./advParser');
+  const { buildMergedArtemisPfsMap, extractPfsEntryBytes, writePfsArchive } = await import('./pfsArchive');
+
+  assert.equal(CURRENT_ADV_PATCH_VERSION, 10);
+
+  // ── 1. ADV remote streaming DWM-first CaptureBlt video capture ──
+  const psScript = buildWindowsCapturePowerShellScript(['C:\\Game'], ['game'], 'Game', {
+    fps: 12,
+    quality: 75,
+    maxWidth: 1280,
+  });
+  assert.ok(psScript.includes('SetProcessDpiAwarenessContext'), 'Must enable PerMonitorAwareV2 DPI awareness');
+  assert.ok(psScript.includes('IsWindowUnobstructedOnScreen'), 'Must check Z-order obstruction before DWM screen copy');
+  assert.ok(psScript.includes('CopyPixelOperation.CaptureBlt'), 'Must use SourceCopy | CaptureBlt for DirectShow/VMR/EVR video + layered text overlays');
+  assert.ok(psScript.includes('HasVisibleVideoChildWindow'), 'Must detect DirectShow/ActiveMovie/VMR child video windows');
+  assert.ok(psScript.includes('IsVideoStageBlackWithUi'), 'Must detect black video stage with bright bottom dialogue text');
+
+  // ── 2. KiriKiri: parameterless [playvideo] + first.ks:272 [image storage="title2"] fallback + title_bg CG protection ──
+  const scannedKk = scanKiriKiriCgFlagsFromScripts([
+    {
+      name: 'first.ks',
+      content: [
+        '@image storage="&\'title\' + (sf.clear + 1)"',
+        '@if exp="sf.title_bg == 1"',
+        '@eval exp="sf.cg_01 = 1"',
+        '@eval exp="sf.title_num = 2"',
+        '@endif',
+      ].join('\n'),
+    },
+  ]);
+  assert.ok(scannedKk.some((f) => f.key === 'cg_01'), 'Real CG flag must still be scanned');
+  assert.equal(scannedKk.some((f) => f.key === 'clear' || f.key === 'title_bg' || f.key === 'title_num'), false, 'Title/bg selector sf variables MUST be excluded from F8 CG unlock');
+
+  const overrideTjs = buildKiriKiriTcFontOverrideTjs({
+    enableCgUnlock: true,
+    cgFlags: scannedKk,
+  });
+  // Convert TJS2 subset syntax cleanly to JS to execute real runtime assertions in Node VM
+  const tjsToJs = (code: string): string =>
+    code
+      .replace(/%\[\s*\]/g, '{}')
+      .replace(/\}\s*incontextof\s+([A-Za-z0-9_.]+)/g, '}.bind($1)')
+      .replace(/\binvalidate\s+([A-Za-z0-9_.]+)\s*;/g, '($1 = undefined);')
+      .replace(/\b([A-Za-z0-9_.\[\]]+)\s+instanceof\s+"(Array|Dictionary)"/g, '(Array.isArray($1) ? "Array" === "$2" : typeof $1 === "object" && "Dictionary" === "$2")')
+      .replace(/\bvoid\b/g, 'undefined')
+      .replace(/typeof\s+([A-Za-z0-9_.\[\]"']+)\s*(==|!=)\s*"String"/g, 'typeof $1 $2= "string"')
+      .replace(/typeof\s+([A-Za-z0-9_.\[\]"']+)\s*(==|!=)\s*"Object"/g, 'typeof $1 $2= "object"')
+      .replace(/typeof\s+([A-Za-z0-9_.\[\]"']+)\s*!=\s*"undefined"/g, 'typeof $1 !== "undefined"')
+      .replace(/typeof\s+([A-Za-z0-9_.\[\]"']+)\s*==\s*"undefined"/g, 'typeof $1 === "undefined"')
+      .replace(/([A-Za-z0-9_.\[\]"']+)\.count\b/g, '$1.length')
+      .replace(/\.substring\(/g, '.substr(');
+
+  let playvideoCalled = 0;
+  const imageCalls: string[] = [];
+  const existingStorages = new Set(['title.png', 'title1.tlg']);
+  const mockKag = {
+    sflags: { cg_01: 0 },
+    tagHandlers: {
+      playvideo: (elm: Record<string, unknown> | undefined) => {
+        playvideoCalled++;
+        return elm?.storage ? 1 : 2;
+      },
+      image: (elm: Record<string, unknown> | undefined) => {
+        const st = String(elm?.storage || '');
+        imageCalls.push(st);
+        if (st === 'title2') {
+          throw new Error('file://./data.xp3>title2 について適切な拡張子を持ったファイルを見つけられませんでした');
+        }
+        return 7;
+      },
+    },
+  };
+  const kkSandbox: Record<string, unknown> = {
+    global: {} as Record<string, unknown>,
+    kag: mockKag,
+    Storages: {
+      isExistentStorage: (p: string) => existingStorages.has(String(p).toLowerCase()),
+    },
+  };
+  kkSandbox.global = kkSandbox;
+  vm.runInNewContext(
+    `
+    Array.prototype.assign = function(dic) {
+      this.length = 0;
+      if (!dic) return;
+      var keys = Object.keys(dic);
+      for (var i = 0; i < keys.length; i++) this.push(keys[i], dic[keys[i]]);
+    };
+    `,
+    kkSandbox,
+  );
+  vm.runInNewContext(tjsToJs(overrideTjs), kkSandbox);
+  // Invoke the startup hook installers just like KiriKiri's continuous handler does once kag exists
+  (kkSandbox.__ft_applyKagTcFonts as () => void)();
+  (kkSandbox.__ft_guardEmptyMediaTags as () => void)();
+
+  // Parameterless [playvideo] (after [openvideo]) MUST execute, NOT return 0!
+  assert.equal(mockKag.tagHandlers.playvideo(undefined), 2, 'Parameterless [playvideo] must NOT be blocked');
+  assert.equal(mockKag.tagHandlers.playvideo({}), 2, '[playvideo] with void storage must NOT be blocked');
+  assert.equal(playvideoCalled, 2);
+  // Explicit empty string storage="" is still safely skipped
+  assert.equal(mockKag.tagHandlers.playvideo({ storage: '' }), 0);
+  assert.equal(playvideoCalled, 2);
+
+  // [image storage="title2"] error must automatically fall back to existing `title.png` (as `title`) without throwing!
+  const imgResult = mockKag.tagHandlers.image({ storage: 'title2', layer: 'base' });
+  assert.equal(imgResult, 0, '[image storage="title2"] must recover cleanly via title fallback');
+  assert.deepEqual(imageCalls, ['title2', 'title']);
+
+  // ── 3. RPG Maker MV/MZ browser play `require` / `process` shim (DRS_AllDataExtractor.js crash fix) ──
+  const bridgeJs = renderSaveSyncBridgeJs('g1', 'MZ');
+  const browserSandbox: Record<string, unknown> = {
+    window: {} as Record<string, unknown>,
+    addEventListener: () => {},
+    document: { addEventListener: () => {} },
+    navigator: {},
+    location: { protocol: 'http:', host: '127.0.0.1:3000', pathname: '/game/005b84c44f/index.html' },
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
+    setInterval: () => 0,
+    setTimeout: () => 0,
+    console,
+  };
+  browserSandbox.window = browserSandbox;
+  browserSandbox.self = browserSandbox;
+  browserSandbox.globalThis = browserSandbox;
+  vm.runInNewContext(bridgeJs, browserSandbox);
+
+  // Simulate DRS_AllDataExtractor.js top-level `require('fs')` + `process.mainModule.filename`
+  const drsProbe = vm.runInNewContext(
+    `(function() {
+      var fs = require('fs');
+      var path = require('path');
+      var base = path.dirname(process.mainModule.filename);
+      var out = path.join(base, 'data', 'extract.json');
+      var exists = fs.existsSync(out);
+      fs.writeFileSync(out, '{}');
+      var isNwjs = (typeof require === 'function' && typeof process === 'object');
+      return { base: base, out: out, exists: exists, isNwjs: isNwjs, procType: typeof process };
+    })()`,
+    browserSandbox,
+  );
+  assert.equal(drsProbe.exists, false);
+  assert.equal(drsProbe.isNwjs, false, 'Utils.isNwjs() MUST remain false in browser mode!');
+  assert.equal(drsProbe.procType, 'function');
+  assert.ok(String(drsProbe.out).endsWith('/data/extract.json'));
+
+  // Pre-existing NW.js require MUST NOT be overwritten
+  const realReq = () => ({ sentinel: 42 });
+  const nwSandbox: Record<string, unknown> = {
+    window: {} as Record<string, unknown>,
+    addEventListener: () => {},
+    require: realReq,
+    process: { versions: { nw: '0.48.0' } },
+    document: { addEventListener: () => {} },
+    navigator: {},
+    location: { protocol: 'file:', host: '', pathname: '/index.html' },
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
+    setInterval: () => 0,
+    setTimeout: () => 0,
+    console,
+  };
+  nwSandbox.window = nwSandbox;
+  nwSandbox.self = nwSandbox;
+  nwSandbox.globalThis = nwSandbox;
+  vm.runInNewContext(bridgeJs, nwSandbox);
+  assert.equal(nwSandbox.require, realReq, 'Real NW.js window.require must remain untouched');
+
+  // ── 4. Artemis Engine black-screen fixes ──
+  // 4a. Shift-JIS 0x5C (ダメ文字) Lua-safe decoder: `"機能\"` -> `"機能"`, `"表\n"` -> `"表\n"`, `"C:\\test"` preserved
+  const sjisDameLua = Buffer.concat([
+    Buffer.from('local label = "', 'ascii'),
+    Buffer.from([0x8b, 0x40, 0x94, 0x5c, 0x5c]), // 機能\ (escaped 5C before closing ")
+    Buffer.from('"\nlocal multiline = "', 'ascii'),
+    Buffer.from([0x95, 0x5c, 0x5c, 0x5c, 0x6e]), // 表\n (escaped 5C + \n)
+    Buffer.from('"\nlocal winpath = "C:\\\\test\\\\a"\n-- ', 'ascii'),
+    Buffer.from([0x8b, 0x40, 0x94, 0x5c]), // comment 機能 (no extra backslash)
+    Buffer.from('\n', 'ascii'),
+  ]);
+  const decodedSafe = decodeShiftJisLuaSafe(sjisDameLua);
+  assert.ok(decodedSafe.includes('local label = "機能"'), `Expected valid closed string "機能", got: ${decodedSafe}`);
+  assert.ok(decodedSafe.includes('local multiline = "表\\n"'), `Expected "表\\n", got: ${decodedSafe}`);
+  assert.ok(decodedSafe.includes('local winpath = "C:\\\\test\\\\a"'), 'ASCII double backslash must be preserved');
+  assert.ok(decodedSafe.includes('-- 機能'));
+
+  // 4b. Multi-line `return { ... }` + trailing block comment `--[[ ... ]]` hook injection
+  const multiRetLua = 'local M = {}\nfunction M.foo()\n  do\n    local x = 1\n  end\n  return 1\nend\nreturn {\n  a = 1,\n  b = 2,\n}\n--[[ trailing ]]\n';
+  assert.equal(hasTopLevelLuaReturn(multiRetLua), true);
+  const injectedMulti = injectArtemisLuaHookSafely(multiRetLua, '-- FapTool Artemis Traditional Chinese Font, Glossary & Safe CG Unlock Hook\npcall(function() end)\n-- [/FapTool Artemis Hook]\n');
+  assert.ok(
+    injectedMulti.indexOf('FapTool Artemis Traditional Chinese Font') < injectedMulti.indexOf('return {'),
+    'Hook MUST be inserted BEFORE multi-line top-level `return {`',
+  );
+
+  // 4c. Artemis QoL hook must NOT call e:tag{"keyconfig", ...}, must NOT wrap _G.e.tag, and must NOT clobber bare "gothic"/"mincho"
+  const hookCode = buildArtemisQolLuaHook({ enableCgUnlock: true, fontScalePct: 125, nameGlossary: { 'アリス': '愛麗絲' } });
+  const hookCodeNoComments = hookCode
+    .split('\n')
+    .filter((ln) => !ln.trim().startsWith('--'))
+    .join('\n');
+  assert.equal(hookCodeNoComments.includes('e:tag{"keyconfig"'), false, 'Must NEVER call e:tag{"keyconfig", role=string} (overwrites role 0)');
+  assert.equal(hookCodeNoComments.includes('_G.e.tag ='), false, 'Must NEVER monkey-patch C++ _G.e.tag coroutine boundary');
+  assert.equal(hookCodeNoComments.includes('string.find(low, "gothic"'), false, 'Must NEVER match bare logical font ID "gothic"');
+  assert.equal(hookCodeNoComments.includes('string.find(low, "mincho"'), false, 'Must NEVER match bare logical font ID "mincho"');
+
+  // 4d. patchArtemisAsbFontAndScale preserves logical `font="gothic"` & trailingBytes while replacing `MS Gothic`
+  const asbWithTrailing = buildArtemisAsbBuffer(
+    [
+      { kind: 'command', name: 'font', lineNumber: 1, attrs: [['font', 'gothic'], ['face', 'MS Gothic'], ['size', '24']] },
+    ],
+    Buffer.from([0xde, 0xad, 0xbe, 0xef]),
+  );
+  const patchedAsb = patchArtemisAsbFontAndScale(asbWithTrailing, { fontScalePct: 125, tcFontFace: 'Microsoft JhengHei' });
+  assert.equal(patchedAsb.changed, true);
+  const reparsedAsb = parseArtemisAsb(patchedAsb.buffer)!;
+  assert.deepEqual(reparsedAsb.trailingBytes, Buffer.from([0xde, 0xad, 0xbe, 0xef]), 'Trailing ASB bytes must be preserved losslessly');
+  assert.equal((reparsedAsb.items[0] as { attrs: Array<[string, string]> }).attrs[0][1], 'gothic', 'Logical font ID "gothic" must NEVER be overwritten');
+  assert.equal((reparsedAsb.items[0] as { attrs: Array<[string, string]> }).attrs[1][1], 'Microsoft JhengHei');
+  assert.equal((reparsedAsb.items[0] as { attrs: Array<[string, string]> }).attrs[2][1], '30');
+
+  // 4e. Full Artemis patchAdvGame end-to-end: Shift-JIS 0x5C Lua, CFF OTF skipped for TTF slot + stale font cleanup, csv untouched, v9->v10 auto-repatch
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-v3011-artemis-'));
+  try {
+    const gameDir = path.join(tmpDir, 'PRISON_V3011');
+    fs.mkdirSync(path.join(gameDir, 'font'), { recursive: true });
+    fs.writeFileSync(path.join(gameDir, 'PRISON_ACADEMIA.exe'), Buffer.from('MZ\x90\x00'));
+
+    // Mock CFF `.otf` font (must NOT overwrite `.ttf` slot!)
+    const mockOtfPath = path.join(tmpDir, 'NotoSansTC-Regular.otf');
+    fs.writeFileSync(mockOtfPath, Buffer.concat([Buffer.from('OTTO', 'ascii'), Buffer.alloc(64, 0x22)]));
+
+    // Simulate stale v3.0.10 loose `font/faptool_tc.otf` & `font/main.ttf` from manifest v9
+    fs.writeFileSync(path.join(gameDir, 'font', 'faptool_tc.otf'), Buffer.from('STALE-OTF'));
+    fs.writeFileSync(path.join(gameDir, 'font', 'main.ttf'), Buffer.from('STALE-TTF'));
+    const backupDir = path.join(gameDir, ADV_BACKUP_DIR_NAME);
+    fs.mkdirSync(backupDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(backupDir, 'manifest.json'),
+      JSON.stringify({
+        version: 9,
+        engine: 'Artemis',
+        createdFiles: ['font/faptool_tc.otf', 'font/main.ttf'],
+        patchedFiles: [],
+        createdDirs: [],
+      }),
+      'utf8',
+    );
+    assert.equal(needsAdvRepatch(gameDir), true, 'v3.0.10 (version 9) patch must trigger automatic v10 repatch');
+
+    const sjisCsvBytes = Buffer.concat([Buffer.from('id,', 'ascii'), Buffer.from([0x96, 0xbc, 0x91, 0x4f]), Buffer.from('\r\n', 'ascii')]); // id,名前
+    writePfsArchive(
+      path.join(gameDir, 'root.pfs'),
+      [
+        { name: 'system.ini', data: Buffer.from('[WINDOWS]\r\nCHARSET = Shift_JIS\r\n', 'ascii') },
+        { name: 'font/main.ttf', data: Buffer.concat([Buffer.from([0x00, 0x01, 0x00, 0x00]), Buffer.alloc(32, 0x11)]) },
+        { name: 'system/table/list_se.tbl', data: Buffer.from('se = { size = 24 }\n', 'ascii') },
+        { name: 'system/table/list_windows.tbl', data: Buffer.from('mw = { face = "MS Gothic", size = 24 }\n', 'ascii') },
+        { name: 'system/data.csv', data: sjisCsvBytes },
+        { name: 'system/ui/menu.lua', data: sjisDameLua },
+        { name: 'system/adv/main.lua', data: Buffer.from(multiRetLua, 'utf8') },
+        { name: 'system/macro.lua', data: Buffer.from('function macro_ready() end\n', 'utf8') },
+      ],
+      'pf8',
+    );
+
+    const stats = patchAdvGame(gameDir, {}, {
+      createBackup: true,
+      applyLocaleFix: true,
+      enableCgUnlock: true,
+      fontScalePct: 125,
+      tcFontPath: mockOtfPath,
+    });
+    assert.equal(stats.artemis_fonts_replaced, undefined, 'CFF .otf must NOT overwrite .ttf font slot');
+    assert.equal(fs.existsSync(path.join(gameDir, 'font', 'faptool_tc.otf')), false, 'Stale v3.0.10 loose font/faptool_tc.otf must be auto-cleaned');
+    assert.equal(fs.existsSync(path.join(gameDir, 'font', 'main.ttf')), false, 'Stale v3.0.10 loose font/main.ttf must be auto-cleaned');
+    assert.equal(needsAdvRepatch(gameDir), false);
+
+    const merged = buildMergedArtemisPfsMap([
+      path.join(gameDir, 'root.pfs'),
+      path.join(gameDir, 'root.pfs.000'),
+    ]);
+
+    // `system/ui/menu.lua` must be valid UTF-8 with `"機能"` cleanly unescaped!
+    const menuHit = merged.merged.get('system/ui/menu.lua')!;
+    const menuText = new TextDecoder('utf-8', { fatal: true }).decode(
+      extractPfsEntryBytes(menuHit.archivePath, menuHit.entry, menuHit.xorKey)!,
+    );
+    assert.ok(menuText.includes('local label = "機能"'), 'Shift-JIS 0x5C Lua string must transcode cleanly without unterminated quote');
+
+    // `system/table/list_se.tbl` must keep `size = 24` untouched, while `list_windows.tbl` scales to 30
+    const seHit = merged.merged.get('system/table/list_se.tbl')!;
+    assert.equal(path.basename(seHit.archivePath), 'root.pfs', 'Non-font list_se.tbl must NOT be modified');
+    const winHit = merged.merged.get('system/table/list_windows.tbl')!;
+    const winText = extractPfsEntryBytes(winHit.archivePath, winHit.entry, winHit.xorKey)!.toString('utf8');
+    assert.ok(winText.includes('Microsoft JhengHei') && winText.includes('size = 30'));
+
+    // `system/data.csv` must stay untouched in original `root.pfs` (protects compiled `csv.lub`)
+    const csvHit = merged.merged.get('system/data.csv')!;
+    assert.equal(path.basename(csvHit.archivePath), 'root.pfs', '.csv files must NOT be blindly transcoded');
+
+    // Hook must prefer clean non-returning `system/macro.lua` over returning `system/adv/main.lua`
+    const macroHit = merged.merged.get('system/macro.lua')!;
+    const macroText = extractPfsEntryBytes(macroHit.archivePath, macroHit.entry, macroHit.xorKey)!.toString('utf8');
+    assert.ok(macroText.includes('FapTool Artemis Traditional Chinese Font'));
+    const mainHit = merged.merged.get('system/adv/main.lua')!;
+    assert.equal(path.basename(mainHit.archivePath), 'root.pfs', 'Returning main.lua should not receive hook when clean non-returning macro.lua exists');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('v3.0.11 Bug #5: RPG Maker MV/MZ SceneGlossary encyclopedia note tags, plugin params, and %1 format-template runtime translation', async () => {
+  const { extractEntries, patchGame, visitNoteTags } = await import('./rpgmParser');
+  const { extractSafePluginsConfigStrings, extractSafePluginJsStrings } = await import('./pluginScanner');
+  const { buildMenuHookDictionary, renderMenuHookPluginJs } = await import('./menuHookPlugin');
+
+  // ── 1. Unit test visitNoteTags safety guards ──
+  const sampleNote = [
+    '<SGDescription:【六道　サリス】',
+    '',
+    '[プロフィール]',
+    '年齢　： 24',
+    '出身　： イマリアの里>',
+    '<SGDescription2:【六道　サリス（裏）】',
+    '実は魔導具の製作者である。>',
+    '<SGCategory:キャラクター>',
+    '<SGPicture:chara_saris_stand>',
+    '<SGピクチャ:立ち絵_サリス>',
+    '<SGPictureX:480>',
+    '<SGCommonEvent:10>',
+    '<SGSwitch:5>',
+    '<Type:人物>',
+    '<Custom Apply Effect>',
+    'if ($gameSwitches.value(1)) { value += 10; }',
+    '</Custom Apply Effect>',
+    '<Help Description>',
+    '古い魔導書に記された禁断の知識。',
+    '</Help Description>',
+  ].join('\n');
+
+  const collected: Array<{ text: string; allowWrap?: boolean }> = [];
+  visitNoteTags(sampleNote, (t, _cat, allowWrap) => {
+    collected.push({ text: t, allowWrap });
+    return null;
+  });
+
+  const collectedTexts = collected.map((c) => c.text);
+  assert.ok(collectedTexts.some((t) => t.includes('【六道　サリス】') && t.includes('イマリアの里')), 'Must extract SGDescription multi-line profile');
+  assert.ok(collectedTexts.some((t) => t.includes('実は魔導具の製作者である。')), 'Must extract SGDescription2 page 2');
+  assert.ok(collectedTexts.includes('キャラクター'), 'Must extract SGCategory');
+  assert.ok(collectedTexts.includes('古い魔導書に記された禁断の知識。'), 'Must extract paired <Help Description> block');
+  assert.ok(collected.every((c) => c.allowWrap === false), 'Note tag descriptions must preserve author layout (allowWrap=false)');
+
+  // Dangerous / non-display tags MUST NEVER be extracted!
+  assert.equal(collectedTexts.some((t) => t.includes('chara_saris_stand')), false, 'SGPicture must never be extracted');
+  assert.equal(collectedTexts.some((t) => t.includes('立ち絵_サリス')), false, 'SGピクチャ (Japanese filename) must never be extracted');
+  assert.equal(collectedTexts.some((t) => t.includes('480')), false, 'SGPictureX must never be extracted');
+  assert.equal(collectedTexts.some((t) => t.includes('$gameSwitches')), false, 'Custom Apply Effect JS must never be extracted');
+  assert.equal(collectedTexts.includes('人物'), false, 'Bare generic <Type:人物> must NOT be extracted to protect custom plugin comparisons');
+
+  // ── 2. End-to-end extractEntries + patchGame with '>' delimiter sanitization ──
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-glossary-'));
+  try {
+    const dataDir = path.join(tmpDir, 'data');
+    const jsDir = path.join(tmpDir, 'js');
+    const pluginsDir = path.join(jsDir, 'plugins');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(pluginsDir, { recursive: true });
+
+    fs.writeFileSync(path.join(dataDir, 'System.json'), JSON.stringify({ gameTitle: '操心の魔導具' }), 'utf8');
+    fs.writeFileSync(
+      path.join(dataDir, 'Items.json'),
+      JSON.stringify([
+        null,
+        {
+          id: 1,
+          name: '六道　サリス',
+          description: '',
+          note: sampleNote,
+        },
+      ]),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(jsDir, 'plugins.js'),
+      `var $plugins = [\n${JSON.stringify({
+        name: 'SceneGlossary',
+        status: true,
+        description: 'Glossary plugin',
+        parameters: {
+          GlossaryInfo: JSON.stringify([
+            JSON.stringify({
+              CommandName: 'キャラクター図鑑',
+              CompleteMessage: '収集率 \\c[2]%1\\c[0] %',
+              ConfirmMessage: '%1を使用しますか？',
+              CategoryOrder: JSON.stringify(['キャラクター']),
+              BackPicture: 'bg_glossary_日本語',
+            }),
+          ]),
+          CompleteRate: '達成率 %1 / %2',
+        },
+      })}\n];`,
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(pluginsDir, 'SceneGlossary.js'),
+      `Window_GlossaryComplete.prototype.refresh = function() {
+        const s = '現在 %1 件収集済み'.format(16);
+        this.drawText('収集率', 0, 0, 120);
+        this.drawText(s, 0, 32, 240);
+      };`,
+      'utf8',
+    );
+
+    const extracted = extractEntries(tmpDir, true).map((e) => e.text);
+    assert.ok(extracted.includes('六道　サリス'));
+    assert.ok(extracted.some((t) => t.includes('【六道　サリス】') && t.includes('年齢　： 24')));
+    assert.ok(extracted.includes('キャラクター図鑑'));
+    assert.ok(extracted.includes('収集率 \\c[2]%1\\c[0] %'), 'Must extract SceneGlossary CompleteMessage with %1');
+    assert.ok(extracted.includes('%1を使用しますか？'), 'Must extract SceneGlossary ConfirmMessage');
+    assert.ok(extracted.includes('達成率 %1 / %2'), 'Must extract ratio format param with /');
+    assert.ok(extracted.includes('現在 %1 件収集済み'), 'Must extract .format(...) template from plugin JS');
+    assert.ok(extracted.includes('収集率'), 'Must extract drawText pure-Kanji label');
+    assert.equal(extracted.includes('bg_glossary_日本語'), false, 'BackPicture must NEVER be extracted');
+
+    const page1Src = collectedTexts.find((t) => t.includes('【六道　サリス】'))!;
+    const page2Src = collectedTexts.find((t) => t.includes('実は魔導具の製作者である。'))!;
+    const translations: Record<string, string> = {
+      '六道　サリス': '六道　薩莉絲',
+      [page1Src]: '【六道　薩莉絲】\n\n[個人檔案]\n年齡　： 24\n出身　： 伊瑪利亞之里 -> 魔導學院',
+      [page2Src]: '【六道　薩莉絲（裡）】\n其實是魔導具的製作者。',
+      'キャラクター': '角色',
+      '古い魔導書に記された禁断の知識。': '記載於古老魔導書中的禁忌知識。',
+      'キャラクター図鑑': '角色圖鑑',
+      '収集率 \\c[2]%1\\c[0] %': '收集率 \\c[2]%1\\c[0] %',
+      '%1を使用しますか？': '要使用%1嗎？',
+      '達成率 %1 / %2': '達成率 %1 / %2',
+      '収集率': '收集率',
+      '薬草': '藥草',
+    };
+
+    const stats = patchGame(tmpDir, translations, { createBackup: true, wrapWidth: 24, scanPluginsJs: true });
+    assert.ok(stats.files_modified >= 1);
+
+    const patchedItems = JSON.parse(fs.readFileSync(path.join(dataDir, 'Items.json'), 'utf8'));
+    const patchedNote: string = patchedItems[1].note;
+    assert.equal(patchedItems[1].name, '六道　薩莉絲');
+    assert.ok(patchedNote.includes('<SGDescription:【六道　薩莉絲】'), 'Patched SGDescription must preserve tag opening');
+    assert.ok(patchedNote.includes('伊瑪利亞之里 -＞ 魔導學院>'), 'Stray > inside colon-tag translation MUST be sanitized to ＞ so closing > stays valid!');
+    assert.ok(patchedNote.includes('<SGDescription2:【六道　薩莉絲（裡）】\n其實是魔導具的製作者。>'));
+    assert.ok(patchedNote.includes('<SGCategory:角色>'));
+    assert.ok(patchedNote.includes('<SGPicture:chara_saris_stand>'), 'SGPicture must stay intact');
+    assert.ok(patchedNote.includes('<SGピクチャ:立ち絵_サリス>'), 'SGピクチャ must stay intact');
+    assert.ok(patchedNote.includes('<Type:人物>'), 'Generic Type tag must stay intact');
+    assert.ok(patchedNote.includes('<Custom Apply Effect>\nif ($gameSwitches.value(1)) { value += 10; }\n</Custom Apply Effect>'));
+    assert.ok(patchedNote.includes('<Help Description>\n記載於古老魔導書中的禁忌知識。\n</Help Description>'));
+
+    // Verify RPG Maker DataManager.extractMetadata regex parses the patched note completely without truncation!
+    const meta: Record<string, string> = {};
+    const rpgmMetaRe = /<([^<>:]+)(:?)([^>]*)>/g;
+    let mm: RegExpExecArray | null;
+    while ((mm = rpgmMetaRe.exec(patchedNote)) !== null) {
+      meta[mm[1]] = mm[2] === ':' ? mm[3] : 'true';
+    }
+    assert.ok(meta.SGDescription.includes('伊瑪利亞之里 -＞ 魔導學院'), 'RPG Maker DataManager.extractMetadata must read full translated SGDescription without truncation!');
+    assert.equal(meta.SGPicture, 'chara_saris_stand');
+    assert.equal(meta.SGCategory, '角色');
+
+    // ── 3. Verify FapTool_MenuTranslate.js runtime translates %1-formatted strings & numeric labels ──
+    const dict = buildMenuHookDictionary(translations);
+    const menuHookJs = renderMenuHookPluginJs(dict);
+    const menuSandbox: Record<string, unknown> = { window: {} as Record<string, unknown> };
+    menuSandbox.window = menuSandbox;
+    vm.runInNewContext(menuHookJs, menuSandbox);
+    const trFn = menuSandbox.__FAPTOOL_MENU_TRANSLATE__ as (s: string) => string;
+
+    assert.equal(trFn('収集率 \\c[2]016\\c[0] %'), '收集率 \\c[2]016\\c[0] %', 'Formatted CompleteMessage with \\c[2]016\\c[0] MUST translate at runtime');
+    assert.equal(trFn('収集率 016 %'), '收集率 016 %', 'Control-code-stripped / space-numeric label MUST translate at runtime');
+    assert.equal(trFn('薬草を使用しますか？'), '要使用藥草嗎？', 'Template %1 with dictionary item name MUST translate both template and arg');
+    assert.equal(trFn('達成率 12 / 80'), '達成率 12 / 80', 'Multi-placeholder %1 / %2 template MUST translate');
+
+    // Verify plugin config helper directly as well
+    const cfgStrings = extractSafePluginsConfigStrings(fs.readFileSync(path.join(jsDir, 'plugins.js'), 'utf8'));
+    assert.ok(cfgStrings.includes('収集率 \\c[2]%1\\c[0] %'));
+    const jsStrings = extractSafePluginJsStrings(fs.readFileSync(path.join(pluginsDir, 'SceneGlossary.js'), 'utf8'));
+    assert.ok(jsStrings.includes('現在 %1 件収集済み'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+
 
 
 

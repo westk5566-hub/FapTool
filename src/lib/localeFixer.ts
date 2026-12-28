@@ -570,7 +570,7 @@ const KIRIKIRI_SF_DENY_RE =
 // movie_storage) must NEVER be mutated by F8 unlock — even inside gallery/scene/movie scripts
 // (prevents e.g. Lilith `sys_voice_ti.ks` `[playse storage=""]` errors).
 const KIRIKIRI_SF_HARD_DENY_PART_RE =
-  /(?:voice|bgm|sound|audio|music|volume|mute|font|window|fullscreen|speed|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|backlog|history|storage|sys_voice|title_voice|(?:movie|video|anime|anim)_?(?:vol|mute|skip|stop|loop|file|path|dir|ext|buf|size|width|height|quality|enable|disable|off|on)|(?:no|skip|disable|mute)_?(?:movie|video|anime|anim))|(?:^|_|-)(?:vo|sv|se|vol|ti|save|load|slot|page|tab|lang|locale|text|msg|auto|skip|wait|stop|fade|loop|buf|pan|file|path|dir|ext|name|btn|button|layer|index|idx|select|focus|hover|last|prev|next|cur|now|tmp|temp|debug|test|alpha|opacity|confirm|width|height|margin|padding|color|size|init|setup|ver|version|screen|scale|zoom|aspect|pos|left|top)(?:$|_|-)/i;
+  /(?:voice|bgm|sound|audio|music|volume|mute|font|window|fullscreen|speed|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|backlog|history|storage|sys_voice|title_voice|(?:title|bg|back)_?(?:bg|img|image|cg|num|no|idx|id|type|ver|kind|pat|pattern|change|chg|sel|select)|(?:movie|video|anime|anim)_?(?:vol|mute|skip|stop|loop|file|path|dir|ext|buf|size|width|height|quality|enable|disable|off|on)|(?:no|skip|disable|mute)_?(?:movie|video|anime|anim))|(?:^|_|-)(?:vo|sv|se|vol|ti|save|load|slot|page|tab|lang|locale|text|msg|auto|skip|wait|stop|fade|loop|buf|pan|file|path|dir|ext|name|btn|button|layer|index|idx|select|focus|hover|last|prev|next|cur|now|tmp|temp|debug|test|alpha|opacity|confirm|width|height|margin|padding|color|size|init|setup|ver|version|screen|scale|zoom|aspect|pos|left|top)(?:$|_|-)/i;
 
 // Context-sensitive system tokens: blocked unless paired with an explicit CG/scene/kaisou/anime/movie/omake/clear token
 // (allows `sf.kaisou_mode`, `sf.scene_mode`, `sf.anime_mode`, `sf.sys_clear`, `sf.sys_cg_01`, `sf.title_clear`, `sf.scene_play_01`
@@ -603,11 +603,11 @@ function isSafeKiriKiriSubDictKey(subKey: string): boolean {
 }
 
 function isStringOrMediaSfContext(text: string, matchIndex: number, matchLen: number): boolean {
-  const head = text.slice(Math.max(0, matchIndex - 56), matchIndex);
+  const head = text.slice(Math.max(0, matchIndex - 64), matchIndex);
   const tail = text.slice(matchIndex + matchLen, Math.min(text.length, matchIndex + matchLen + 32));
   if (/^\s*(?:=|===|==|!==|!=|\+=|\+)\s*["']/.test(tail)) return true;
-  if (/["']\s*\+\s*$/.test(head)) return true;
-  if (/\b(?:storage|file|graphic|voice|bgm|se|video|movie)\s*=\s*["']?&?$/i.test(head)) return true;
+  if (/["']\s*\+\s*[\(\s]*(?:string\s*\(\s*)?$/.test(head)) return true;
+  if (/\b(?:storage|file|graphic|voice|bgm|se|video|movie)\s*=\s*["']?&[^"'\]\r\n]*$/i.test(head)) return true;
   return false;
 }
 
@@ -1247,7 +1247,7 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '      if (typeof k != "String" || k.length < 2) return false;',
       '      var lk = k.toLowerCase();',
       '      if (lk.indexOf("__ft_") == 0) return false;',
-      '      if (/voice|bgm|sound|audio|music|vol|mute|speed|font|window|fullscreen|opacity|alpha|confirm|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|version|backlog|history|storage|(movie|video|anime|anim)_?(vol|mute|skip|stop|loop|file|path|dir|ext|buf|size|width|height|quality|enable|disable|off|on)|(no|skip|disable|mute)_?(movie|video|anime|anim)/.test(lk)) return false;',
+      '      if (/voice|bgm|sound|audio|music|vol|mute|speed|font|window|fullscreen|opacity|alpha|confirm|cursor|mouse|hotkey|config|setting|option|quicksave|bookmark|version|backlog|history|storage|(title|bg|back)_?(bg|img|image|cg|num|no|idx|id|type|ver|kind|pat|pattern|change|chg|sel|select)|(movie|video|anime|anim)_?(vol|mute|skip|stop|loop|file|path|dir|ext|buf|size|width|height|quality|enable|disable|off|on)|(no|skip|disable|mute)_?(movie|video|anime|anim)/.test(lk)) return false;',
       '      if (/(^|_|-)(vo|sv|se|ti|save|load|slot|page|tab|lang|locale|text|msg|auto|skip|wait|stop|fade|loop|buf|pan|file|path|dir|ext|name|btn|button|layer|index|idx|select|tmp|temp|debug|test|init|setup|screen|scale|zoom)($|_|-)/.test(lk)) return false;',
       '      return /(^|_|-)(cg|ev|event|still|pic|img|scene|scn|replay|rep|rec|kaiso|kaisou|recollect|recollection|movie|mov|hmovie|anime|anim|anm|ani|animation|hanime|video|vid|motion|mot|emote|live2d|spine|cutin|cut_in|clip|reel|omake|extra|clear|end|ending|true|good|bad|normal|route|hscene|h_scene|hscn|h_scn|hevent|h_ev|hev|erocg|hcg|eroscene|ero|gallery|album|memory|mem|episode|chapter|chap|scenario|story|theater|theatre|cinema|special|complete|allclear|comp|bonus|unlock|open|seen|viewed|trail_)|^(trail_|cg|ev|still|scene|scn|replay|kaiso|kaisou|recollect|movie|mov|hmovie|anime|anim|anm|ani|hanime|video|motion|emote|live2d|spine|omake|clear|end|hscene|erocg|hcg)|^(ani|an|rec|sc|scn|hs|h|ep|ch|mv|mov|anm|sp|ex|op|ed)_?[0-9]/.test(lk);',
       '    };',
@@ -1261,42 +1261,44 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
       '        if (typeof th.playse != "undefined" && th.playse !== void) {',
       '          global.__ft_origTagPlaySe = th.playse;',
       '          th.playse = function(elm) {',
-      '            if (elm === void || elm === null || elm.storage === void || elm.storage === null || (typeof elm.storage == "String" && elm.storage == "")) return 0;',
+      '            if (elm !== void && elm !== null && typeof elm.storage == "String" && elm.storage == "") return 0;',
       '            try { return global.__ft_origTagPlaySe(elm); } catch (e) { var s = global.__ft_getSfDict(); if (s !== null && s.__ft_cg_unlocked == 1) return 0; throw e; }',
       '          };',
       '        }',
       '        if (typeof th.fadeinse != "undefined" && th.fadeinse !== void) {',
       '          global.__ft_origTagFadeInSe = th.fadeinse;',
       '          th.fadeinse = function(elm) {',
-      '            if (elm === void || elm === null || elm.storage === void || elm.storage === null || (typeof elm.storage == "String" && elm.storage == "")) return 0;',
+      '            if (elm !== void && elm !== null && typeof elm.storage == "String" && elm.storage == "") return 0;',
       '            try { return global.__ft_origTagFadeInSe(elm); } catch (e) { var s = global.__ft_getSfDict(); if (s !== null && s.__ft_cg_unlocked == 1) return 0; throw e; }',
       '          };',
       '        }',
       '        if (typeof th.playbgm != "undefined" && th.playbgm !== void) {',
       '          global.__ft_origTagPlayBgm = th.playbgm;',
       '          th.playbgm = function(elm) {',
-      '            if (elm === void || elm === null || elm.storage === void || elm.storage === null || (typeof elm.storage == "String" && elm.storage == "")) return 0;',
+      '            if (elm !== void && elm !== null && typeof elm.storage == "String" && elm.storage == "") return 0;',
       '            try { return global.__ft_origTagPlayBgm(elm); } catch (e) { var s = global.__ft_getSfDict(); if (s !== null && s.__ft_cg_unlocked == 1) return 0; throw e; }',
       '          };',
       '        }',
       '        if (typeof th.fadeinbgm != "undefined" && th.fadeinbgm !== void) {',
       '          global.__ft_origTagFadeInBgm = th.fadeinbgm;',
       '          th.fadeinbgm = function(elm) {',
-      '            if (elm === void || elm === null || elm.storage === void || elm.storage === null || (typeof elm.storage == "String" && elm.storage == "")) return 0;',
+      '            if (elm !== void && elm !== null && typeof elm.storage == "String" && elm.storage == "") return 0;',
       '            try { return global.__ft_origTagFadeInBgm(elm); } catch (e) { var s = global.__ft_getSfDict(); if (s !== null && s.__ft_cg_unlocked == 1) return 0; throw e; }',
       '          };',
       '        }',
+      '        // CRITICAL: KAG3 `[openvideo storage="..."]` + `[playvideo]` calls `[playvideo]` WITHOUT `storage` (`elm.storage === void`)!',
+      '        // Never block `[playvideo]` when `elm.storage === void` (that left animated scenes black while text kept playing).',
       '        if (typeof th.playvideo != "undefined" && th.playvideo !== void) {',
       '          global.__ft_origTagPlayVideo = th.playvideo;',
       '          th.playvideo = function(elm) {',
-      '            if (elm === void || elm === null || elm.storage === void || elm.storage === null || (typeof elm.storage == "String" && elm.storage == "")) return 0;',
+      '            if (elm !== void && elm !== null && typeof elm.storage == "String" && elm.storage == "") return 0;',
       '            try { return global.__ft_origTagPlayVideo(elm); } catch (e) { var s = global.__ft_getSfDict(); if (s !== null && s.__ft_cg_unlocked == 1) return 0; throw e; }',
       '          };',
       '        }',
       '        if (typeof th.openvideo != "undefined" && th.openvideo !== void) {',
       '          global.__ft_origTagOpenVideo = th.openvideo;',
       '          th.openvideo = function(elm) {',
-      '            if (elm === void || elm === null || elm.storage === void || elm.storage === null || (typeof elm.storage == "String" && elm.storage == "")) return 0;',
+      '            if (elm !== void && elm !== null && typeof elm.storage == "String" && elm.storage == "") return 0;',
       '            try { return global.__ft_origTagOpenVideo(elm); } catch (e) { var s = global.__ft_getSfDict(); if (s !== null && s.__ft_cg_unlocked == 1) return 0; throw e; }',
       '          };',
       '        }',
@@ -1699,6 +1701,115 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
     '        }',
     '      } catch (e) {}',
     '    };',
+    '    global.__ft_storageImageExists = function(cand) {',
+    '      if (typeof cand != "String" || cand == "") return false;',
+    '      if (typeof Storages == "undefined" || typeof Storages.isExistentStorage == "undefined") return false;',
+    '      var exts = ["", ".png", ".tlg", ".jpg", ".jpeg", ".bmp", ".eri", ".webp"];',
+    '      for (var xi = 0; xi < exts.count; xi++) {',
+    '        try { if (Storages.isExistentStorage(cand + exts[xi])) return true; } catch (e) {}',
+    '      }',
+    '      return false;',
+    '    };',
+    '    global.__ft_tryImageFallback = function(elm, origFn) {',
+    '      if (elm === void || elm === null || typeof elm.storage != "String" || elm.storage == "") return false;',
+    '      var origSt = elm.storage;',
+    '      var cands = [];',
+    '      var work = origSt;',
+    '      var slashIdx = -1;',
+    '      for (var si = 0; si < work.length; si++) {',
+    '        var sc = work.charAt(si);',
+    '        if (sc == "/" || sc == ">" || sc == "\\\\") slashIdx = si;',
+    '      }',
+    '      if (slashIdx >= 0 && slashIdx + 1 < work.length) {',
+    '        var baseOnly = work.substring(slashIdx + 1);',
+    '        cands[cands.count] = baseOnly;',
+    '        work = baseOnly;',
+    '      }',
+    '      // Strip trailing digits (e.g. `title2` -> `title`, `title1`, `title0`, `title_1`, `title_0`, `title01`)',
+    '      var numTail = work;',
+    '      while (numTail.length > 1) {',
+    '        var lastCh = numTail.charAt(numTail.length - 1);',
+    '        if (lastCh >= "0" && lastCh <= "9") numTail = numTail.substring(0, numTail.length - 1);',
+    '        else break;',
+    '      }',
+    '      if (numTail != work && numTail.length >= 1) {',
+    '        var noSep = numTail;',
+    '        while (noSep.length > 1 && (noSep.charAt(noSep.length - 1) == "_" || noSep.charAt(noSep.length - 1) == "-")) {',
+    '          noSep = noSep.substring(0, noSep.length - 1);',
+    '        }',
+    '        cands[cands.count] = noSep;',
+    '        cands[cands.count] = numTail + "1";',
+    '        cands[cands.count] = numTail + "0";',
+    '        cands[cands.count] = noSep + "1";',
+    '        cands[cands.count] = noSep + "0";',
+    '        cands[cands.count] = noSep + "_1";',
+    '        cands[cands.count] = noSep + "_0";',
+    '        cands[cands.count] = noSep + "01";',
+    '        cands[cands.count] = noSep + "00";',
+    '      }',
+    '      var lowSt = origSt.toLowerCase();',
+    '      if (lowSt != origSt) cands[cands.count] = lowSt;',
+    '      for (var ci = 0; ci < cands.count; ci++) {',
+    '        var cand = cands[ci];',
+    '        if (cand == "" || cand == origSt) continue;',
+    '        if (global.__ft_storageImageExists(cand)) {',
+    '          try {',
+    '            var ne = %[];',
+    '            var ep = [];',
+    '            ep.assign(elm);',
+    '            for (var ei = 0; ei < ep.count; ei += 2) ne[ep[ei]] = ep[ei + 1];',
+    '            ne.storage = cand;',
+    '            origFn(ne);',
+    '            return true;',
+    '          } catch (e2) {}',
+    '        }',
+    '      }',
+    '      return false;',
+    '    };',
+    '    global.__ft_guardImageTag = function(k) {',
+    '      try {',
+    '        if (k === void || k === null || typeof k.tagHandlers == "undefined" || k.tagHandlers === void || k.tagHandlers === null) return;',
+    '        if (typeof k.__ft_imgTagGuarded != "undefined" && k.__ft_imgTagGuarded == 1) return;',
+    '        k.__ft_imgTagGuarded = 1;',
+    '        var th = k.tagHandlers;',
+    '        if (typeof th.image != "undefined" && th.image !== void) {',
+    '          global.__ft_origTagImage = th.image;',
+    '          th.image = function(elm) {',
+    '            try {',
+    '              return global.__ft_origTagImage(elm);',
+    '            } catch (e) {',
+    '              var msg = (e !== void && e !== null && typeof e.message == "String") ? e.message : "";',
+    '              if (msg.indexOf("拡張子") >= 0 || msg.indexOf("見つ") >= 0 || msg.indexOf("found") >= 0 || msg.indexOf("open") >= 0 || msg.indexOf("存在") >= 0) {',
+    '                if (global.__ft_tryImageFallback(elm, global.__ft_origTagImage)) return 0;',
+    '                if (typeof global.__ft_getSfDict != "undefined") {',
+    '                  var sf = global.__ft_getSfDict();',
+    '                  if (sf !== null && sf.__ft_cg_unlocked == 1) return 0;',
+    '                }',
+    '              }',
+    '              throw e;',
+    '            }',
+    '          };',
+    '        }',
+    '        if (typeof th.pimage != "undefined" && th.pimage !== void) {',
+    '          global.__ft_origTagPImage = th.pimage;',
+    '          th.pimage = function(elm) {',
+    '            try {',
+    '              return global.__ft_origTagPImage(elm);',
+    '            } catch (e) {',
+    '              var msg = (e !== void && e !== null && typeof e.message == "String") ? e.message : "";',
+    '              if (msg.indexOf("拡張子") >= 0 || msg.indexOf("見つ") >= 0 || msg.indexOf("found") >= 0 || msg.indexOf("open") >= 0 || msg.indexOf("存在") >= 0) {',
+    '                if (global.__ft_tryImageFallback(elm, global.__ft_origTagPImage)) return 0;',
+    '                if (typeof global.__ft_getSfDict != "undefined") {',
+    '                  var sf = global.__ft_getSfDict();',
+    '                  if (sf !== null && sf.__ft_cg_unlocked == 1) return 0;',
+    '                }',
+    '              }',
+    '              throw e;',
+    '            }',
+    '          };',
+    '        }',
+    '      } catch (e) {}',
+    '    };',
     '    global.__ft_applyKagTcFonts = function() {',
     '      if (!(typeof global.kag != "undefined" && global.kag !== void && global.kag !== null && typeof global.kag == "Object")) return false;',
     '      var k = global.kag;',
@@ -1710,6 +1821,7 @@ export function buildKiriKiriTcFontOverrideTjs(options: KiriKiriOverrideTjsOptio
     '          k.chDefaultSize = global.__ft_scaleInt(k.__ft_baseChDefaultSize, 12, 72);',
     '        }',
     '      }',
+    '      try { global.__ft_guardImageTag(k); } catch (e) {}',
     '      if (typeof k.fore != "undefined" && k.fore !== void && k.fore !== null && typeof k.fore.messages != "undefined") {',
     '        global.__ft_applyLayerFontList(k.fore.messages);',
     '      } else {',
@@ -3053,46 +3165,305 @@ export function patchArtemisPlainIetFontTags(
 }
 
 /**
- * Returns true if a Lua script is a pure module/table return file (`return { ... }` at top level)
- * that should NOT be used as a bootstrap QoL hook injection target.
+ * Decodes a Shift-JIS (CP932) Lua / Artemis table / IET script buffer to UTF-8 text WITHOUT
+ * breaking Shift-JIS `0x5C` (`\` / ダメ文字) string escapes!
+ *
+ * In Shift-JIS Lua 5.1 scripts, characters whose second byte is `0x5C` (`表`=0x955C, `能`=0x945C,
+ * `ソ`=0x835C, `構`=0x8D5C, `十`=0x8F5C, `申`=0x905C, `予`=0x975C, `暴`=0x965C, `貼`=0x935C, etc.)
+ * are escaped with a doubled backslash inside `"..."` / `'...'` literals (e.g. `"機能\"` =
+ * `22 8B 40 94 5C 5C 22`). Naive `TextDecoder('shift_jis')` turns `94 5C` into `能` while leaving
+ * the extra `\` behind (`"機能\"`), producing an unterminated Lua string syntax error that aborts
+ * Artemis engine startup into a black, unresponsive window!
+ *
+ * Walking raw bytes inside quoted strings (skipping `--` line comments and `[=[...]=]` long
+ * strings/comments) and dropping the single redundant `0x5C` immediately after a `[lead, 0x5C]`
+ * Shift-JIS pair preserves `\\` after ASCII, preserves `表\n` (`95 5C 5C 5C 6E` -> `表\n`), and
+ * eliminates every Shift-JIS `5C` compile error mathematically.
+ */
+export function decodeShiftJisLuaSafe(buf: Buffer): string {
+  const isSjisLead = (b: number): boolean => (b >= 0x81 && b <= 0x9f) || (b >= 0xe0 && b <= 0xfc);
+  const isSjisTrail = (b: number): boolean => (b >= 0x40 && b <= 0x7e) || (b >= 0x80 && b <= 0xfc);
+
+  const matchLongBracketOpen = (pos: number): number => {
+    if (pos >= buf.length || buf[pos] !== 0x5b) return -1; // '['
+    let k = pos + 1;
+    while (k < buf.length && buf[k] === 0x3d) k++; // '='
+    if (k < buf.length && buf[k] === 0x5b) return k - pos - 1; // eq count
+    return -1;
+  };
+
+  const matchLongBracketClose = (pos: number, eqCount: number): boolean => {
+    if (pos + eqCount + 1 >= buf.length || buf[pos] !== 0x5d) return false; // ']'
+    for (let k = 0; k < eqCount; k++) {
+      if (buf[pos + 1 + k] !== 0x3d) return false;
+    }
+    return buf[pos + 1 + eqCount] === 0x5d;
+  };
+
+  const out: number[] = [];
+  let i = 0;
+  const n = buf.length;
+  let quote = 0; // 0 = code, 0x22 = '"', 0x27 = "'"
+  let inLineComment = false;
+  let longEq = -1; // >= 0 when inside [=[...]=] long string or --[=[...]=] long comment
+
+  while (i < n) {
+    const b = buf[i];
+
+    if (inLineComment) {
+      out.push(b);
+      if (b === 0x0a) inLineComment = false;
+      i++;
+      continue;
+    }
+
+    if (longEq >= 0) {
+      if (b === 0x5d && matchLongBracketClose(i, longEq)) {
+        for (let k = 0; k < longEq + 2; k++) out.push(buf[i + k]);
+        i += longEq + 2;
+        longEq = -1;
+        continue;
+      }
+      out.push(b);
+      i++;
+      continue;
+    }
+
+    if (quote !== 0) {
+      // Shift-JIS 2-byte character inside quoted Lua string
+      if (isSjisLead(b) && i + 1 < n && isSjisTrail(buf[i + 1])) {
+        const trail = buf[i + 1];
+        out.push(b, trail);
+        i += 2;
+        // Drop redundant Shift-JIS 0x5C escape-doubling byte so `"機能\"` becomes `"機能"`
+        if (trail === 0x5c && i < n && buf[i] === 0x5c) {
+          i++;
+        }
+        continue;
+      }
+      // Standard ASCII backslash escape inside quoted string
+      if (b === 0x5c) {
+        out.push(b);
+        i++;
+        if (i < n) {
+          out.push(buf[i]);
+          i++;
+        }
+        continue;
+      }
+      out.push(b);
+      if (b === quote || b === 0x0a || b === 0x0d) {
+        quote = 0;
+      }
+      i++;
+      continue;
+    }
+
+    // Normal code context
+    if (b === 0x2d && i + 1 < n && buf[i + 1] === 0x2d) {
+      const eq = matchLongBracketOpen(i + 2);
+      if (eq >= 0) {
+        for (let k = 0; k < eq + 4; k++) out.push(buf[i + k]);
+        i += eq + 4;
+        longEq = eq;
+      } else {
+        out.push(0x2d, 0x2d);
+        i += 2;
+        inLineComment = true;
+      }
+      continue;
+    }
+
+    if (b === 0x5b) {
+      const eq = matchLongBracketOpen(i);
+      if (eq >= 0) {
+        for (let k = 0; k < eq + 2; k++) out.push(buf[i + k]);
+        i += eq + 2;
+        longEq = eq;
+        continue;
+      }
+    }
+
+    if (b === 0x22 || b === 0x27) {
+      quote = b;
+      out.push(b);
+      i++;
+      continue;
+    }
+
+    if (isSjisLead(b) && i + 1 < n && isSjisTrail(buf[i + 1])) {
+      out.push(b, buf[i + 1]);
+      i += 2;
+      continue;
+    }
+
+    out.push(b);
+    i++;
+  }
+
+  const normalized = Buffer.from(out);
+  try {
+    return new TextDecoder('shift_jis').decode(normalized);
+  } catch {
+    return normalized.toString('utf8');
+  }
+}
+
+/**
+ * Scans a Lua 5.1 source string tracking strings, comments, and block nesting depth to locate
+ * any top-level `return` statement's character offset (handling both single-line and multi-line
+ * `return { ... }` modules and trailing `--[[ ... ]]` comments). Returns `-1` if none exists.
+ */
+function findTopLevelLuaReturnOffset(luaText: string): number {
+  const src = luaText.replace(/^\uFEFF/, '');
+  const len = src.length;
+  let i = 0;
+  let depth = 0;
+  let lastTopReturnOffset = -1;
+
+  const matchLongOpen = (pos: number): number => {
+    if (pos >= len || src[pos] !== '[') return -1;
+    let k = pos + 1;
+    while (k < len && src[k] === '=') k++;
+    return k < len && src[k] === '[' ? k - pos - 1 : -1;
+  };
+
+  const skipLong = (pos: number, eq: number): number => {
+    const closeToken = `]${'='.repeat(eq)}]`;
+    const found = src.indexOf(closeToken, pos);
+    return found >= 0 ? found + closeToken.length : len;
+  };
+
+  const isIdentStart = (ch: string): boolean => /[A-Za-z_]/.test(ch);
+  const isIdentPart = (ch: string): boolean => /[A-Za-z0-9_]/.test(ch);
+
+  let prevNonSpaceChar = '';
+  let pendingLoopDo = false;
+
+  while (i < len) {
+    const ch = src[i];
+
+    // Whitespace
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      i++;
+      continue;
+    }
+
+    // Comments (`--` or `--[=[...]=]`)
+    if (ch === '-' && i + 1 < len && src[i + 1] === '-') {
+      const eq = matchLongOpen(i + 2);
+      if (eq >= 0) {
+        i = skipLong(i + 2 + eq + 2, eq);
+      } else {
+        const nl = src.indexOf('\n', i + 2);
+        i = nl >= 0 ? nl + 1 : len;
+      }
+      continue;
+    }
+
+    // Long strings `[=[...]=]`
+    if (ch === '[') {
+      const eq = matchLongOpen(i);
+      if (eq >= 0) {
+        i = skipLong(i + eq + 2, eq);
+        prevNonSpaceChar = ']';
+        continue;
+      }
+    }
+
+    // Quoted strings `"..."` or `'...'`
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      i++;
+      while (i < len) {
+        if (src[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (src[i] === q || src[i] === '\n') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      prevNonSpaceChar = q;
+      continue;
+    }
+
+    // Identifiers / Lua keywords
+    if (isIdentStart(ch)) {
+      const start = i;
+      while (i < len && isIdentPart(src[i])) i++;
+      const word = src.slice(start, i);
+      // Ignore field accesses (`tbl.end`, `tbl.function`, `tbl.return`, `obj:end`)
+      const isFieldName = prevNonSpaceChar === '.' || prevNonSpaceChar === ':';
+      if (!isFieldName) {
+        if (word === 'for' || word === 'while') {
+          depth++;
+          pendingLoopDo = true;
+        } else if (word === 'function' || word === 'if' || word === 'repeat') {
+          depth++;
+        } else if (word === 'do') {
+          if (pendingLoopDo) {
+            pendingLoopDo = false;
+          } else {
+            depth++;
+          }
+        } else if (word === 'end' || word === 'until') {
+          if (depth > 0) depth--;
+        } else if (word === 'return' && depth === 0) {
+          lastTopReturnOffset = start;
+        }
+      }
+      prevNonSpaceChar = 'a';
+      continue;
+    }
+
+    prevNonSpaceChar = ch;
+    i++;
+  }
+
+  return lastTopReturnOffset;
+}
+
+/**
+ * Returns true if a Lua script is a pure module/table return file (`return { ... }` at top level,
+ * or ends with a top-level `return` statement) that should NOT be preferred as a QoL hook target.
  */
 export function isArtemisPureReturnDataLua(luaText: string): boolean {
   const stripped = luaText
     .replace(/^\uFEFF/, '')
-    .replace(/--\[\[[\s\S]*?\]\]/g, '')
+    .replace(/--\[(=*)\[[\s\S]*?\]\1\]/g, '')
     .replace(/--[^\r\n]*/g, '')
     .trim();
-  return /^return\s*\{/.test(stripped);
+  return /^return(?:\s|$|[\(\{{"'])/.test(stripped);
+}
+
+/**
+ * Returns true if a Lua file contains ANY top-level `return` statement (single-line or multi-line).
+ */
+export function hasTopLevelLuaReturn(luaText: string): boolean {
+  return findTopLevelLuaReturnOffset(luaText) >= 0;
 }
 
 /**
  * Safely injects the FapTool Artemis QoL Lua hook into a target `.lua` file without ever violating
  * Lua 5.1's rule that a top-level `return` statement must be the final statement in a chunk.
- * Strips any leading UTF-8 BOM so Lua 5.1 never rejects the file.
+ * Handles single-line `return M`, multi-line `return { ... }`, indented returns, and trailing
+ * `--[[ ... ]]` block comments. Strips any leading UTF-8 BOM so Lua 5.1 never rejects the file.
  */
 export function injectArtemisLuaHookSafely(origLua: string, hookLua: string): string {
   const cleanOrig = stripPreviousFapToolArtemisLuaHook(origLua.replace(/^\uFEFF/, ''));
   if (!cleanOrig.trim()) return hookLua;
 
   const eol = cleanOrig.includes('\r\n') ? '\r\n' : '\n';
-  const lines = cleanOrig.split(/\r?\n/);
-
-  // Scan backward past trailing blank lines & single-line comments to find a top-level `return`
-  let lastCodeIdx = lines.length - 1;
-  while (lastCodeIdx >= 0) {
-    const t = lines[lastCodeIdx].trim();
-    if (!t || t.startsWith('--')) {
-      lastCodeIdx--;
-      continue;
-    }
-    break;
-  }
-
-  // Only treat an unindented (column-0) `return` as a chunk-level return statement
-  if (lastCodeIdx >= 0 && /^return(?:\s|$|[(;{"'])/.test(lines[lastCodeIdx])) {
-    const before = lines.slice(0, lastCodeIdx).join(eol).trimEnd();
-    const tail = lines.slice(lastCodeIdx).join(eol);
-    return before ? `${before}${eol}${eol}${hookLua}${eol}${tail}${eol}` : `${hookLua}${eol}${tail}${eol}`;
+  const topReturnOff = findTopLevelLuaReturnOffset(cleanOrig);
+  if (topReturnOff >= 0) {
+    // Back up to the start of the line containing the top-level `return`
+    const lineStart = cleanOrig.lastIndexOf('\n', topReturnOff - 1) + 1;
+    const before = cleanOrig.slice(0, lineStart).trimEnd();
+    const tail = cleanOrig.slice(lineStart);
+    return before ? `${before}${eol}${eol}${hookLua}${eol}${tail}` : `${hookLua}${eol}${tail}`;
   }
 
   return `${cleanOrig}${eol}${eol}${hookLua}`;
@@ -3294,22 +3665,31 @@ export function buildArtemisQolLuaHook(options: ArtemisQolLuaOptions = {}): stri
     '  _G.__ft_artemis_hook_loaded = true',
     '',
     '  -- 1. Traditional Chinese Font Override & Mobile Remote-Play Font Size Scale',
+    '  --    Strictly matches real Windows/system JP font face names (NEVER bare logical IDs like "gothic"/"mincho")',
     '  local FT_TC_FONT = "Microsoft JhengHei"',
     `  local FT_TC_FONT_FILE = "${tcFontRel}"`,
     `  local FT_FONT_SCALE = ${(clampedScale / 100).toFixed(2)}`,
     '  local function ft_is_jp_font(f)',
-    '    if type(f) ~= "string" or f == "" then return false end',
+    '    if type(f) ~= "string" or #f < 4 then return false end',
     '    local low = string.lower(f)',
-    '    return string.find(low, "gothic", 1, true) ~= nil',
-    '      or string.find(low, "mincho", 1, true) ~= nil',
-    '      or string.find(low, "meiryo", 1, true) ~= nil',
-    '      or string.find(low, "yugoth", 1, true) ~= nil',
+    '    return string.find(low, "ms gothic", 1, true) ~= nil',
+    '      or string.find(low, "ms pgothic", 1, true) ~= nil',
+    '      or string.find(low, "ms ui gothic", 1, true) ~= nil',
+    '      or string.find(low, "ms mincho", 1, true) ~= nil',
+    '      or string.find(low, "ms pmincho", 1, true) ~= nil',
     '      or string.find(low, "msgoth", 1, true) ~= nil',
-    '      or string.find(low, "rodin", 1, true) ~= nil',
+    '      or string.find(low, "msmincho", 1, true) ~= nil',
+    '      or string.find(low, "meiryo", 1, true) ~= nil',
+    '      or string.find(low, "yu gothic", 1, true) ~= nil',
+    '      or string.find(low, "yu mincho", 1, true) ~= nil',
+    '      or string.find(low, "yugoth", 1, true) ~= nil',
+    '      or string.find(low, "yumin", 1, true) ~= nil',
+    '      or string.find(low, "vl gothic", 1, true) ~= nil',
     '      or string.find(low, "hiragino", 1, true) ~= nil',
     '      or string.find(low, "kozuka", 1, true) ~= nil',
     '      or string.find(low, "fot-", 1, true) ~= nil',
-    '      or string.find(low, "ipa", 1, true) ~= nil',
+    '      or string.find(low, "ipagothic", 1, true) ~= nil',
+    '      or string.find(low, "ipamincho", 1, true) ~= nil',
     '      or string.find(f, "ゴシック", 1, true) ~= nil',
     '      or string.find(f, "明朝", 1, true) ~= nil',
     '      or string.find(f, "メイリオ", 1, true) ~= nil',
@@ -3324,54 +3704,42 @@ export function buildArtemisQolLuaHook(options: ArtemisQolLuaOptions = {}): stri
     '    if out > 96 then out = 96 end',
     '    return type(val) == "string" and tostring(out) or out',
     '  end',
-    '  local function ft_patch_font_table(tbl, depth)',
+    '  local function ft_patch_font_table(tbl, depth, inFontSub)',
     '    if type(tbl) ~= "table" or (depth or 0) > 3 then return end',
     '    for k, v in pairs(tbl) do',
     '      local kl = type(k) == "string" and string.lower(k) or ""',
-    '      if type(v) == "string" and (kl == "face" or kl == "font" or kl == "name" or kl == "fontname" or kl == "ttf" or kl == "otf") then',
+    '      if type(v) == "string" and (kl == "face" or kl == "font" or kl == "fontname" or kl == "font_name" or kl == "ttf" or kl == "otf") then',
     '        local lowv = string.lower(v)',
     '        if (string.sub(lowv, -4) == ".ttf" or string.sub(lowv, -4) == ".otf") then',
     '          if FT_TC_FONT_FILE ~= "" and lowv ~= string.lower(FT_TC_FONT_FILE) then tbl[k] = FT_TC_FONT_FILE end',
     '        elseif ft_is_jp_font(v) then',
     '          tbl[k] = FT_TC_FONT',
     '        end',
-    '      elseif FT_FONT_SCALE ~= 1 and (kl == "size" or kl == "fontsize" or kl == "font_size") then',
+    '      elseif FT_FONT_SCALE ~= 1 and (kl == "fontsize" or kl == "font_size" or (inFontSub and kl == "size")) then',
     '        tbl[k] = ft_scale_sz(v, 10, 72)',
     '      elseif FT_FONT_SCALE ~= 1 and (kl == "spacemiddle" or kl == "linespace" or kl == "lineheight") then',
     '        tbl[k] = ft_scale_sz(v, 2, 72)',
     '      elseif type(v) == "table" then',
-    '        if kl == "font" or kl == "fonts" or kl == "message" or kl == "mw" or kl == "name" or kl == "ui" or kl == "text" or kl == "adv" or kl == "backlog" then',
-    '          ft_patch_font_table(v, (depth or 0) + 1)',
+    '        if kl == "font" or kl == "fonts" then',
+    '          ft_patch_font_table(v, (depth or 0) + 1, true)',
+    '        elseif kl == "message" or kl == "mw" or kl == "backlog" then',
+    '          ft_patch_font_table(v, (depth or 0) + 1, inFontSub)',
     '        end',
     '      end',
     '    end',
     '  end',
-    '  pcall(function() if type(_G.init) == "table" then ft_patch_font_table(_G.init, 0) end end)',
-    '  pcall(function() if type(_G.conf) == "table" then ft_patch_font_table(_G.conf, 0) end end)',
-    '  pcall(function() if type(_G.font) == "table" then ft_patch_font_table(_G.font, 0) end end)',
-    '  pcall(function() if type(_G.csv) == "table" then ft_patch_font_table(_G.csv, 0) end end)',
+    '  pcall(function() if type(_G.init) == "table" then ft_patch_font_table(_G.init, 0, false) end end)',
+    '  pcall(function() if type(_G.conf) == "table" then ft_patch_font_table(_G.conf, 0, false) end end)',
+    '  pcall(function() if type(_G.font) == "table" then ft_patch_font_table(_G.font, 0, true) end end)',
+    '  pcall(function() if type(_G.csv) == "table" then ft_patch_font_table(_G.csv, 0, false) end end)',
     '  pcall(function()',
     '    if type(_G.get_font_face) == "function" and not _G.__ft_orig_get_font_face then',
     '      local origFace = _G.get_font_face',
     '      _G.__ft_orig_get_font_face = origFace',
-    '      _G.get_font_face = function(a, b)',
-    '        local r = origFace(a, b)',
+    '      _G.get_font_face = function(...)',
+    '        local r = origFace(...)',
     '        if type(r) == "string" and ft_is_jp_font(r) then return FT_TC_FONT end',
     '        return r',
-    '      end',
-    '    end',
-    '  end)',
-    '  pcall(function()',
-    '    if type(_G.e) == "table" and type(_G.e.tag) == "function" and not _G.__ft_orig_e_tag then',
-    '      local origTag = _G.e.tag',
-    '      _G.__ft_orig_e_tag = origTag',
-    '      _G.e.tag = function(self, tbl)',
-    '        if type(tbl) == "table" and tbl[1] == "font" then',
-    '          if type(tbl.face) == "string" and ft_is_jp_font(tbl.face) then tbl.face = FT_TC_FONT end',
-    '          if FT_FONT_SCALE ~= 1 and tbl.size ~= nil then tbl.size = ft_scale_sz(tbl.size, 10, 72) end',
-    '          if FT_FONT_SCALE ~= 1 and tbl.linespace ~= nil then tbl.linespace = ft_scale_sz(tbl.linespace, 2, 72) end',
-    '        end',
-    '        return origTag(self, tbl)',
     '      end',
     '    end',
     '  end)',
@@ -3394,7 +3762,7 @@ export function buildArtemisQolLuaHook(options: ArtemisQolLuaOptions = {}): stri
       '    if holder["__ft_wrapped_" .. fnKey] then return end',
       '    local orig = holder[fnKey]',
       '    holder["__ft_wrapped_" .. fnKey] = true',
-      '    holder[fnKey] = function(a, b, c, d)',
+      '    holder[fnKey] = function(a, b, ...)',
       '      if type(a) == "string" then',
       '        a = ft_tr_name(a)',
       '      elseif type(a) == "table" then',
@@ -3407,7 +3775,7 @@ export function buildArtemisQolLuaHook(options: ArtemisQolLuaOptions = {}): stri
       '        if type(a.name) == "string" then a.name = ft_tr_name(a.name) end',
       '      end',
       '      if type(b) == "string" then b = ft_tr_name(b) end',
-      '      return orig(a, b, c, d)',
+      '      return orig(a, b, ...)',
       '    end',
       '  end',
       '  ft_wrap_name_fn(_G, "mw_name")',
@@ -3547,25 +3915,21 @@ export function buildArtemisQolLuaHook(options: ArtemisQolLuaOptions = {}): stri
       '      end',
       '    end',
       '  end',
-      '  -- Bind F8 hotkey (VK_F8 = 119 / 0x77 / "F8") cleanly into Artemis key handlers',
+      '  -- Bind F8 hotkey (VK_F8 = 119 / 0x77 / "F8") cleanly into Artemis Lua key handlers',
+      '  -- (NOTE: never call e:tag{"keyconfig", role="string", ...} as C++ atoi() maps string roles to role 0!)',
       '  for _, kFn in ipairs({"key_down", "on_key", "key_func", "sys_key"}) do',
       '    if type(_G[kFn]) == "function" and not _G["__ft_orig_" .. kFn] then',
       '      local orig = _G[kFn]',
       '      _G["__ft_orig_" .. kFn] = orig',
-      '      _G[kFn] = function(key, a, b, c)',
+      '      _G[kFn] = function(key, ...)',
       '        if key == 119 or key == 0x77 or key == "F8" or key == "f8" then',
       '          pcall(_G.__ft_artemis_toggle_cg)',
       '          return true',
       '        end',
-      '        return orig(key, a, b, c)',
+      '        return orig(key, ...)',
       '      end',
       '    end',
       '  end',
-      '  pcall(function()',
-      '    if type(_G.e) == "table" and type(_G.e.tag) == "function" then',
-      '      _G.e:tag{"keyconfig", role="faptool_cg_unlock", keys="F8", func="__ft_artemis_toggle_cg"}',
-      '    end',
-      '  end)',
     );
   }
 

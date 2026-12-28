@@ -89,28 +89,105 @@ export async function ensureNotoSansTc(
   );
 }
 
+export function detectFontBufferKind(buf: Buffer): 'ttf' | 'otf' | 'ttc' | 'woff' | 'unknown' {
+  if (!buf || buf.length < 4) return 'unknown';
+  if (buf[0] === 0x00 && buf[1] === 0x01 && buf[2] === 0x00 && buf[3] === 0x00) return 'ttf';
+  const tag = buf.subarray(0, 4).toString('ascii');
+  if (tag === 'true') return 'ttf';
+  if (tag === 'OTTO') return 'otf';
+  if (tag === 'ttcf') return 'ttc';
+  if (tag === 'wOFF' || tag === 'wOF2') return 'woff';
+  return 'unknown';
+}
+
+const NOTO_SANS_TC_TTF_URL =
+  'https://github.com/google/fonts/raw/main/ofl/notosanstc/NotoSansTC%5Bwght%5D.ttf';
+
 /**
- * Resolves a Traditional Chinese `.otf` / `.ttf` font file for ADV engines (Artemis bundled font
- * replacement). Uses user's custom font or Noto Sans TC first, then falls back cleanly to standard
- * Windows Traditional Chinese system fonts when offline so patching never fails.
+ * Resolves a Traditional Chinese `.ttf` / `.otf` font file for ADV engines (Artemis bundled font
+ * replacement). Prefers a genuine TrueType `.ttf` when available (for maximum compatibility with
+ * 2015–2018 Windows Artemis TrueType loaders), then falls back cleanly to cached Noto Sans TC or
+ * Windows Traditional Chinese TrueType fonts (`kaiu.ttf`).
  */
 export async function resolveTcFontForAdv(
   assetsDir: string,
   customFontPath = '',
 ): Promise<string | undefined> {
+  if (customFontPath.trim()) {
+    const p = path.resolve(customFontPath.trim());
+    if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+  }
+
+  const cacheDir = path.join(assetsDir, 'fonts');
+  try {
+    fs.mkdirSync(cacheDir, { recursive: true });
+  } catch {
+    // ignore
+  }
+
+  // 1. Prefer cached or system TrueType `.ttf` first (avoids stuffing CFF `OTTO` into `.ttf` slots)
+  const cachedTtf = path.join(cacheDir, 'NotoSansTC-Regular.ttf');
+  if (fs.existsSync(cachedTtf) && fs.statSync(cachedTtf).size > 100_000) {
+    try {
+      const fd = fs.openSync(cachedTtf, 'r');
+      const head = Buffer.alloc(16);
+      fs.readSync(fd, head, 0, 16, 0);
+      fs.closeSync(fd);
+      if (detectFontBufferKind(head) === 'ttf') return cachedTtf;
+    } catch {
+      // ignore
+    }
+  }
+
+  const winRoot = process.env.WINDIR || 'C:\\Windows';
+  const localTtfCandidates = [
+    path.join(winRoot, 'Fonts', 'NotoSansTC-Regular.ttf'),
+    '/usr/share/fonts/truetype/noto/NotoSansTC-Regular.ttf',
+  ];
+  for (const cand of localTtfCandidates) {
+    try {
+      if (fs.existsSync(cand) && fs.statSync(cand).isFile() && fs.statSync(cand).size > 100_000) {
+        return cand;
+      }
+    } catch {
+      // try next
+    }
+  }
+
+  // Try fetching genuine TrueType Noto Sans TC once (fast timeout)
+  try {
+    const resp = await fetch(NOTO_SANS_TC_TTF_URL, { redirect: 'follow', signal: AbortSignal.timeout(20_000) });
+    if (resp.ok) {
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (buf.length > 100_000 && detectFontBufferKind(buf) === 'ttf') {
+        const tmp = `${cachedTtf}.tmp.${process.pid}.${Date.now()}`;
+        fs.writeFileSync(tmp, buf);
+        fs.renameSync(tmp, cachedTtf);
+        return cachedTtf;
+      }
+    }
+  } catch {
+    // fall through to existing OTF or system TTF
+  }
+
+  // Offline / fallback: Windows built-in Traditional Chinese TrueType (`kaiu.ttf`) before OTF
+  const kaiuPath = path.join(winRoot, 'Fonts', 'kaiu.ttf');
+  try {
+    if (fs.existsSync(kaiuPath) && fs.statSync(kaiuPath).isFile() && fs.statSync(kaiuPath).size > 100_000) {
+      return kaiuPath;
+    }
+  } catch {
+    // ignore
+  }
+
   try {
     return await ensureNotoSansTc(assetsDir, customFontPath);
   } catch {
-    // Offline fallback: only single-face .otf / .ttf files (never drop raw .ttc collections into .ttf/.otf slots)
-    const winRoot = process.env.WINDIR || 'C:\\Windows';
-    const candidates = [
+    const otfCandidates = [
       path.join(winRoot, 'Fonts', 'NotoSansTC-Regular.otf'),
-      path.join(winRoot, 'Fonts', 'NotoSansTC-Regular.ttf'),
-      path.join(winRoot, 'Fonts', 'kaiu.ttf'),
       '/usr/share/fonts/opentype/noto/NotoSansTC-Regular.otf',
-      '/usr/share/fonts/truetype/noto/NotoSansTC-Regular.ttf',
     ];
-    for (const cand of candidates) {
+    for (const cand of otfCandidates) {
       try {
         if (fs.existsSync(cand) && fs.statSync(cand).isFile() && fs.statSync(cand).size > 100_000) {
           return cand;

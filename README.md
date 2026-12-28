@@ -1,4 +1,4 @@
-# FapTool v3.0.10
+# FapTool v3.0.11
 
 專為 **RPG Maker MV / MZ**、**WOLF RPG** 與 **ADV 視覺小說／拔作（KiriKiri / XP3、Artemis / PFS、TyranoScript、Ren'Py）** 打造的繁體中文 AI 翻譯工作台、安全外掛與跨裝置遠端遊玩工具（Windows x64 免安裝隨身版）。
 
@@ -6,7 +6,7 @@
 
 ## 快速開始（Windows 免安裝版）
 
-1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.10-win-x64-portable.zip`**。
+1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.11-win-x64-portable.zip`**。
 2. 解壓至任意資料夾（例如 `D:\Tools\FapTool\`），雙擊 **`FapTool.exe`** 啟動。
 3. 所有設定、API Key 與翻譯快取皆保存在同目錄 `./data/`，不寫入系統登錄檔。
 
@@ -35,6 +35,7 @@
 
 ## 更新重點
 
+- **v3.0.11**：全面修復五項重大問題：① **所有 ADV 遊戲動畫／影片場景畫面全黑但文字正常**（Windows 遠端串流全面升級為 `PerMonitorAwareV2`＋未遮蔽視窗優先採用 DWM 合成 `CopyFromScreen(SourceCopy | CaptureBlt)` 擷取 DirectShow／EVR／VMR／D3D 影片層與透明對話框，並自動偵測／復原黑背景動畫幀；同步修正 KiriKiri `Override.tjs` 誤攔無參數 `[playvideo]` 導致本機過場動畫全黑問題）；② **Artemis Engine（如《PRISON_ACADEMIA》）啟動畫面全黑完全無反應**（新增 Shift-JIS `0x5C`「ダメ文字」安全解碼器避免轉碼 UTF-8 後產生 `"機能\"` 未閉合字串語法錯誤；移除會將角色 `0` 覆蓋為無效按鍵且干擾 C++ 協程的 `e:tag{"keyconfig"}` 與 `_G.e.tag` 攔截；嚴格禁止覆寫 `"gothic"`／`"mincho"` 邏輯字體鍵名與將 CFF `.otf` 硬塞進 `.ttf` 字型檔，自動清理舊版殘留散裝字型檔，並升級 Lua 頂層 `return` 詞法分析與補丁版本至 v10）；③ **KiriKiri2（如 Lilith `LPK-30011`）啟動 `first.ks:272` `[image]` 找不到 `title2` 擴展名錯誤**（阻擋 `F8` 誤改標題圖變數並於 `Override.tjs` 內建純 TJS2 `[image]`／`[pimage]` 缺檔自動回退保護）；④ **RPG Maker MV/MZ 網頁／遠端遊玩載入 NW.js 插件（如 `DRS_AllDataExtractor.js`）跳出 `ReferenceError: require is not defined`**（於瀏覽器橋接層最頂端注入與 `Utils.isNwjs()` 完全相容的 `require`／`process` 瀏覽器安全墊片）；⑤ **RPG Maker MV/MZ 圖鑑／用語辭典／選單頁面未提取翻譯文本（如《操心的魔導具》`SceneGlossary.js` 人物介紹與 `収集率 016 %`）**（新增資料庫與地圖 `note` 備註欄安全標籤解析與無損寫回，支援 `<SGDescription:...>／<SGDescription2:...>／<SGCategory:...>` 與各類圖鑑／任務／簡介冒號及成對區塊標籤，嚴格排除立繪／開關／腳本並自動保護 `>` 分隔符；同步擴充 `js/plugins.js` 與 `.format()` 選單參數掃描，並於 `FapTool_MenuTranslate.js` 新增 `%1`～`%9` 動態格式樣板與數字標籤執行期翻譯）。
 - **v3.0.10**：緊急修復 **Artemis Engine（如《PRISON_ACADEMIA／監獄アカデミア》）在 `CHARSET = UTF-8` 模式下因純文字 `.iet` 啟動腳本仍為 Shift-JIS 而導致黑畫面印出 Lua 原始碼無法開機**問題：全面將封包內所有純文字 `.iet`（如 `system/first.iet`／`main.iet`）、`.ast`、`.art`、`.ipt`、`.ini`、`.tbl`、`.csv`、`.txt` 與二進位 `.asb` 無損轉碼為無 BOM UTF-8（徹底杜絕 Shift-JIS `ー`＝`0x81 0x5B` 被誤判為 `[` 吞掉 `[lua]...[/lua]` 標籤）；嚴格跳過 `.lub` Lua 位元組碼與二進位資產；縮小 Lua 字體縮放範圍避免誤改 `system/adv/*.lua` 邏輯變數，並改為在頂層 `return` 前安全注入 Lua 5.1 外掛；升級補丁版本號至 v9，重新「寫回遊戲」或「免轉區啟動」即可自動修復。
 - **v3.0.9**：徹底修復 **Artemis Engine（如《PRISON_ACADEMIA／監獄アカデミア》）寫回繁體中文後遊戲內顯示亂碼**問題：寫回時自動於補丁封包與遊戲根目錄鎖定 `system.ini` 為無 BOM **`[WINDOWS] CHARSET = UTF-8`**、自動將封包內未翻譯的 Shift-JIS `.asb`／`.iet`／`.tbl`／`.lua` 系統檔無損轉碼為 UTF-8、自動替換內嵌日文字型（`font/*.ttf`／`*.otf`）為繁體思源黑體（含本機繁體系統字型備援），並同步覆寫 `list_windows*.tbl` 與執行期 Lua 字型表；**新增手機遠端遊玩專用「ADV 遠端字體大小」調整功能（80%～160% 滑桿＋原尺寸／115%／手機推薦 125%／大字 140%／超大 155% 一鍵預設，按遊戲獨立記憶）**，完整涵蓋 **KiriKiri（支援寫回預設＋遊戲內按 `F9` 即時循環切換字體大小）、Artemis（`.tbl`／`.iet`／Lua 同步縮放）、TyranoScript（`Config.tjs` 冪等縮放）與 Ren'Py（自動產生 `z_faptool_font_scale.rpy`）**，所有更動皆可一鍵還原。
 - **v3.0.8**：修復 **Artemis Engine 早期商業作（如 2017 年《PRISON_ACADEMIA／監獄アカデミア》）掃描到 4 個 `root.pfs` 封包卻顯示 0 句待翻譯文本**問題：新增完整 **`.asb`／`.iet` 二進位劇本引擎（`ASB\0\0` 格式）** 與 **`.txt`／`.art`／`.scr` 純文字劇本解析器**（補齊 2015–2018 年 Artemis 作品非 `.ast` 的所有劇本格式），採用**零位移原地更新**保留全部 `items.length` 與 `\x0bindex` 條件跳轉指標絕不當機；比照 KiriKiri 強制依術語表鎖定人物姓名（保留 `"0"` 角色語音 ID 並寫入 `"1"` 顯示譯名）、合併 `print`／`ruby`／`rt` 完整對話句子、翻譯選項與歷史紀錄、支援 `.asb` 掃描 CG／回想旗標與直出繁體小說 PDF；同步擴充 `pf4`／`pf5`／`pf9` 封包版本支援並於掃描橫幅與日誌顯示封包內實際劇本格式與副檔名診斷。

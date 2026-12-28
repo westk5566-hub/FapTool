@@ -46,6 +46,8 @@ export type AsbItem = AsbCommandItem | AsbLabelItem;
 export interface ParsedAsbFile {
   items: AsbItem[];
   encoding: 'utf8' | 'shift_jis';
+  /** Optional trailing bytes after the last parsed item (preserved losslessly on rebuild). */
+  trailingBytes?: Buffer;
 }
 
 export interface AsbNovelBlockLike {
@@ -156,9 +158,12 @@ export function parseArtemisAsb(buf: Buffer): ParsedAsbFile | null {
     }
   }
 
+  const trailingBytes = offset < buf.length ? Buffer.from(buf.subarray(offset)) : undefined;
+
   return {
     items,
     encoding: sawShiftJis ? 'shift_jis' : 'utf8',
+    ...(trailingBytes && trailingBytes.length > 0 ? { trailingBytes } : {}),
   };
 }
 
@@ -166,7 +171,7 @@ export function parseArtemisAsb(buf: Buffer): ParsedAsbFile | null {
  * Serializes a parsed Artemis `.asb` structure back into a valid binary `ASB\0\0` Buffer
  * encoded in UTF-8 (native encoding of Artemis Engine's C++/Lua runtime).
  */
-export function buildArtemisAsbBuffer(items: AsbItem[]): Buffer {
+export function buildArtemisAsbBuffer(items: AsbItem[], trailingBytes?: Buffer): Buffer {
   const chunks: Buffer[] = [];
   const pushU32 = (n: number) => {
     const b = Buffer.allocUnsafe(4);
@@ -197,6 +202,10 @@ export function buildArtemisAsbBuffer(items: AsbItem[]): Buffer {
       pushU32(1);
       pushStr(item.name);
     }
+  }
+
+  if (trailingBytes && trailingBytes.length > 0) {
+    chunks.push(trailingBytes);
   }
 
   return Buffer.concat(chunks);
@@ -591,7 +600,7 @@ export function processArtemisAsbBuffer(
     valid: true,
     entries,
     speakers: Array.from(speakersSet),
-    patchedBuffer: mode === 'patch' && replaced > 0 ? buildArtemisAsbBuffer(items) : buf,
+    patchedBuffer: mode === 'patch' && replaced > 0 ? buildArtemisAsbBuffer(items, parsed.trailingBytes) : buf,
     replaced,
     detectedEncoding: parsed.encoding,
   };
@@ -607,7 +616,7 @@ export function transcodeArtemisAsbToUtf8(buf: Buffer): { changed: boolean; buff
   if (!parsed || parsed.encoding !== 'shift_jis') {
     return { changed: false, buffer: buf };
   }
-  return { changed: true, buffer: buildArtemisAsbBuffer(parsed.items) };
+  return { changed: true, buffer: buildArtemisAsbBuffer(parsed.items, parsed.trailingBytes) };
 }
 
 /**
@@ -625,7 +634,10 @@ export function patchArtemisAsbFontAndScale(
   const scalePct = Math.max(75, Math.min(180, Math.round(options.fontScalePct ?? 100)));
   const factor = scalePct / 100;
   const tcFace = options.tcFontFace || '';
-  const jpFaceRe = /(?:gothic|mincho|meiryo|yugoth|msgoth|ゴシック|明朝|メイリオ)/i;
+  // Strictly match real Japanese Windows/system font face names — NEVER bare logical font style IDs
+  // like `font="gothic"` or `font="mincho"` (which Artemis looks up as keys inside `csv.font` / `init.font`!).
+  const jpFaceRe =
+    /(?:ms\s*p?\s*(?:gothic|mincho|ui\s*gothic)|msgothic|msmincho|meiryo|yu\s*(?:gothic|mincho)|yugoth|hiragino|kozuka|fot-[a-z0-9_-]+|source\s*han\s*(?:sans|serif)\s*jp|noto\s*(?:sans|serif)\s*(?:jp|cjk\s*jp)|ipa\s*p?\s*(?:gothic|mincho)|vl\s*gothic|motoya|migmix|mplus|ＭＳ\s*Ｐ?(?:ゴシック|明朝)|メイリオ|游(?:ゴシック|明朝)|ヒラギノ|小塚|源ノ(?:角|明))/i;
   let scaledCount = 0;
   let mutated = Boolean(options.forceUtf8 && parsed.encoding === 'shift_jis');
 
@@ -661,6 +673,7 @@ export function patchArtemisAsbFontAndScale(
       } else if (
         tcFace &&
         (kl === 'face' || kl === 'font' || kl === 'fontname') &&
+        !/\.(?:ttf|otf|ttc)$/i.test(v.trim()) &&
         jpFaceRe.test(v)
       ) {
         item.attrs[idx] = [k, tcFace];
@@ -671,7 +684,7 @@ export function patchArtemisAsbFontAndScale(
 
   return {
     changed: mutated,
-    buffer: mutated ? buildArtemisAsbBuffer(parsed.items) : buf,
+    buffer: mutated ? buildArtemisAsbBuffer(parsed.items, parsed.trailingBytes) : buf,
     scaledCount,
   };
 }

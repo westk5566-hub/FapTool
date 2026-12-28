@@ -48,7 +48,12 @@ export function buildMenuHookDictionary(
     if (/https?:\/\/|\.(?:png|jpe?g|webp|gif|ogg|m4a|wav|mp3|json|js|css|ttf|otf|woff2?)$/i.test(strippedCodes)) {
       return;
     }
-    if (!trimmedSrc.includes('\n') && /[\\/]/.test(strippedCodes)) return;
+    if (
+      !trimmedSrc.includes('\n') &&
+      (/\\/.test(strippedCodes) || /(?:^|[\s"'])[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/.test(strippedCodes))
+    ) {
+      return;
+    }
     const normSrc = trimmedSrc.replace(/\r\n/g, '\n');
     const normDst = trimmedDst.replace(/\r\n/g, '\n');
     dict[normSrc] = normDst;
@@ -84,9 +89,87 @@ const MENU_HOOK_TEMPLATE = `//==================================================
     var HAS_JP = /[\\u3040-\\u30ff\\u4e00-\\u9fff]/;
     var CTRL_PREFIX_RE = /^((?:\\\\[A-Za-z]+(?:\\[[^\\]]*\\])?)+)([\\s\\S]+)$/;
     var LABEL_SEP_RE = /^([^\\s:：]{2,40})(\\s*[:：]\\s*)(.+)$/;
+    var SPACE_NUM_RE = /^([^\\s:：\\\\]{2,20})(\\s+(?:(?:\\\\[A-Za-z]+(?:\\[[^\\]]*\\])?)*[\\d０-９.,/%％+-][\\s\\S]*))$/;
+
+    function escapeRegex(s) {
+        return s.replace(/[.*+?^$()|[\\]\\\\{}]/g, "\\\\$&");
+    }
 
     function lookupExact(s) {
         return Object.prototype.hasOwnProperty.call(DICT, s) ? DICT[s] : null;
+    }
+
+    // Pre-compile %1..%9 format templates (e.g. SceneGlossary CompleteMessage: "収集率 \\c[2]%1\\c[0] %")
+    // so strings already formatted via String.prototype.format(...) still translate at runtime.
+    var TEMPLATES = [];
+    (function buildTemplates() {
+        var keys = Object.keys(DICT);
+        for (var i = 0; i < keys.length; i++) {
+            var src = keys[i];
+            if (!/%[1-9]/.test(src) || !HAS_JP.test(src) || src.length > 300) continue;
+            var staticPart = src
+                .replace(/%[1-9]/g, "")
+                .replace(/\\\\[A-Za-z]+(?:\\[[^\\]]*\\])?/g, "")
+                .replace(/\\s+/g, "");
+            if (staticPart.length < 2) continue;
+            var dst = DICT[src];
+            if (!dst || dst === src) continue;
+
+            var registerVariant = function(vSrc, vDst) {
+                var order = [];
+                var pat = "";
+                var last = 0;
+                var phRe = /%([1-9])/g;
+                var m;
+                while ((m = phRe.exec(vSrc)) !== null) {
+                    pat += escapeRegex(vSrc.slice(last, m.index));
+                    pat += "([\\\\s\\\\S]+?)";
+                    order.push(parseInt(m[1], 10));
+                    last = m.index + m[0].length;
+                }
+                if (!order.length) return;
+                pat += escapeRegex(vSrc.slice(last));
+                try {
+                    TEMPLATES.push({
+                        re: new RegExp("^" + pat + "$"),
+                        order: order,
+                        dst: vDst,
+                        staticLen: staticPart.length
+                    });
+                } catch (_e) {}
+            };
+
+            registerVariant(src, dst);
+            // Also register control-code-stripped variant for plugins that strip/convert \\c[n] before drawText
+            if (/\\\\[A-Za-z]+(?:\\[[^\\]]*\\])?/.test(src)) {
+                var plainSrc = src.replace(/\\\\[A-Za-z]+(?:\\[[^\\]]*\\])?/g, "");
+                var plainDst = dst.replace(/\\\\[A-Za-z]+(?:\\[[^\\]]*\\])?/g, "");
+                if (plainSrc !== src && plainDst !== plainSrc && /%[1-9]/.test(plainSrc)) {
+                    registerVariant(plainSrc, plainDst);
+                }
+            }
+        }
+        TEMPLATES.sort(function(a, b) { return b.staticLen - a.staticLen; });
+    })();
+
+    function matchTemplate(core) {
+        if (!TEMPLATES.length || core.length > 400) return null;
+        for (var i = 0; i < TEMPLATES.length; i++) {
+            var tpl = TEMPLATES[i];
+            var m = tpl.re.exec(core);
+            if (!m) continue;
+            var vals = {};
+            for (var j = 0; j < tpl.order.length; j++) {
+                var cap = m[j + 1];
+                var sub = lookupExact(cap);
+                vals[tpl.order[j]] = sub !== null ? sub : cap;
+            }
+            return tpl.dst.replace(/%([1-9])/g, function(all, numStr) {
+                var n = parseInt(numStr, 10);
+                return Object.prototype.hasOwnProperty.call(vals, n) ? vals[n] : all;
+            });
+        }
+        return null;
     }
 
     function translateSingleLine(text) {
@@ -105,11 +188,17 @@ const MENU_HOOK_TEMPLATE = `//==================================================
             var coreHit = lookupExact(core);
             if (coreHit !== null) return lead + coreHit + trail;
 
+            // Match pre-formatted %1..%9 plugin UI templates (e.g. "収集率 \\c[2]016\\c[0] %")
+            var tplHit = matchTemplate(core);
+            if (tplHit !== null) return lead + tplHit + trail;
+
             // Preserve leading RPG Maker control codes (e.g. \\C[2]ステータス)
             var ctrlMatch = CTRL_PREFIX_RE.exec(core);
             if (ctrlMatch) {
                 var bodyHit = lookupExact(ctrlMatch[2]);
                 if (bodyHit !== null) return lead + ctrlMatch[1] + bodyHit + trail;
+                var bodyTpl = matchTemplate(ctrlMatch[2]);
+                if (bodyTpl !== null) return lead + ctrlMatch[1] + bodyTpl + trail;
             }
 
             // Translate dynamic "標籤: 數值" style menu labels while keeping the value intact
@@ -119,6 +208,13 @@ const MENU_HOOK_TEMPLATE = `//==================================================
                 if (fullPrefixHit !== null) return lead + fullPrefixHit + labelMatch[3] + trail;
                 var labelHit = lookupExact(labelMatch[1]);
                 if (labelHit !== null) return lead + labelHit + labelMatch[2] + labelMatch[3] + trail;
+            }
+
+            // Translate dynamic "標籤 016 %" style labels (space + optional control code + numeric tail)
+            var spaceNumMatch = SPACE_NUM_RE.exec(core);
+            if (spaceNumMatch) {
+                var snHit = lookupExact(spaceNumMatch[1]);
+                if (snHit !== null) return lead + snHit + spaceNumMatch[2] + trail;
             }
         }
 

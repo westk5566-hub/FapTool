@@ -318,7 +318,7 @@ export function encodeNativeWorkerCommandLine(cmd: Record<string, unknown>): str
   return `${tp}\t${nx}\t${ny}\t${btn}\t${dy}`;
 }
 
-function buildWindowsCapturePowerShellScript(
+export function buildWindowsCapturePowerShellScript(
   matchDirs: string[],
   exeBases: string[],
   titleHint: string,
@@ -397,9 +397,12 @@ public static class FapRemoteHost {
   public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsChild(IntPtr hWndParent, IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
@@ -407,6 +410,7 @@ public static class FapRemoteHost {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
   [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
   [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+  [DllImport("user32.dll")] public static extern bool GetLayeredWindowAttributes(IntPtr hwnd, out uint crKey, out byte bAlpha, out uint dwFlags);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
   [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
@@ -419,10 +423,12 @@ public static class FapRemoteHost {
   [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint uCode, uint uMapType);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern int GetAwarenessFromDpiAwarenessContext(IntPtr dpiContext);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
@@ -436,6 +442,7 @@ public static class FapRemoteHost {
   private static readonly object _cmdLock = new object();
   private static readonly Queue<string> _cmdQueue = new Queue<string>();
   private static volatile bool _stdinClosed = false;
+  private static DateTime _lastVideoAutoFocusUtc = DateTime.MinValue;
 
   private static ImageCodecInfo GetJpegCodec() {
     if (_jpegCodec != null) return _jpegCodec;
@@ -817,8 +824,18 @@ public static class FapRemoteHost {
     return true;
   }
 
-  private static bool CanUseForegroundScreenCapture(IntPtr hWnd, POINT tl, int cw, int ch) {
-    if (GetForegroundWindow() != hWnd) return false;
+  private static bool IsWindowCloaked(IntPtr hWnd) {
+    try {
+      int cloaked = 0;
+      int hr = DwmGetWindowAttribute(hWnd, 14, out cloaked, 4); // DWMWA_CLOAKED
+      return hr == 0 && cloaked != 0;
+    } catch {
+      return false;
+    }
+  }
+
+  private static bool IsWindowUnobstructedOnScreen(IntPtr hWnd, POINT tl, int cw, int ch) {
+    if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return false;
     int vx = GetSystemMetrics(76);
     int vy = GetSystemMetrics(77);
     int vw = GetSystemMetrics(78);
@@ -826,7 +843,157 @@ public static class FapRemoteHost {
     if (vw <= 0 || vh <= 0) {
       vx = 0; vy = 0; vw = GetSystemMetrics(0); vh = GetSystemMetrics(1);
     }
-    return tl.X >= vx && tl.Y >= vy && (tl.X + cw) <= (vx + vw) && (tl.Y + ch) <= (vy + vh);
+    int sx = Math.Max(vx, tl.X);
+    int sy = Math.Max(vy, tl.Y);
+    int ex = Math.Min(vx + vw, tl.X + cw);
+    int ey = Math.Min(vy + vh, tl.Y + ch);
+    int visW = ex - sx;
+    int visH = ey - sy;
+    if (visW <= 16 || visH <= 16) return false;
+    // Require at least 90% of client area to be within the visible virtual screen
+    if ((long)visW * visH * 100L < (long)cw * ch * 90L) return false;
+
+    uint targetPid = 0;
+    GetWindowThreadProcessId(hWnd, out targetPid);
+    int pad = 8;
+    int cLeft = tl.X + pad;
+    int cTop = tl.Y + pad;
+    int cRight = tl.X + cw - pad;
+    int cBottom = tl.Y + ch - pad;
+    if (cRight <= cLeft || cBottom <= cTop) return true;
+
+    IntPtr cur = GetWindow(hWnd, 3); // GW_HWNDPREV (walk upward in Z-order)
+    int guard = 0;
+    while (cur != IntPtr.Zero && guard++ < 160) {
+      if (IsWindowVisible(cur) && !IsIconic(cur) && !IsWindowCloaked(cur)) {
+        uint curPid = 0;
+        GetWindowThreadProcessId(cur, out curPid);
+        // Same-PID or owned popup/DirectShow video overlay windows belong to the game itself
+        if (curPid != targetPid && GetWindow(cur, 4) != hWnd) {
+          int exStyle = GetWindowLong(cur, -20);
+          bool isClickThroughLayered = (exStyle & 0x00080000) != 0 && (exStyle & 0x00000020) != 0;
+          if (!isClickThroughLayered) {
+            bool isInvisibleAlpha = false;
+            if ((exStyle & 0x00080000) != 0) {
+              uint crKey = 0;
+              byte alpha = 255;
+              uint lFlags = 0;
+              if (GetLayeredWindowAttributes(cur, out crKey, out alpha, out lFlags) && (lFlags & 2) != 0 && alpha < 20) {
+                isInvisibleAlpha = true;
+              }
+            }
+            if (!isInvisibleAlpha) {
+              RECT r;
+              if (GetWindowRect(cur, out r)) {
+                int rw = r.Right - r.Left;
+                int rh = r.Bottom - r.Top;
+                if (rw > 4 && rh > 4) {
+                  int ix1 = Math.Max(cLeft, r.Left);
+                  int iy1 = Math.Max(cTop, r.Top);
+                  int ix2 = Math.Min(cRight, r.Right);
+                  int iy2 = Math.Min(cBottom, r.Bottom);
+                  if (ix2 > ix1 && iy2 > iy1) {
+                    return false;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      cur = GetWindow(cur, 3);
+    }
+    return true;
+  }
+
+  private static bool CanUseForegroundScreenCapture(IntPtr hWnd, POINT tl, int cw, int ch) {
+    IntPtr fg = GetForegroundWindow();
+    if (fg != hWnd && !IsChild(hWnd, fg)) {
+      uint fgPid = 0, targetPid = 0;
+      if (fg != IntPtr.Zero) GetWindowThreadProcessId(fg, out fgPid);
+      GetWindowThreadProcessId(hWnd, out targetPid);
+      if (fgPid == 0 || fgPid != targetPid) return false;
+    }
+    return IsWindowUnobstructedOnScreen(hWnd, tl, cw, ch);
+  }
+
+  private static bool HasVisibleVideoChildWindow(IntPtr hWnd, int cw, int ch) {
+    bool found = false;
+    long minArea = Math.Max(16000L, ((long)cw * ch) / 5L);
+    try {
+      EnumChildWindows(hWnd, (child, lParam) => {
+        if (!IsWindowVisible(child)) return true;
+        RECT r;
+        if (!GetWindowRect(child, out r)) return true;
+        long w = r.Right - r.Left;
+        long h = r.Bottom - r.Top;
+        string cls = GetWinClass(child).ToLowerInvariant();
+        if (cls.Contains("video") || cls.Contains("movie") || cls.Contains("quartz") || cls.Contains("evr") || cls.Contains("vmr") || cls.Contains("d3d") || cls.Contains("directshow") || (w * h >= minArea)) {
+          found = true;
+          return false;
+        }
+        return true;
+      }, IntPtr.Zero);
+    } catch {}
+    return found;
+  }
+
+  // Detects the exact ADV animation black-screen signature under PrintWindow:
+  // DirectShow / VMR / EVR / Direct3D video area (upper/center stage) comes back pure black
+  // while the GDI/Direct2D dialogue box & text at the bottom are still rendered brightly.
+  private static bool IsVideoStageBlackWithUi(Bitmap bmp) {
+    int w = bmp.Width;
+    int h = bmp.Height;
+    if (w < 160 || h < 120) return false;
+    int stageTotal = 0;
+    int stageDark = 0;
+    for (int gy = 0; gy < 6; gy++) {
+      int py = (h * (8 + gy * 11)) / 100; // 8%..63% vertical (main CG/video viewport above text box)
+      for (int gx = 0; gx < 6; gx++) {
+        int px = (w * (10 + gx * 16)) / 100; // 10%..90% horizontal
+        stageTotal++;
+        if (IsPixelDark(bmp.GetPixel(px, py))) stageDark++;
+      }
+    }
+    if (stageTotal == 0 || stageDark * 100 < stageTotal * 92) return false;
+
+    int uiBright = 0;
+    for (int gy = 0; gy < 4; gy++) {
+      int py = (h * (72 + gy * 7)) / 100; // 72%..93% vertical (dialogue box & ADV UI bar)
+      for (int gx = 0; gx < 8; gx++) {
+        int px = (w * (8 + gx * 12)) / 100;
+        if (!IsPixelDark(bmp.GetPixel(px, py))) {
+          uiBright++;
+          if (uiBright >= 3) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static bool TryCopyClientFromScreen(Bitmap clientBmp, POINT tl, int cw, int ch) {
+    try {
+      int vx = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
+      int vy = GetSystemMetrics(77); // SM_YVIRTUALSCREEN
+      int vw = GetSystemMetrics(78); // SM_CXVIRTUALSCREEN
+      int vh = GetSystemMetrics(79); // SM_CYVIRTUALSCREEN
+      if (vw <= 0 || vh <= 0) {
+        vx = 0; vy = 0; vw = GetSystemMetrics(0); vh = GetSystemMetrics(1);
+      }
+      int sx = Math.Max(vx, tl.X);
+      int sy = Math.Max(vy, tl.Y);
+      int dx = sx - tl.X;
+      int dy = sy - tl.Y;
+      int copyW = Math.Min(cw - dx, (vx + vw) - sx);
+      int copyH = Math.Min(ch - dy, (vy + vh) - sy);
+      if (copyW > 16 && copyH > 16) {
+        using (var cg = Graphics.FromImage(clientBmp)) {
+          cg.CopyFromScreen(sx, sy, dx, dy, new Size(copyW, copyH), CopyPixelOperation.SourceCopy | CopyPixelOperation.CaptureBlt);
+        }
+        return true;
+      }
+    } catch {}
+    return false;
   }
 
   public static byte[] CaptureWindowJpeg(IntPtr hWnd, int maxWidth, long quality, out int outW, out int outH) {
@@ -854,70 +1021,79 @@ public static class FapRemoteHost {
     Bitmap dpiCropBmp = null;
     using (var clientBmp = new Bitmap(cw, ch, PixelFormat.Format24bppRgb)) {
       bool copied = false;
-      try {
-        using (var fullBmp = new Bitmap(ww, wh, PixelFormat.Format24bppRgb)) {
-          bool ok = false;
-          using (var g = Graphics.FromImage(fullBmp)) {
-            IntPtr hdc = g.GetHdc();
-            try {
-              ok = PrintWindow(hWnd, hdc, 2); // PW_RENDERFULLCONTENT
-              if (!ok) ok = PrintWindow(hWnd, hdc, 0);
-            } finally {
-              g.ReleaseHdc(hdc);
+
+      // Primary path for ALL ADV engines (KiriKiri krmovie/VMR/EVR, Artemis DirectShow/D3D, Ren'Py, WOLF RPG):
+      // Whenever the game window is visible & unobstructed on desktop, capture directly from the DWM-composited
+      // framebuffer with CaptureBlt so hardware video overlays, child video HWNDs, and layered text boxes all
+      // appear intact (PrintWindow renders DirectShow/VMR/EVR/D3D video layers as pure black behind normal text).
+      if (IsWindowUnobstructedOnScreen(hWnd, tl, cw, ch)) {
+        if (TryCopyClientFromScreen(clientBmp, tl, cw, ch) && !IsMostlyBlack(clientBmp)) {
+          copied = true;
+        }
+      }
+
+      if (!copied) {
+        try {
+          using (var fullBmp = new Bitmap(ww, wh, PixelFormat.Format24bppRgb)) {
+            bool ok = false;
+            using (var g = Graphics.FromImage(fullBmp)) {
+              IntPtr hdc = g.GetHdc();
+              try {
+                ok = PrintWindow(hWnd, hdc, 2); // PW_RENDERFULLCONTENT
+                if (!ok) ok = PrintWindow(hWnd, hdc, 0);
+              } finally {
+                g.ReleaseHdc(hdc);
+              }
             }
-          }
-          if (ok && cropX + cw <= ww && cropY + ch <= wh) {
-            using (var cg = Graphics.FromImage(clientBmp)) {
-              cg.DrawImage(fullBmp, new Rectangle(0, 0, cw, ch), new Rectangle(cropX, cropY, cw, ch), GraphicsUnit.Pixel);
-            }
-            copied = !IsMostlyBlack(clientBmp);
-            int activeW, activeH;
-            if (copied && DetectTopLeftDpiClippedBounds(clientBmp, dpiScale, out activeW, out activeH)) {
-              // PrintWindow rendered a DPI-unaware window at 1x into the top-left corner of a 2x/1.5x buffer
-              // (shrinking content & clipping titlebar). Prefer DWM CopyFromScreen when foreground,
-              // otherwise crop fullBmp with DPI-unscaled border/client offsets.
-              if (CanUseForegroundScreenCapture(hWnd, tl, cw, ch)) {
-                copied = false;
-              } else {
-                double usedScale = dpiScale > 1.05 ? dpiScale : ((double)cw / Math.Max(1, activeW));
-                int lcx = Math.Max(0, (int)Math.Round(cropX / usedScale));
-                int lcy = Math.Max(0, (int)Math.Round(cropY / usedScale));
-                int lcw = Math.Max(64, Math.Min(ww - lcx, (int)Math.Round(cw / usedScale)));
-                int lch = Math.Max(64, Math.Min(wh - lcy, (int)Math.Round(ch / usedScale)));
-                dpiCropBmp = new Bitmap(lcw, lch, PixelFormat.Format24bppRgb);
-                using (var dcg = Graphics.FromImage(dpiCropBmp)) {
-                  dcg.DrawImage(fullBmp, new Rectangle(0, 0, lcw, lch), new Rectangle(lcx, lcy, lcw, lch), GraphicsUnit.Pixel);
+            if (ok && cropX + cw <= ww && cropY + ch <= wh) {
+              using (var cg = Graphics.FromImage(clientBmp)) {
+                cg.DrawImage(fullBmp, new Rectangle(0, 0, cw, ch), new Rectangle(cropX, cropY, cw, ch), GraphicsUnit.Pixel);
+              }
+              copied = !IsMostlyBlack(clientBmp);
+
+              // If PrintWindow returned a black animation/video stage (while bottom dialogue text is bright)
+              // or the game hosts a DirectShow/VMR child video HWND, bring the window cleanly to foreground
+              // (throttled) and capture the live DWM composited video frame via CopyFromScreen + CaptureBlt.
+              bool blackVideoStage = copied && (IsVideoStageBlackWithUi(clientBmp) || HasVisibleVideoChildWindow(hWnd, cw, ch));
+              if (blackVideoStage) {
+                if (!IsWindowUnobstructedOnScreen(hWnd, tl, cw, ch) && (DateTime.UtcNow - _lastVideoAutoFocusUtc).TotalMilliseconds >= 2500) {
+                  _lastVideoAutoFocusUtc = DateTime.UtcNow;
+                  FocusWindow(hWnd);
+                  Thread.Sleep(25);
+                  ClientToScreen(hWnd, ref tl);
+                }
+                if (IsWindowUnobstructedOnScreen(hWnd, tl, cw, ch)) {
+                  copied = false;
+                }
+              }
+
+              int activeW, activeH;
+              if (copied && DetectTopLeftDpiClippedBounds(clientBmp, dpiScale, out activeW, out activeH)) {
+                // PrintWindow rendered a DPI-unaware window at 1x into the top-left corner of a 2x/1.5x buffer
+                // (shrinking content & clipping titlebar). Prefer DWM CopyFromScreen when unobstructed,
+                // otherwise crop fullBmp with DPI-unscaled border/client offsets.
+                if (CanUseForegroundScreenCapture(hWnd, tl, cw, ch)) {
+                  copied = false;
+                } else {
+                  double usedScale = dpiScale > 1.05 ? dpiScale : ((double)cw / Math.Max(1, activeW));
+                  int lcx = Math.Max(0, (int)Math.Round(cropX / usedScale));
+                  int lcy = Math.Max(0, (int)Math.Round(cropY / usedScale));
+                  int lcw = Math.Max(64, Math.Min(ww - lcx, (int)Math.Round(cw / usedScale)));
+                  int lch = Math.Max(64, Math.Min(wh - lcy, (int)Math.Round(ch / usedScale)));
+                  dpiCropBmp = new Bitmap(lcw, lch, PixelFormat.Format24bppRgb);
+                  using (var dcg = Graphics.FromImage(dpiCropBmp)) {
+                    dcg.DrawImage(fullBmp, new Rectangle(0, 0, lcw, lch), new Rectangle(lcx, lcy, lcw, lch), GraphicsUnit.Pixel);
+                  }
                 }
               }
             }
           }
-        }
-      } catch {}
+        } catch {}
+      }
 
       if (!copied) {
         if (dpiCropBmp != null) { dpiCropBmp.Dispose(); dpiCropBmp = null; }
-        // Direct3D9 / DXLib (WOLF RPG) / OpenGL / DirectDraw / DPI-unaware foreground fallback: screen-clamped CopyFromScreen
-        try {
-          int vx = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
-          int vy = GetSystemMetrics(77); // SM_YVIRTUALSCREEN
-          int vw = GetSystemMetrics(78); // SM_CXVIRTUALSCREEN
-          int vh = GetSystemMetrics(79); // SM_CYVIRTUALSCREEN
-          if (vw <= 0 || vh <= 0) {
-            vx = 0; vy = 0; vw = GetSystemMetrics(0); vh = GetSystemMetrics(1);
-          }
-          int sx = Math.Max(vx, tl.X);
-          int sy = Math.Max(vy, tl.Y);
-          int dx = sx - tl.X;
-          int dy = sy - tl.Y;
-          int copyW = Math.Min(cw - dx, (vx + vw) - sx);
-          int copyH = Math.Min(ch - dy, (vy + vh) - sy);
-          if (copyW > 16 && copyH > 16) {
-            using (var cg = Graphics.FromImage(clientBmp)) {
-              cg.CopyFromScreen(sx, sy, dx, dy, new Size(copyW, copyH), CopyPixelOperation.SourceCopy);
-            }
-            copied = true;
-          }
-        } catch {}
+        copied = TryCopyClientFromScreen(clientBmp, tl, cw, ch);
       }
 
       if (!copied) {
@@ -1135,7 +1311,7 @@ public static class FapRemoteHost {
   }
 
   public static void RunLoop(string dirsPipe, string exesPipe, string titleHint, int fps, int quality, int maxWidth) {
-    try { SetProcessDPIAware(); } catch {}
+    try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { try { SetProcessDPIAware(); } catch {} }
     StartStdinReader();
 
     var dirList = new List<string>();

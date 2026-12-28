@@ -15,6 +15,7 @@ import {
   extractRpgmExtraDocEntries,
   hasExtraDocsBackup,
   isDangerousKeyName,
+  isLikelyJsCodeString,
   isSafeExtraTextValue,
   isSafeTextKeyName,
   patchRpgmExtraDocs,
@@ -396,6 +397,273 @@ function visitEventList(commands: unknown, visitor: Visitor): void {
   }
 }
 
+const HAS_JP_OR_CJK_NOTE_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/;
+
+// Hard deny list for note tag tokens (camelCase/separator tokenized — avoids substring collisions like "script" in "Description" or "file" in "Profile")
+const NOTE_TAG_DENY_TOKENS = new Set([
+  'picture',
+  'pic',
+  'image',
+  'img',
+  'icon',
+  'face',
+  'charset',
+  'charsheet',
+  'charfile',
+  'sprite',
+  'battler',
+  'parallax',
+  'tile',
+  'audio',
+  'bgm',
+  'bgs',
+  'me',
+  'se',
+  'sound',
+  'voice',
+  'movie',
+  'video',
+  'anim',
+  'animation',
+  'motion',
+  'effect',
+  'eval',
+  'script',
+  'code',
+  'formula',
+  'condition',
+  'require',
+  'switch',
+  'switches',
+  'var',
+  'variable',
+  'variables',
+  'common',
+  'color',
+  'colour',
+  'font',
+  'align',
+  'pos',
+  'position',
+  'coord',
+  'width',
+  'height',
+  'scale',
+  'zoom',
+  'opacity',
+  'blend',
+  'priority',
+  'order',
+  'index',
+  'layer',
+  'speed',
+  'rate',
+  'prob',
+  'chance',
+  'weight',
+  'cost',
+  'price',
+  'damage',
+  'param',
+  'params',
+  'buff',
+  'debuff',
+  'passive',
+  'action',
+  'setup',
+  'target',
+  'whole',
+  'finish',
+  'before',
+  'after',
+  'js',
+  'file',
+  'filename',
+  'path',
+  'url',
+  'dir',
+  'folder',
+  'key',
+  'symbol',
+  'tag',
+  'flag',
+  'toggle',
+  'bool',
+  'num',
+  'count',
+  'max',
+  'min',
+  'limit',
+  'range',
+  'radius',
+  'duration',
+  'delay',
+  'wait',
+  'frame',
+  'id',
+  'x',
+  'y',
+]);
+
+const NOTE_TAG_DENY_JP_RE =
+  /(?:ピクチャ|画像|アイコン|音声|効果音|スイッチ|変数|コモンイベント|スクリプト|計算式|条件|座標|位置|幅|高さ|サイズ|倍率|拡大|不透明|優先|並び順|フォント|色|ファイル|収集対象外|種別)/;
+
+// Explicit SceneGlossary.js (Triacontane) display tags (including SGCategory / SGSubCategory / SGName)
+const SG_SAFE_TAG_RE =
+  /^SG(?:Description\d*|説明\d*|ShortDescription\d*|簡易説明\d*|Category|カテゴリ|SubCategory|サブカテゴリ|Notice\d*|通知\d*|Name|名称|Title|タイトル|SubTitle|サブタイトル|Header|見出し|Text\d*|テキスト\d*|Profile\d*|プロフィール\d*|Detail\d*|詳細\d*|Info\d*|情報\d*)$/i;
+
+// General RPG Maker MV/MZ encyclopedia / monster book / quest / profile / help / menu display tags
+// Intentionally excludes bare generic Type/Category/Class/Group/Name tags to avoid breaking custom plugin logic comparisons.
+const GENERAL_SAFE_NOTE_TAG_RE =
+  /^(?:(?:NUUN|DP|FTKR|YEP|VisuMZ|MZ|MV|Book|Enc|Encyclopedia|Glossary|Monster|Enemy|Actor|Chara|Character|Item|Weapon|Armor|Skill|State|Class|Quest|Mission|Status|Menu|Map|Area|Event|Help|Sub|Short|Long|Extra|Card|Log|Tips|Lore|Flavor|CG|Gallery|Scene|Window)[_\s-]?)?(?:Description\d*|Desc\d*|Profile\d*|Help\s*Description\d*|Help\s*Text\d*|Help\d*|Info\s*Text\d*|Info\d*|Detail\s*Text\d*|Details?\d*|Bio\d*|Lore\d*|Flavor\s*Text\d*|Flavor\d*|Caption\d*|Summary\d*|Explain\d*|Explanation\d*|Comment\d*|Sub\s*Title\d*|Display\s*Name|Display\s*Title|Book\s*Title|Book\s*Desc\d*|Book\s*Text\d*|Book\s*Info\d*|Quest\s*Desc\d*|Quest\s*Text\d*|Quest\s*Title|Quest\s*Info\d*|Quest\s*Summary|Quest\s*Client|Quest\s*Location|Quest\s*Reward|Tips\s*Text\d*|Tips\s*Title|Notice\s*Text\d*|Notice\d*|Hint\s*Text\d*|Hint\d*|Intro\d*|Introduction\d*|Story\d*|Memo\d*|Text\d*|Message\d*|Msg\d*|Header\d*|Footer\d*|Title\d*|Label\d*|Alias|Nickname|Ruby|Rubi|Area\s*Name|Map\s*Title|Event\s*Name)$|(?:図鑑説明|図鑑詳細|図鑑テキスト|図鑑名前|図鑑名称|用語説明|効果説明|入手方法|入手場所|依頼内容|依頼主|エリア名|表示名|サブタイトル|プロフィール|フレーバー|メッセージ|テキスト|タイトル|ヘルプ|見出し|説明|解説|詳細|概要|備考|紹介|特徴|ヒント|入手|別名|通知|地名)\d*$/i;
+
+function isSafeNoteTagName(tagName: string): boolean {
+  const t = tagName.trim();
+  if (!t || t.length > 64) return false;
+  if (NOTE_TAG_DENY_JP_RE.test(t)) return false;
+  const asciiTokens = t
+    .replace(/^SG(?=[A-Z])/i, 'sg ')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .map((tok) => tok.replace(/\d+$/, ''))
+    .filter(Boolean);
+  for (const tok of asciiTokens) {
+    if (NOTE_TAG_DENY_TOKENS.has(tok)) return false;
+  }
+  if (SG_SAFE_TAG_RE.test(t)) return true;
+  return GENERAL_SAFE_NOTE_TAG_RE.test(t);
+}
+
+function isSafeNoteTagValue(rawVal: string): boolean {
+  const trimmed = rawVal.trim();
+  if (!trimmed || trimmed.length > 8000) return false;
+  if (!shouldTranslate(trimmed)) return false;
+  // Require Japanese/CJK so ASCII config/flags/IDs inside generic tags (e.g. <Info:true>) are never touched
+  if (!HAS_JP_OR_CJK_NOTE_RE.test(trimmed)) return false;
+  const strippedCodes = trimmed.replace(/\\[A-Za-z]+(?:\[[^\]]*\])?/g, '').trim();
+  if (!strippedCodes || !HAS_JP_OR_CJK_NOTE_RE.test(strippedCodes)) return false;
+  if (isLikelyJsCodeString(trimmed)) return false;
+  if (
+    /(?:https?:\/\/|\.(?:png|jpe?g|webp|gif|ogg|m4a|wav|mp3|json|js|css|ttf|otf|woff2?|rpgmvp|rpgmvo|png_|ogg_)$)/i.test(
+      strippedCodes,
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Safely extracts or patches display text inside RPG Maker MV/MZ database/map `note` tags
+ * (e.g. SceneGlossary `<SGDescription:...>`, `<SGDescription2:...>`, `<SGCategory:...>`,
+ * YEP/VisuMZ `<Help Description>...</Help Description>`, and general encyclopedia/quest/profile tags).
+ *
+ * Safety guarantees:
+ * - Never modifies tag names, delimiters, pictures, switches, variables, scripts, or formulas.
+ * - Preserves multi-line profile layout (`allowWrap = false`).
+ * - Sanitizes any accidental `>` inside translated colon-tag values to `＞` so RPG Maker's
+ *   `DataManager.extractMetadata` regex (`/<([^<>:]+)(:?)([^>]*)>/g`) never breaks prematurely.
+ */
+export function visitNoteTags(note: string, visitor: Visitor): string {
+  if (!note || typeof note !== 'string' || !note.includes('<')) return note;
+
+  interface NoteSpan {
+    start: number;
+    end: number;
+    kind: 'block' | 'colon';
+    tagName: string;
+    openToken: string;
+    body: string;
+    closeToken: string;
+  }
+
+  const spans: NoteSpan[] = [];
+
+  // Pass 1: Paired block tags <TagName>...</TagName> (no colon in opening tag)
+  const blockRe = /<([^<>:/\r\n]+)>([\s\S]*?)<\/\1>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = blockRe.exec(note)) !== null) {
+    const tagName = m[1];
+    const body = m[2];
+    if (isSafeNoteTagName(tagName) && isSafeNoteTagValue(body)) {
+      spans.push({
+        start: m.index,
+        end: m.index + m[0].length,
+        kind: 'block',
+        tagName,
+        openToken: `<${tagName}>`,
+        body,
+        closeToken: `</${tagName}>`,
+      });
+    }
+  }
+
+  // Pass 2: Colon tags <TagName:value> (supports multi-line values just like DataManager.extractMetadata)
+  const colonRe = /<([^<>:\r\n]+):([^>]*)>/g;
+  while ((m = colonRe.exec(note)) !== null) {
+    const start = m.index;
+    const end = m.index + m[0].length;
+    // Skip if overlapping any already-captured block tag
+    if (spans.some((s) => start < s.end && end > s.start)) continue;
+    const tagName = m[1];
+    const body = m[2];
+    if (isSafeNoteTagName(tagName) && isSafeNoteTagValue(body)) {
+      spans.push({
+        start,
+        end,
+        kind: 'colon',
+        tagName,
+        openToken: `<${tagName}:`,
+        body,
+        closeToken: '>',
+      });
+    }
+  }
+
+  if (spans.length === 0) return note;
+  spans.sort((a, b) => a.start - b.start);
+
+  let out = '';
+  let lastIdx = 0;
+  let changed = false;
+
+  for (const span of spans) {
+    const padMatch = /^(\s*)([\s\S]*?)(\s*)$/.exec(span.body);
+    const lead = padMatch ? padMatch[1] : '';
+    const core = padMatch ? padMatch[2] : span.body;
+    const trail = padMatch ? padMatch[3] : '';
+    if (!core) continue;
+
+    const cat: EntryCategory = isR18Text(core)
+      ? 'r18'
+      : core.includes('\n') || core.length >= 16
+        ? 'dialogue'
+        : 'ui';
+    const next = visitor(core, cat, false);
+    if (next !== null && next !== core) {
+      let safeNext = next;
+      if (span.kind === 'colon') {
+        // Prevent stray '>' in translated text from prematurely closing <TagName:...>
+        safeNext = safeNext.replace(/>/g, '＞');
+      } else {
+        // Prevent translated text from prematurely closing </TagName>
+        const escTag = span.tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        safeNext = safeNext.replace(new RegExp(`<\\/${escTag}>`, 'gi'), '');
+      }
+      out += note.slice(lastIdx, span.start);
+      out += `${span.openToken}${lead}${safeNext}${trail}${span.closeToken}`;
+      lastIdx = span.end;
+      changed = true;
+    }
+  }
+
+  if (!changed) return note;
+  out += note.slice(lastIdx);
+  return out;
+}
+
 function visitJsonData(filename: string, data: unknown, visitor: Visitor): void {
   if (DB_ARRAY_FILES.has(filename) && Array.isArray(data)) {
     for (const entry of data) {
@@ -408,6 +676,10 @@ function visitJsonData(filename: string, data: unknown, visitor: Visitor): void 
           const newVal = visitor(val, cat);
           if (newVal !== null) obj[field] = newVal;
         }
+      }
+      if (typeof obj.note === 'string' && obj.note.includes('<')) {
+        const nextNote = visitNoteTags(obj.note, visitor);
+        if (nextNote !== obj.note) obj.note = nextNote;
       }
     }
   } else if (filename === 'CommonEvents.json' && Array.isArray(data)) {
@@ -440,11 +712,20 @@ function visitJsonData(filename: string, data: unknown, visitor: Visitor): void 
       const newVal = visitor(mapObj.displayName, 'ui');
       if (newVal !== null) mapObj.displayName = newVal;
     }
+    if (typeof mapObj.note === 'string' && mapObj.note.includes('<')) {
+      const nextNote = visitNoteTags(mapObj.note, visitor);
+      if (nextNote !== mapObj.note) mapObj.note = nextNote;
+    }
     const events = mapObj.events;
     if (Array.isArray(events)) {
       for (const event of events) {
         if (!event || typeof event !== 'object') continue;
-        const pages = (event as Record<string, unknown>).pages;
+        const evObj = event as Record<string, unknown>;
+        if (typeof evObj.note === 'string' && evObj.note.includes('<')) {
+          const nextEvNote = visitNoteTags(evObj.note, visitor);
+          if (nextEvNote !== evObj.note) evObj.note = nextEvNote;
+        }
+        const pages = evObj.pages;
         if (Array.isArray(pages)) {
           for (const page of pages) {
             if (page && typeof page === 'object' && 'list' in page) {

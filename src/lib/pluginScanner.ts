@@ -31,7 +31,7 @@ const SAFE_CALL_FIRST_ARG_RE =
 
 // Whitelist 2: Explicit UI display property / variable assignment (intentionally excludes bare "name" used by Audio/Plugin descriptors)
 const SAFE_DISPLAY_PROP_RE =
-  /\b(?:helpText|help|label|caption|title|header|footer|description|desc|message|msg|text|displayName|menuName|commandName|buttonText|confirmText|cancelText|promptText)\s*[:=]\s*(?:String\s*\(\s*)?(?:[A-Za-z0-9_$.]+\s*\[[^\]]+\]\s*\|\|\s*)?$/;
+  /\b(?:helpText|help|label|caption|title|header|footer|description|desc|message|msg|text|displayName|menuName|commandName|buttonText|confirmText|cancelText|promptText|completeMessage|completeText|rateText|categoryName|subCategoryName|unknownText|maskText|emptyText|noticeText|profileText|detailText|infoText|format)\s*[:=]\s*(?:String\s*\(\s*)?(?:[A-Za-z0-9_$.]+\s*\[[^\]]+\]\s*\|\|\s*)?$/;
 
 export interface SafeStringToken {
   start: number;
@@ -108,6 +108,10 @@ function isSafeDisplayContext(source: string, start: number, end: number, value:
     return true;
   }
   if (SAFE_DISPLAY_PROP_RE.test(beforeTrimmed)) {
+    return true;
+  }
+  // RPG Maker UI format strings like '収集率 %1 %'.format(rate)
+  if (afterTrimmed.startsWith('.format(')) {
     return true;
   }
 
@@ -262,6 +266,52 @@ const SAFE_PARAM_TOKENS = new Set([
   'string',
   'ja',
   'jp',
+  'category',
+  'categories',
+  'subcategory',
+  'glossary',
+  'encyclopedia',
+  'book',
+  'profile',
+  'detail',
+  'details',
+  'info',
+  'notice',
+  'subtitle',
+  'prefix',
+  'suffix',
+  'unit',
+  'rate',
+  'complete',
+  'completion',
+  'progress',
+  'unknown',
+  'uncollected',
+  'mask',
+  'masked',
+  'empty',
+  'placeholder',
+  'status',
+  'quest',
+  'mission',
+  'achieve',
+  'achievement',
+  'gallery',
+  'chapter',
+  'section',
+  'tab',
+  'tabs',
+  'page',
+  'rank',
+  'grade',
+  'use',
+  'nouse',
+  'back',
+  'close',
+  'next',
+  'prev',
+  'yes',
+  'no',
 ]);
 
 const UNSAFE_PARAM_TOKENS = new Set([
@@ -321,7 +371,7 @@ const UNSAFE_PARAM_TOKENS = new Set([
 ]);
 
 const SAFE_JP_PARAM_KEY_RE =
-  /(?:表示|名前|説明|テキスト|メッセージ|タイトル|コマンド|メニュー|項目|見出し|ヘルプ)/;
+  /(?:表示|名前|説明|テキスト|メッセージ|タイトル|コマンド|メニュー|項目|見出し|ヘルプ|カテゴリ|分類|収集|達成|図鑑|用語|辞典|プロフィール|詳細|通知|確認|単位|未取得|伏字|マスク|ラベル|文言|書式|フォーマット)/;
 const UNSAFE_JP_PARAM_KEY_RE =
   /(?:檔案|ファイル|画像|音声|効果音|スイッチ|変数|シンボル|タグ|スクリプト|計算式|座標|幅|高さ)/;
 
@@ -362,7 +412,13 @@ function isSafePluginParamValue(val: string, key: string): boolean {
   ) {
     return false;
   }
-  if (!isLongField && /[\\/]/.test(withoutRpgmCodes)) return false;
+  if (
+    !isLongField &&
+    (/\\/.test(withoutRpgmCodes) ||
+      /(?:^|[\s"'])[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/.test(withoutRpgmCodes))
+  ) {
+    return false;
+  }
   return true;
 }
 
