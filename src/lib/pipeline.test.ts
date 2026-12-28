@@ -12078,12 +12078,36 @@ test('v3.0.11 fixes: ADV DWM video capture, KiriKiri playvideo/title2 image fall
 
   // ── 3. RPG Maker MV/MZ browser play `require` / `process` shim (DRS_AllDataExtractor.js crash fix) ──
   const bridgeJs = renderSaveSyncBridgeJs('g1', 'MZ');
+  const mockGameHttpFiles: Record<string, string> = {
+    '/game/005b84c44f/data/System.json': JSON.stringify({ gameTitle: '操心の魔導具', locale: 'ja_JP' }),
+    '/game/005b84c44f/data/Items.json': JSON.stringify([null, { id: 1, name: '魔導具' }]),
+  };
+  class MockXMLHttpRequest {
+    status = 404;
+    responseText = '';
+    private _url = '';
+    open(_method: string, url: string) {
+      this._url = url;
+    }
+    send() {
+      if (Object.prototype.hasOwnProperty.call(mockGameHttpFiles, this._url)) {
+        this.status = 200;
+        this.responseText = mockGameHttpFiles[this._url];
+      } else {
+        this.status = 404;
+        this.responseText = '';
+      }
+    }
+  }
   const browserSandbox: Record<string, unknown> = {
     window: {} as Record<string, unknown>,
     addEventListener: () => {},
     document: { addEventListener: () => {} },
     navigator: {},
     location: { protocol: 'http:', host: '127.0.0.1:3000', pathname: '/game/005b84c44f/index.html' },
+    XMLHttpRequest: MockXMLHttpRequest,
+    TextEncoder,
+    Uint8Array,
     fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
     setInterval: () => 0,
     setTimeout: () => 0,
@@ -12094,21 +12118,52 @@ test('v3.0.11 fixes: ADV DWM video capture, KiriKiri playvideo/title2 image fall
   browserSandbox.globalThis = browserSandbox;
   vm.runInNewContext(bridgeJs, browserSandbox);
 
-  // Simulate DRS_AllDataExtractor.js top-level `require('fs')` + `process.mainModule.filename`
+  // Simulate DRS_AllDataExtractor.js top-level `require('fs')`, `getJson` (`JSON.parse(fs.readFileSync(p))` with NO encoding arg!)
   const drsProbe = vm.runInNewContext(
     `(function() {
       var fs = require('fs');
       var path = require('path');
       var base = path.dirname(process.mainModule.filename);
+      var sysPath = path.join(base, 'data', 'System.json');
+      var itemsPath = path.join(base, 'www', 'data', 'Items.json');
+      var missingObjPath = path.join(base, 'data', 'CustomMissing.json');
+      var missingArrPath = path.join(base, 'data', 'Actors.json');
       var out = path.join(base, 'data', 'extract.json');
-      var exists = fs.existsSync(out);
-      fs.writeFileSync(out, '{}');
+      var existsBefore = fs.existsSync(out);
+      var sysExists = fs.existsSync(sysPath);
+      var rawSysBuf = fs.readFileSync(sysPath); // NO encoding arg, just like DRS_AllDataExtractor.js:130!
+      var sysObj = JSON.parse(rawSysBuf);
+      var itemsArr = JSON.parse(fs.readFileSync(itemsPath));
+      var missingObj = JSON.parse(fs.readFileSync(missingObjPath));
+      var missingArr = JSON.parse(fs.readFileSync(missingArrPath));
+      fs.writeFileSync(out, JSON.stringify({ ok: 1 }));
+      var roundTrip = JSON.parse(fs.readFileSync(out));
       var isNwjs = (typeof require === 'function' && typeof process === 'object');
-      return { base: base, out: out, exists: exists, isNwjs: isNwjs, procType: typeof process };
+      return {
+        base: base,
+        out: out,
+        existsBefore: existsBefore,
+        sysExists: sysExists,
+        rawBufIsUint8: rawSysBuf instanceof Uint8Array,
+        sysTitle: sysObj.gameTitle,
+        item1Name: itemsArr[1] && itemsArr[1].name,
+        missingObjKeys: Object.keys(missingObj).length,
+        missingArrIsArr: Array.isArray(missingArr),
+        roundTripOk: roundTrip.ok,
+        isNwjs: isNwjs,
+        procType: typeof process
+      };
     })()`,
     browserSandbox,
   );
-  assert.equal(drsProbe.exists, false);
+  assert.equal(drsProbe.existsBefore, false);
+  assert.equal(drsProbe.sysExists, true, 'fs.existsSync must find real game data/System.json over same-origin HTTP');
+  assert.equal(drsProbe.rawBufIsUint8, true, 'fs.readFileSync without encoding must return Buffer-like Uint8Array');
+  assert.equal(drsProbe.sysTitle, '操心の魔導具', 'JSON.parse(fs.readFileSync(path)) without encoding must parse real System.json!');
+  assert.equal(drsProbe.item1Name, '魔導具', 'MV www/ prefix fallback must read real Items.json');
+  assert.equal(drsProbe.missingObjKeys, 0, 'Missing .json must safely parse to {} instead of SyntaxError');
+  assert.equal(drsProbe.missingArrIsArr, true, 'Missing RPGM DB array .json must safely parse to []');
+  assert.equal(drsProbe.roundTripOk, 1, 'In-memory writeFileSync -> readFileSync round-trip must succeed');
   assert.equal(drsProbe.isNwjs, false, 'Utils.isNwjs() MUST remain false in browser mode!');
   assert.equal(drsProbe.procType, 'function');
   assert.ok(String(drsProbe.out).endsWith('/data/extract.json'));

@@ -447,7 +447,21 @@ export function renderSaveSyncBridgeJs(
   try {
     if (typeof window.require === "undefined") {
       var _ftNormPath = function (p) {
-        return String(p || "").replace(/\\\\/g, "/").replace(/\\/+/g, "/");
+        var s = String(p || "").replace(/\\\\/g, "/").replace(/\\/+/g, "/");
+        var isAbs = s.charAt(0) === "/";
+        var parts = s.split("/");
+        var out = [];
+        for (var i = 0; i < parts.length; i++) {
+          var seg = parts[i];
+          if (!seg || seg === ".") continue;
+          if (seg === "..") {
+            if (out.length > 0 && out[out.length - 1] !== "..") out.pop();
+            else if (!isAbs) out.push("..");
+          } else {
+            out.push(seg);
+          }
+        }
+        return (isAbs ? "/" : "") + out.join("/");
       };
       var _ftPathShim = {
         sep: "/",
@@ -495,6 +509,150 @@ export function renderSaveSyncBridgeJs(
       _ftPathShim.posix = _ftPathShim;
       _ftPathShim.win32 = _ftPathShim;
 
+      var _ftGameBaseUrl = (function () {
+        try {
+          var pn = (typeof location !== "undefined" && location.pathname) ? String(location.pathname) : "/";
+          var idx = pn.lastIndexOf("/");
+          return idx >= 0 ? pn.slice(0, idx + 1) : "/";
+        } catch (_) {
+          return "/";
+        }
+      })();
+      var _ftMemFs = Object.create(null);
+      var _ftExistsCache = Object.create(null);
+      var _ftReadCache = Object.create(null);
+      var _ftRpgmArrayJsonRe = /(?:^|\\/)(?:actors|classes|skills|items|weapons|armors|enemies|troops|states|animations|tilesets|commonevents|mapinfos)\\.json$/i;
+
+      var _ftMakeBuffer = function (str) {
+        var s = String(str == null ? "" : str);
+        var bytes;
+        if (typeof TextEncoder !== "undefined") {
+          bytes = new TextEncoder().encode(s);
+        } else if (typeof Uint8Array !== "undefined") {
+          bytes = new Uint8Array(s.length);
+          for (var i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i) & 0xff;
+        } else {
+          return s;
+        }
+        try {
+          Object.defineProperty(bytes, "toString", {
+            value: function (enc) {
+              if (enc === "base64" && typeof btoa === "function") {
+                var bin = "";
+                for (var j = 0; j < bytes.length; j++) bin += String.fromCharCode(bytes[j]);
+                return btoa(bin);
+              }
+              return s;
+            },
+            configurable: true,
+            writable: true
+          });
+        } catch (_) {}
+        return bytes;
+      };
+
+      var _ftWantsText = function (opt) {
+        return typeof opt === "string" || Boolean(opt && typeof opt === "object" && opt.encoding);
+      };
+
+      var _ftMemKey = function (p) {
+        var n = _ftNormPath(p).replace(/^file:\\/+/i, "/");
+        if (n.indexOf(_ftGameBaseUrl) === 0 && _ftGameBaseUrl.length > 1) {
+          n = n.slice(_ftGameBaseUrl.length);
+        }
+        return n.replace(/^\\/+/, "");
+      };
+
+      var _ftResolveGameUrls = function (p) {
+        var raw = String(p || "").trim();
+        if (!raw || /^https?:\\/\\//i.test(raw)) return [];
+        var norm = _ftNormPath(raw.replace(/^file:\\/+/i, "/"));
+        if (!norm || norm === "/" || norm === ".") return [];
+        var urls = [];
+        var addUrl = function (u) {
+          if (u && urls.indexOf(u) === -1) urls.push(u);
+        };
+        if (_ftGameBaseUrl.length > 1 && norm.indexOf(_ftGameBaseUrl) === 0) {
+          addUrl(norm);
+        } else {
+          var rel = norm.replace(/^\\/+/, "");
+          if (rel.indexOf("..") !== 0) {
+            addUrl(_ftGameBaseUrl + rel);
+            if (/^www\\//i.test(rel)) {
+              addUrl(_ftGameBaseUrl + rel.slice(4));
+            }
+          }
+        }
+        return urls;
+      };
+
+      var _ftFetchTextSync = function (p) {
+        var key = _ftMemKey(p);
+        if (Object.prototype.hasOwnProperty.call(_ftMemFs, key)) {
+          return { found: true, text: _ftMemFs[key] };
+        }
+        if (Object.prototype.hasOwnProperty.call(_ftReadCache, key)) {
+          return _ftReadCache[key];
+        }
+        if (typeof XMLHttpRequest === "undefined") {
+          return { found: false, text: "" };
+        }
+        var urls = _ftResolveGameUrls(p);
+        for (var i = 0; i < urls.length; i++) {
+          try {
+            var xhr = new XMLHttpRequest();
+            xhr.open("GET", urls[i], false);
+            xhr.send(null);
+            if (xhr.status >= 200 && xhr.status < 300) {
+              var txt = typeof xhr.responseText === "string" ? xhr.responseText : "";
+              if (/\\.json$/i.test(key) && txt.charCodeAt(0) === 0xfeff) {
+                txt = txt.slice(1);
+              }
+              var hit = { found: true, text: txt };
+              _ftReadCache[key] = hit;
+              _ftExistsCache[key] = true;
+              return hit;
+            }
+          } catch (_) {}
+        }
+        var miss = { found: false, text: "" };
+        _ftReadCache[key] = miss;
+        return miss;
+      };
+
+      var _ftReadFileSyncImpl = function (p, opt) {
+        var key = _ftMemKey(p);
+        var res = _ftFetchTextSync(p);
+        var text = res.text;
+        if (!res.found && /\\.json$/i.test(key)) {
+          // Safe fallback for missing desktop-only JSON files so uncaught JSON.parse(fs.readFileSync(...)) never crashes
+          text = _ftRpgmArrayJsonRe.test(key) ? "[]" : "{}";
+        }
+        return _ftWantsText(opt) ? text : _ftMakeBuffer(text);
+      };
+
+      var _ftExistsSyncImpl = function (p) {
+        var key = _ftMemKey(p);
+        if (!key) return false;
+        if (Object.prototype.hasOwnProperty.call(_ftMemFs, key)) return true;
+        if (Object.prototype.hasOwnProperty.call(_ftExistsCache, key)) return _ftExistsCache[key];
+        if (typeof XMLHttpRequest === "undefined") return false;
+        var urls = _ftResolveGameUrls(p);
+        for (var i = 0; i < urls.length; i++) {
+          try {
+            var xhr = new XMLHttpRequest();
+            xhr.open("HEAD", urls[i], false);
+            xhr.send(null);
+            if (xhr.status >= 200 && xhr.status < 300) {
+              _ftExistsCache[key] = true;
+              return true;
+            }
+          } catch (_) {}
+        }
+        _ftExistsCache[key] = false;
+        return false;
+      };
+
       var _ftEmptyStat = function () {
         return {
           isFile: function () { return false; },
@@ -512,44 +670,117 @@ export function renderSaveSyncBridgeJs(
         }
       };
       var _ftFsShim = {
-        existsSync: function () { return false; },
-        readdirSync: function () { return []; },
-        readFileSync: function (_p, opt) {
-          if (typeof opt === "string" || (opt && typeof opt === "object" && opt.encoding)) return "";
-          return typeof Uint8Array !== "undefined" ? new Uint8Array(0) : "";
+        existsSync: _ftExistsSyncImpl,
+        readdirSync: function (dir) {
+          var prefix = _ftMemKey(dir).replace(/\\/+$/, "");
+          var out = [];
+          var keys = Object.keys(_ftMemFs);
+          for (var i = 0; i < keys.length; i++) {
+            var k = keys[i];
+            if (!prefix) {
+              var top = k.split("/")[0];
+              if (top && out.indexOf(top) === -1) out.push(top);
+            } else if (k.indexOf(prefix + "/") === 0) {
+              var rest = k.slice(prefix.length + 1).split("/")[0];
+              if (rest && out.indexOf(rest) === -1) out.push(rest);
+            }
+          }
+          return out;
         },
-        writeFileSync: function () {},
-        appendFileSync: function () {},
+        readFileSync: _ftReadFileSyncImpl,
+        writeFileSync: function (p, data) {
+          var key = _ftMemKey(p);
+          if (!key) return;
+          _ftMemFs[key] = typeof data === "string" ? data : String(data == null ? "" : data);
+          _ftExistsCache[key] = true;
+          delete _ftReadCache[key];
+        },
+        appendFileSync: function (p, data) {
+          var key = _ftMemKey(p);
+          if (!key) return;
+          var prev = Object.prototype.hasOwnProperty.call(_ftMemFs, key) ? _ftMemFs[key] : "";
+          _ftMemFs[key] = prev + (typeof data === "string" ? data : String(data == null ? "" : data));
+          _ftExistsCache[key] = true;
+          delete _ftReadCache[key];
+        },
         mkdirSync: function () {},
-        unlinkSync: function () {},
+        unlinkSync: function (p) {
+          var key = _ftMemKey(p);
+          delete _ftMemFs[key];
+          delete _ftExistsCache[key];
+          delete _ftReadCache[key];
+        },
         rmdirSync: function () {},
-        rmSync: function () {},
-        renameSync: function () {},
-        copyFileSync: function () {},
+        rmSync: function (p) {
+          var key = _ftMemKey(p);
+          delete _ftMemFs[key];
+          delete _ftExistsCache[key];
+          delete _ftReadCache[key];
+        },
+        renameSync: function (oldP, newP) {
+          var ok = _ftMemKey(oldP);
+          var nk = _ftMemKey(newP);
+          if (Object.prototype.hasOwnProperty.call(_ftMemFs, ok) && nk) {
+            _ftMemFs[nk] = _ftMemFs[ok];
+            delete _ftMemFs[ok];
+            _ftExistsCache[nk] = true;
+            delete _ftExistsCache[ok];
+            delete _ftReadCache[ok];
+            delete _ftReadCache[nk];
+          }
+        },
+        copyFileSync: function (srcP, dstP) {
+          var res = _ftFetchTextSync(srcP);
+          var dk = _ftMemKey(dstP);
+          if (res.found && dk) {
+            _ftMemFs[dk] = res.text;
+            _ftExistsCache[dk] = true;
+            delete _ftReadCache[dk];
+          }
+        },
         chmodSync: function () {},
         accessSync: function () {},
-        statSync: _ftEmptyStat,
+        statSync: function (p) {
+          var exists = _ftExistsSyncImpl(p);
+          return {
+            isFile: function () { return exists; },
+            isDirectory: function () { return false; },
+            isSymbolicLink: function () { return false; },
+            size: exists ? _ftFetchTextSync(p).text.length : 0,
+            mtimeMs: exists ? Date.now() : 0,
+            mtime: exists ? new Date() : new Date(0)
+          };
+        },
         lstatSync: _ftEmptyStat,
         realpathSync: function (p) { return _ftNormPath(p); },
-        readFile: function () { _ftNoopCb(arguments, ""); },
-        writeFile: function () { _ftNoopCb(arguments, undefined); },
-        appendFile: function () { _ftNoopCb(arguments, undefined); },
-        readdir: function () { _ftNoopCb(arguments, []); },
+        readFile: function (p, opt) {
+          var val = _ftReadFileSyncImpl(p, typeof opt === "function" ? undefined : opt);
+          _ftNoopCb(arguments, val);
+        },
+        writeFile: function (p, data) {
+          _ftFsShim.writeFileSync(p, data);
+          _ftNoopCb(arguments, undefined);
+        },
+        appendFile: function (p, data) {
+          _ftFsShim.appendFileSync(p, data);
+          _ftNoopCb(arguments, undefined);
+        },
+        readdir: function (dir) { _ftNoopCb(arguments, _ftFsShim.readdirSync(dir)); },
         mkdir: function () { _ftNoopCb(arguments, undefined); },
-        unlink: function () { _ftNoopCb(arguments, undefined); },
-        stat: function () { _ftNoopCb(arguments, _ftEmptyStat()); },
+        unlink: function (p) { _ftFsShim.unlinkSync(p); _ftNoopCb(arguments, undefined); },
+        stat: function (p) { _ftNoopCb(arguments, _ftFsShim.statSync(p)); },
         access: function () { _ftNoopCb(arguments, undefined); },
-        exists: function (_p, cb) { if (typeof cb === "function") try { cb(false); } catch (_) {} },
+        exists: function (p, cb) { if (typeof cb === "function") try { cb(_ftExistsSyncImpl(p)); } catch (_) {} },
         createReadStream: function () { return { on: function () { return this; }, pipe: function (d) { return d; }, close: function () {} }; },
         createWriteStream: function () { return { on: function () { return this; }, write: function () { return true; }, end: function () {}, close: function () {} }; },
         promises: {
-          readFile: function () { return Promise.resolve(""); },
-          writeFile: function () { return Promise.resolve(); },
-          appendFile: function () { return Promise.resolve(); },
-          readdir: function () { return Promise.resolve([]); },
+          readFile: function (p, opt) { return Promise.resolve(_ftReadFileSyncImpl(p, opt)); },
+          writeFile: function (p, data) { _ftFsShim.writeFileSync(p, data); return Promise.resolve(); },
+          appendFile: function (p, data) { _ftFsShim.appendFileSync(p, data); return Promise.resolve(); },
+          readdir: function (dir) { return Promise.resolve(_ftFsShim.readdirSync(dir)); },
           mkdir: function () { return Promise.resolve(); },
-          unlink: function () { return Promise.resolve(); },
-          stat: function () { return Promise.resolve(_ftEmptyStat()); },
+          unlink: function (p) { _ftFsShim.unlinkSync(p); return Promise.resolve(); },
+          stat: function (p) { return Promise.resolve(_ftFsShim.statSync(p)); },
           access: function () { return Promise.resolve(); }
         }
       };
