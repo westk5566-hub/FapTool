@@ -26,7 +26,11 @@
  *   every branch, loop, choice jump, and H-scene trigger byte-for-byte.
  */
 
-import { scanArtemisCgFlagsFromScripts, type ArtemisCgFlagSpec } from './localeFixer';
+import {
+  decodeShiftJisLuaSafe,
+  scanArtemisCgFlagsFromScripts,
+  type ArtemisCgFlagSpec,
+} from './localeFixer';
 
 export interface AsbCommandItem {
   kind: 'command';
@@ -73,7 +77,7 @@ const ASB_CHOICE_CMDS = new Set(['sel_text', 'select', 'sel', 'choice', 'link'])
 const ASB_TITLE_CMDS = new Set(['savetitle', 'title', 'chapter', 'settitle']);
 const ASB_TEXT_ATTR_CMDS = new Set(['text', 'mes', 'msg', 'caption', 'telop', 'log']);
 
-function decodeAsbBytes(raw: Buffer): { text: string; isShiftJis: boolean } {
+function decodeAsbBytes(raw: Buffer, luaSafe = false): { text: string; isShiftJis: boolean } {
   if (raw.length === 0) return { text: '', isShiftJis: false };
   try {
     return {
@@ -83,7 +87,7 @@ function decodeAsbBytes(raw: Buffer): { text: string; isShiftJis: boolean } {
   } catch {
     try {
       return {
-        text: new TextDecoder('shift_jis').decode(raw),
+        text: luaSafe ? decodeShiftJisLuaSafe(raw) : new TextDecoder('shift_jis').decode(raw),
         isShiftJis: true,
       };
     } catch {
@@ -113,7 +117,7 @@ export function parseArtemisAsb(buf: Buffer): ParsedAsbFile | null {
 
   let sawShiftJis = false;
 
-  const readString = (): string | null => {
+  const readString = (luaSafe = false): string | null => {
     if (offset + 4 > buf.length) return null;
     const len = buf.readUInt32LE(offset);
     offset += 4;
@@ -122,7 +126,7 @@ export function parseArtemisAsb(buf: Buffer): ParsedAsbFile | null {
     const nul = buf[offset + len];
     if (nul !== 0) return null;
     offset += len + 1;
-    const decoded = decodeAsbBytes(raw);
+    const decoded = decodeAsbBytes(raw, luaSafe);
     if (decoded.isShiftJis) sawShiftJis = true;
     return decoded.text;
   };
@@ -141,10 +145,13 @@ export function parseArtemisAsb(buf: Buffer): ParsedAsbFile | null {
       const attrCount = buf.readUInt32LE(offset);
       offset += 4;
       if (attrCount > MAX_SANE_ASB_ATTRS) return null;
+      const cmdLow = name.toLowerCase();
+      const isLuaLikeCmd = cmdLow === 'lua' || cmdLow === 'eval';
       const attrs: Array<[string, string]> = [];
       for (let a = 0; a < attrCount; a++) {
         const key = readString();
-        const val = readString();
+        const isLuaAttr = isLuaLikeCmd && key !== null && (key === '0' || key.toLowerCase() === 'script' || key.toLowerCase() === 'exp');
+        const val = readString(isLuaAttr);
         if (key === null || val === null) return null;
         attrs.push([key, val]);
       }
@@ -441,7 +448,8 @@ export function processArtemisAsbBuffer(
                   : getAttr(primaryCmd, 'text') !== undefined
                     ? 'text'
                     : '0';
-              setAttr(primaryCmd, targetKey, tr);
+              // Artemis `[print]` expects single-line strings (line breaks are `[rt]` commands)
+              setAttr(primaryCmd, targetKey, tr.replace(/\r?\n+/g, ''));
               for (let k = 1; k < seg.printIndices.length; k++) {
                 const extraCmd = items[seg.printIndices[k]] as AsbCommandItem;
                 const extraKey =
@@ -462,9 +470,9 @@ export function processArtemisAsbBuffer(
               for (let sIdx = 0; sIdx < nonEmptySegs.length; sIdx++) {
                 const seg = nonEmptySegs[sIdx];
                 const isLast = sIdx === nonEmptySegs.length - 1;
-                const assigned = isLast
-                  ? trLines.slice(sIdx).join('\n')
-                  : (trLines[sIdx] ?? '');
+                const assigned = (
+                  isLast ? trLines.slice(sIdx).join('') : (trLines[sIdx] ?? '')
+                ).replace(/\r?\n+/g, '');
                 const primaryCmd = items[seg.printIndices[0]] as AsbCommandItem;
                 const targetKey =
                   getAttr(primaryCmd, 'data') !== undefined
@@ -644,23 +652,21 @@ export function patchArtemisAsbFontAndScale(
   for (const item of parsed.items) {
     if (item.kind !== 'command') continue;
     const cmdLow = item.name.toLowerCase();
-    const isFontCmd = /^(?:font|deffont|textfont|mw_font|msg_font|text|msg|mw|log|backlog|name|sel|select|choice)$/.test(
-      cmdLow,
-    );
-    if (!isFontCmd) continue;
+    const isExplicitFontCmd = /^(?:font|deffont|textfont|mw_font|msg_font)$/.test(cmdLow);
+    const isUiTextCmd = isExplicitFontCmd || /^(?:text|msg|mw|log|backlog|name|sel|select|choice)$/.test(cmdLow);
+    if (!isUiTextCmd) continue;
 
     for (let idx = 0; idx < item.attrs.length; idx++) {
       const [k, v] = item.attrs[idx];
       const kl = k.toLowerCase();
-      if (
-        scalePct !== 100 &&
-        (kl === 'size' ||
-          kl === 'fontsize' ||
-          kl === 'font_size' ||
-          kl === 'spacemiddle' ||
-          kl === 'linespace' ||
-          kl === 'lineheight')
-      ) {
+      const canScaleKey =
+        kl === 'fontsize' ||
+        kl === 'font_size' ||
+        kl === 'spacemiddle' ||
+        kl === 'linespace' ||
+        kl === 'lineheight' ||
+        (isExplicitFontCmd && kl === 'size');
+      if (scalePct !== 100 && canScaleKey) {
         const num = Number.parseFloat(v);
         if (Number.isFinite(num) && num >= 8 && num <= 96) {
           const next = Math.max(10, Math.min(120, Math.round(num * factor)));

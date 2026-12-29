@@ -22,7 +22,7 @@ import {
   scanArtemisAsbCgFlags,
   transcodeArtemisAsbToUtf8,
 } from './artemisAsb';
-import { detectFontBufferKind } from './fontManager';
+import { detectFontBufferKind, isVariableFontBuffer } from './fontManager';
 import {
   buildArtemisQolLuaHook,
   buildKiriKiriTcFontOverrideTjs,
@@ -71,7 +71,7 @@ import {
 export type AdvEngine = 'KiriKiri' | 'TyranoScript' | 'RenPy' | 'Artemis';
 
 export const ADV_BACKUP_DIR_NAME = 'faptool_adv_backup';
-export const CURRENT_ADV_PATCH_VERSION = 10;
+export const CURRENT_ADV_PATCH_VERSION = 11;
 const ADV_MANIFEST_NAME = 'manifest.json';
 
 const KIRIKIRI_HOOK_TJS_NAMES = [
@@ -2214,6 +2214,30 @@ const AST_ASSET_KEYS = new Set([
   'ver',
   'astver',
   'astname',
+  'chara',
+  'character',
+  'pose',
+  'dress',
+  'cloth',
+  'clothes',
+  'body',
+  'head',
+  'hair',
+  'eye',
+  'mouth',
+  'brow',
+  'cheek',
+  'effect',
+  'anim',
+  'part',
+  'parts',
+  'group',
+  'layer',
+  'scene',
+  'script',
+  'scenario',
+  'ev',
+  'cg',
 ]);
 
 const AST_INLINE_TAG_NAMES = new Set([
@@ -2275,6 +2299,30 @@ const AST_INLINE_TAG_NAMES = new Set([
 ]);
 
 const AST_TEXT_SECTION_NAMES = new Set(['ja', 'text', 'jp', 'zh', 'en', 'select', 'name', 'savetitle']);
+const AST_NON_TEXT_SUBSECTIONS = new Set([
+  'vo',
+  'voice',
+  'se',
+  'bgm',
+  'bg',
+  'fg',
+  'fga',
+  'cg',
+  'ev',
+  'movie',
+  'ex',
+  'excall',
+  'sync',
+  'crc',
+  'label',
+  'link',
+  'cond',
+  'eval',
+  'flag',
+  'var',
+  'lua',
+  'script',
+]);
 const AST_KV_STR_RE = /^(\s*(?:([A-Za-z0-9_]+)\s*=\s*)?\{?\s*)(["'])((?:\\.|(?!\3).)+)\3(.*)$/;
 const AST_INLINE_NAME_TABLE_RE =
   /^(\s*(?:name\s*=\s*)?\{\s*(?:["']name["']\s*,\s*)?)(["'])((?:\\.|(?!\2).)+)\2(?:\s*,\s*(["'])((?:\\.|(?!\4).)+)\4)?(\s*,?\s*\}\s*,?\s*(?:--.*)?)$/;
@@ -2412,6 +2460,7 @@ export function processArtemisContent(
   const getActiveSection = (): string => {
     for (let idx = sectionStack.length - 1; idx >= 0; idx--) {
       const nm = sectionStack[idx].name;
+      if (AST_NON_TEXT_SUBSECTIONS.has(nm)) return nm;
       if (AST_TEXT_SECTION_NAMES.has(nm)) return nm;
     }
     return sectionStack.length > 0 ? sectionStack[sectionStack.length - 1].name : '';
@@ -2530,18 +2579,21 @@ export function processArtemisContent(
           continue;
         }
 
-        const isSpeaker = tok.keyName === 'name' || isNameSection;
+        const isNameKeyAllowed =
+          tok.keyName === 'name' &&
+          (isTextSection || !tok.enclosingTagName || tok.enclosingTagName === 'name');
+        const isSpeaker = isNameKeyAllowed || isNameSection;
         const isChoice = isSelectSection || tok.keyName === 'select';
         const isSaveTitle = tok.keyName === 'savetitle' || currentSection === 'savetitle';
         const explicitlyText =
           isTextSection ||
           tok.keyName === 'ja' ||
           tok.keyName === 'text' ||
-          tok.keyName === 'name' ||
+          isNameKeyAllowed ||
           tok.keyName === 'savetitle';
 
+        if (!explicitlyText) continue;
         if (!isReasonableAdvText(tok.value)) continue;
-        if (!explicitlyText && !HAS_JAPANESE_CHAR.test(tok.value)) continue;
 
         if (onEntry) {
           onEntry(
@@ -2597,12 +2649,14 @@ export function processArtemisContent(
             key === 'ja' ||
             key === 'text' ||
             key === 'name' ||
+            key === 'savetitle' ||
             currentSection === 'ja' ||
             currentSection === 'text' ||
             currentSection === 'name' ||
-            currentSection === 'select';
+            currentSection === 'select' ||
+            currentSection === 'savetitle';
 
-          if (isReasonableAdvText(val) && (explicitlyText || HAS_JAPANESE_CHAR.test(val))) {
+          if (explicitlyText && isReasonableAdvText(val)) {
             if (onEntry) {
               onEntry(val, classifyAdvText(val, isSpeaker || isChoice ? 'ui' : 'dialogue'), isSpeaker);
             }
@@ -3103,7 +3157,11 @@ export function extractAdvEntries(gameDir: string): TextEntry[] {
       continue;
     }
 
-    const { text } = decodeScriptBuffer(script.buf);
+    const decoded = decodeScriptBuffer(script.buf);
+    const text =
+      info.engine === 'Artemis' && decoded.encoding === 'shift_jis'
+        ? decodeShiftJisLuaSafe(script.buf)
+        : decoded.text;
     if (info.engine === 'KiriKiri' || info.engine === 'TyranoScript') {
       processKsContent(text, undefined, (t, cat) => pushEntry(t, cat));
     } else if (info.engine === 'RenPy') {
@@ -3493,7 +3551,11 @@ export function extractAdvTerms(gameDir: string, limit = 300): string[] {
       continue;
     }
 
-    const { text } = decodeScriptBuffer(script.buf);
+    const decoded = decodeScriptBuffer(script.buf);
+    const text =
+      info.engine === 'Artemis' && decoded.encoding === 'shift_jis'
+        ? decodeShiftJisLuaSafe(script.buf)
+        : decoded.text;
 
     if (info.engine === 'KiriKiri' || info.engine === 'TyranoScript') {
       let inCode = false;
@@ -3845,7 +3907,12 @@ export function patchAdvGame(
       continue;
     }
 
-    const { text, encoding } = decodeScriptBuffer(script.buf);
+    const decoded = decodeScriptBuffer(script.buf);
+    const encoding = decoded.encoding;
+    const text =
+      info.engine === 'Artemis' && encoding === 'shift_jis'
+        ? decodeShiftJisLuaSafe(script.buf)
+        : decoded.text;
     if (info.engine === 'Artemis' && encoding === 'shift_jis') {
       artemisSawShiftJis = true;
     }
@@ -4343,39 +4410,75 @@ export function patchAdvGame(
     }
 
     // 5b-2. Replace bundled Japanese `.ttf`/`.otf` fonts inside `root.pfs` & loose `font/` with a
-    //       format-compatible Traditional Chinese font (NEVER stuff CFF `OTTO` `.otf` bytes into a
-    //       TrueType `.ttf` slot, which breaks 2015–2018 Windows Artemis TrueType loaders!).
+    //       STRICT format-matched STATIC (non-variable) Traditional Chinese font.
+    //       NEVER inject OpenType Variable Fonts (`fvar`, e.g. NotoSansTC[wght].ttf) or stuff `.ttf`
+    //       into `.otf` (or `.otf` into `.ttf`) — 2015–2018 Windows Artemis FreeType/GDI rasterizers
+    //       crash on the first ADV dialogue glyph render when given variable or format-mismatched fonts!
     const tcFontRelPath = '';
     const writtenLooseFontRelLower = new Set<string>();
     if (applyLocaleFix && options.tcFontPath && fs.existsSync(options.tcFontPath)) {
       try {
-        const tcFontBytes = fs.readFileSync(options.tcFontPath);
-        const tcFontKind = detectFontBufferKind(tcFontBytes);
-        const canReplaceExt = (filePath: string): boolean => {
+        let staticTtfBytes: Buffer | null = null;
+        let staticOtfBytes: Buffer | null = null;
+        const primaryBytes = fs.readFileSync(options.tcFontPath);
+        const primaryKind = detectFontBufferKind(primaryBytes);
+        if (!isVariableFontBuffer(primaryBytes)) {
+          if (primaryKind === 'ttf') staticTtfBytes = primaryBytes;
+          else if (primaryKind === 'otf') staticOtfBytes = primaryBytes;
+        }
+        // Optionally discover a sibling static `.otf` / `.ttf` in the same font cache directory
+        const fontCacheDir = path.dirname(options.tcFontPath);
+        if (!staticOtfBytes) {
+          for (const otfName of ['NotoSansTC-Regular.otf', 'NotoSansCJKtc-Regular.otf']) {
+            const cand = path.join(fontCacheDir, otfName);
+            if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+              const b = fs.readFileSync(cand);
+              if (detectFontBufferKind(b) === 'otf' && !isVariableFontBuffer(b)) {
+                staticOtfBytes = b;
+                break;
+              }
+            }
+          }
+        }
+        if (!staticTtfBytes) {
+          for (const ttfName of ['NotoSansTC-Regular.ttf', 'msjh-static.ttf']) {
+            const cand = path.join(fontCacheDir, ttfName);
+            if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+              const b = fs.readFileSync(cand);
+              if (detectFontBufferKind(b) === 'ttf' && !isVariableFontBuffer(b)) {
+                staticTtfBytes = b;
+                break;
+              }
+            }
+          }
+        }
+
+        const pickMatchingFontBytes = (filePath: string): Buffer | null => {
           const extLow = path.extname(filePath).toLowerCase();
-          if (extLow === '.ttf') return tcFontKind === 'ttf';
-          if (extLow === '.otf') return tcFontKind === 'otf' || tcFontKind === 'ttf';
-          return false;
+          if (extLow === '.ttf') return staticTtfBytes;
+          if (extLow === '.otf') return staticOtfBytes;
+          return null;
         };
         const replacedFontLower = new Set<string>();
 
-        if (mergedPfs && (tcFontKind === 'ttf' || tcFontKind === 'otf')) {
+        if (mergedPfs && (staticTtfBytes || staticOtfBytes)) {
           for (const hit of mergedPfs.merged.values()) {
             const nameNorm = hit.entry.name.replace(/\\/g, '/');
             if (!/\.(?:ttf|otf)$/i.test(nameNorm)) continue;
             if (ARTEMIS_ICON_FONT_RE.test(path.posix.basename(nameNorm))) continue;
-            if (!canReplaceExt(nameNorm)) continue;
-            pfsPatchEntries.set(hit.entry.name, tcFontBytes);
+            const replacementBytes = pickMatchingFontBytes(nameNorm);
+            if (!replacementBytes) continue;
+            pfsPatchEntries.set(hit.entry.name, replacementBytes);
             replacedFontLower.add(nameNorm.toLowerCase());
             if (/^(?:font|fonts|image\/font|system\/font)\//i.test(nameNorm) || !nameNorm.includes('/')) {
-              writeLooseTracked(nameNorm, tcFontBytes);
+              writeLooseTracked(nameNorm, replacementBytes);
               writtenLooseFontRelLower.add(nameNorm.toLowerCase());
             }
             artemisFontsReplaced++;
           }
         }
 
-        if (tcFontKind === 'ttf' || tcFontKind === 'otf') {
+        if (staticTtfBytes || staticOtfBytes) {
           const looseFontFiles = listFilesRecursive(
             root,
             3,
@@ -4387,10 +4490,11 @@ export function patchAdvGame(
           for (const fontFile of looseFontFiles) {
             const relFont = path.relative(root, fontFile).replace(/\\/g, '/');
             if (replacedFontLower.has(relFont.toLowerCase())) continue;
-            if (!canReplaceExt(relFont)) continue;
+            const replacementBytes = pickMatchingFontBytes(relFont);
+            if (!replacementBytes) continue;
             if (createBackup) backupLooseFileOnce(root, fontFile, manifest);
-            fs.writeFileSync(fontFile, tcFontBytes);
-            if (hasPfsArchives) pfsPatchEntries.set(relFont, tcFontBytes);
+            fs.writeFileSync(fontFile, replacementBytes);
+            if (hasPfsArchives) pfsPatchEntries.set(relFont, replacementBytes);
             replacedFontLower.add(relFont.toLowerCase());
             artemisFontsReplaced++;
           }
@@ -4819,13 +4923,14 @@ export function patchAdvGame(
       // `system.lua`, `grph.lua`, `sound.lua`, etc.) are ONLY transcoded to UTF-8 without touching logic variables.
       for (const [luaKeyLower, cand] of luaEntryCandidates.entries()) {
         const baseName = path.posix.basename(cand.relPath).toLowerCase();
-        const isExplicitFontLua = /(?:font|list_windows|msg|mw|backlog)/i.test(baseName);
-        const isConfigLua = isExplicitFontLua || /(?:init|conf|config)/i.test(baseName);
+        const isConfigLua = /(?:font|list_windows|msg|mw|backlog|init|conf|config)/i.test(baseName);
         const luaPatchRes = isConfigLua
           ? patchArtemisTableFontAndScale(cand.text, {
               fontScalePct,
               tcFontFace: 'Microsoft JhengHei',
-              isFontTableFile: isExplicitFontLua,
+              // Never set `isFontTableFile: true` on executable `.lua` logic files (like `mw.lua`),
+              // so bare `size = <num>` code variables are never accidentally altered.
+              isFontTableFile: false,
             })
           : { patched: cand.text, changed: false, scaledCount: 0, fontReplaced: 0 };
         const needsUtf8Transcode = artemisSystemIniPatched && cand.encoding === 'shift_jis';

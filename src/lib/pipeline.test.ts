@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.11 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.12 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.11');
-  assert.equal(APP_VERSION, '3.0.11');
+  assert.equal(pkg.version, '3.0.12');
+  assert.equal(APP_VERSION, '3.0.12');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.11/m, 'README.md must include a v3.0.11 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.11-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.12/m, 'README.md must include a v3.0.12 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.12-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -11784,7 +11784,7 @@ test('v3.0.10 Artemis boot crash fix: plain-text Shift-JIS .iet (0x81 0x5B [lua]
   const { buildMergedArtemisPfsMap, extractPfsEntryBytes, writePfsArchive } = await import('./pfsArchive');
   const { injectArtemisLuaHookSafely, isArtemisPureReturnDataLua, patchArtemisPlainIetFontTags } = await import('./localeFixer');
 
-  assert.equal(CURRENT_ADV_PATCH_VERSION, 10);
+  assert.ok(CURRENT_ADV_PATCH_VERSION >= 10);
 
   // 1. Lua 5.1 return-safe hook injection & pure return-table detection
   assert.equal(isArtemisPureReturnDataLua('-- comment\nreturn {\n  "system/adv/var",\n}\n'), true);
@@ -11970,7 +11970,7 @@ test('v3.0.11 fixes: ADV DWM video capture, KiriKiri playvideo/title2 image fall
   const { patchAdvGame, needsAdvRepatch, ADV_BACKUP_DIR_NAME, CURRENT_ADV_PATCH_VERSION } = await import('./advParser');
   const { buildMergedArtemisPfsMap, extractPfsEntryBytes, writePfsArchive } = await import('./pfsArchive');
 
-  assert.equal(CURRENT_ADV_PATCH_VERSION, 10);
+  assert.ok(CURRENT_ADV_PATCH_VERSION >= 10);
 
   // ── 1. ADV remote streaming DWM-first CaptureBlt video capture ──
   const psScript = buildWindowsCapturePowerShellScript(['C:\\Game'], ['game'], 'Game', {
@@ -12511,6 +12511,221 @@ test('v3.0.11 Bug #5: RPG Maker MV/MZ SceneGlossary encyclopedia note tags, plug
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('v3.0.12 Artemis Start-Game crash fixes: variable font rejection, Shift-JIS 0x5C .ast safe decode, strict .ast text isolation, safe mw_name hook, and hardened .asb', async () => {
+  const { isVariableFontBuffer } = await import('./fontManager');
+  const { CURRENT_ADV_PATCH_VERSION, extractAdvEntries, patchAdvGame } = await import('./advParser');
+  const { buildArtemisQolLuaHook } = await import('./localeFixer');
+  const {
+    buildArtemisAsbBuffer,
+    parseArtemisAsb,
+    patchArtemisAsbFontAndScale,
+    processArtemisAsbBuffer,
+  } = await import('./artemisAsb');
+  const { writePfsArchive, inspectPfsArchive, extractPfsEntryBytes } = await import('./pfsArchive');
+
+  assert.ok(CURRENT_ADV_PATCH_VERSION >= 11, 'ADV patch version must be >= 11 so v10 Artemis games auto-upgrade');
+
+  // Helper to build minimal valid SFNT header with specified table tags
+  const makeFakeSfnt = (kind: 'ttf' | 'otf', tableTags: string[]): Buffer => {
+    const headerLen = 12 + tableTags.length * 16;
+    const buf = Buffer.alloc(headerLen + 32);
+    if (kind === 'ttf') {
+      buf.writeUInt32BE(0x00010000, 0);
+    } else {
+      buf.write('OTTO', 0, 'ascii');
+    }
+    buf.writeUInt16BE(tableTags.length, 4);
+    for (let i = 0; i < tableTags.length; i++) {
+      const off = 12 + i * 16;
+      buf.write(tableTags[i].padEnd(4, ' ').slice(0, 4), off, 'ascii');
+      buf.writeUInt32BE(headerLen, off + 8);
+      buf.writeUInt32BE(16, off + 12);
+    }
+    return buf;
+  };
+
+  // 1. Variable font detection (`fvar` SFNT table)
+  const varTtf = makeFakeSfnt('ttf', ['cmap', 'fvar', 'glyf', 'head']);
+  const staticTtf = makeFakeSfnt('ttf', ['cmap', 'glyf', 'head']);
+  const staticOtf = makeFakeSfnt('otf', ['CFF ', 'cmap', 'head']);
+  assert.equal(isVariableFontBuffer(varTtf), true, 'TTF with fvar table MUST be rejected as a variable font');
+  assert.equal(isVariableFontBuffer(staticTtf), false, 'Static TTF without fvar MUST be accepted');
+  assert.equal(isVariableFontBuffer(staticOtf), false, 'Static OTF without fvar MUST be accepted');
+
+  // 2. Runtime Lua hook `ft_wrap_name_fn` must NEVER mutate internal chara/voice lookup keys (`a.name`, `a[1]`, bare 1st string `a`)
+  const hookLua = buildArtemisQolLuaHook({
+    enableCgUnlock: false,
+    nameGlossary: { エリザ: '伊莉莎' },
+    fontScalePct: 120,
+  });
+  assert.equal(hookLua.includes('a.name = ft_tr_name'), false, 'Hook must NEVER mutate a.name (internal chara/voice lookup key)');
+  assert.equal(hookLua.includes('a = ft_tr_name(a)'), false, 'Hook must NEVER mutate bare 1st-arg string a');
+  assert.ok(hookLua.includes('a[2] = ft_tr_name(a[2])'), 'Hook still translates explicit display field a[2]');
+  assert.ok(hookLua.includes('a.disp = ft_tr_name(a.disp)'), 'Hook still translates explicit display field a.disp');
+
+  // 3. Hardened `.asb`: embedded Shift-JIS `[lua]` 0x5C ダメ文字 decode, single-line `[print]`, and strict `size` scaling
+  // Build raw Shift-JIS binary ASB with `[lua script="local s = \"機能\\\""]` (where `能` = 0x94 0x5C followed by escaped 0x5C)
+  const sjisLuaCode = Buffer.concat([
+    Buffer.from('local s = "', 'ascii'),
+    Buffer.from([0x8b, 0x40, 0x94, 0x5c, 0x5c]), // 機能\ (Shift-JIS 0x5C ダメ文字 double-backslash!)
+    Buffer.from('"', 'ascii'),
+  ]);
+  const pushU32 = (n: number) => {
+    const b = Buffer.allocUnsafe(4);
+    b.writeUInt32LE(n, 0);
+    return b;
+  };
+  const pushRawStr = (raw: Buffer) => Buffer.concat([pushU32(raw.length), raw, Buffer.from([0])]);
+  const rawSjisAsb = Buffer.concat([
+    Buffer.from([0x41, 0x53, 0x42, 0x00, 0x00]),
+    pushU32(1),
+    pushU32(0), // command
+    pushRawStr(Buffer.from('lua', 'ascii')),
+    pushU32(1), // line
+    pushU32(1), // attrCount
+    pushRawStr(Buffer.from('script', 'ascii')),
+    pushRawStr(sjisLuaCode),
+  ]);
+  const parsedSjisAsb = parseArtemisAsb(rawSjisAsb);
+  assert.ok(parsedSjisAsb && parsedSjisAsb.items[0].kind === 'command');
+  assert.equal(
+    parsedSjisAsb.items[0].attrs[0][1],
+    'local s = "機能"',
+    'Shift-JIS 0x5C ダメ文字 inside ASB [lua script] MUST decode cleanly without trailing backslash!',
+  );
+
+  // Single `[print]` must never receive raw `\n`; `[mw size="24"]` must NOT be scaled while `[font size="24"]` IS scaled
+  const asbSample = buildArtemisAsbBuffer([
+    { kind: 'command', name: 'mw', lineNumber: 1, attrs: [['size', '24']] },
+    { kind: 'command', name: 'font', lineNumber: 2, attrs: [['size', '24']] },
+    { kind: 'command', name: 'print', lineNumber: 3, attrs: [['data', '「おはよう」']] },
+  ]);
+  const asbPatched = processArtemisAsbBuffer(asbSample, 'patch', {
+    '「おはよう」': '「早安\n歡迎回來」',
+  });
+  const parsedPatchedAsb = parseArtemisAsb(asbPatched.patchedBuffer)!;
+  const printItem = parsedPatchedAsb.items[2];
+  assert.ok(printItem.kind === 'command');
+  assert.equal(
+    printItem.attrs[0][1].includes('\n'),
+    false,
+    'Single [print data] must flatten stray newlines instead of injecting raw \\n',
+  );
+  const scaledAsb = patchArtemisAsbFontAndScale(asbSample, { fontScalePct: 125 });
+  const parsedScaledAsb = parseArtemisAsb(scaledAsb.buffer)!;
+  assert.equal(
+    parsedScaledAsb.items[0].kind === 'command' ? parsedScaledAsb.items[0].attrs[0][1] : '',
+    '24',
+    '[mw size="24"] (non-font command bare size) must NOT be altered!',
+  );
+  assert.equal(
+    parsedScaledAsb.items[1].kind === 'command' ? parsedScaledAsb.items[1].attrs[0][1] : '',
+    '30',
+    '[font size="24"] MUST scale to 30 at 125%',
+  );
+
+  // 4. End-to-end Artemis PFS patch: Shift-JIS 0x5C `.ast` + non-text command preservation + variable-font & format-mismatch guard
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-artemis-v11-'));
+  const gameDir = path.join(tmpRoot, 'PRISON_ACADEMIA');
+  const fontFixtureDir = path.join(tmpRoot, 'fonts_cache');
+  fs.mkdirSync(gameDir, { recursive: true });
+  fs.mkdirSync(fontFixtureDir, { recursive: true });
+  try {
+    // Build a Shift-JIS `.ast` containing:
+    // - Non-text commands with Japanese attrs (`{"fga", chara="エリザ", pose="制服"}`) that MUST stay untranslated
+    // - `text = { vo = { {"vo", ch="エリザ"} }, ja = { { name = {"エリザ"}, "クソ\\" } } }` with Shift-JIS `ソ` (0x83 0x5C) ダメ文字!
+    const sjisAstBuf = Buffer.concat([
+      Buffer.from('astver = 2.0\nast = {\n  block_00001 = {\n    {"fga", chara="', 'ascii'),
+      Buffer.from([0x83, 0x47, 0x83, 0x8a, 0x83, 0x55]), // エリザ
+      Buffer.from('", pose="', 'ascii'),
+      Buffer.from([0x90, 0xa7, 0x95, 0x9e]), // 制服
+      Buffer.from('"},\n    text = {\n      vo = {\n        {"vo", ch="', 'ascii'),
+      Buffer.from([0x83, 0x47, 0x83, 0x8a, 0x83, 0x55]), // エリザ
+      Buffer.from('"},\n      },\n      ja = {\n        {\n          name = {"', 'ascii'),
+      Buffer.from([0x83, 0x47, 0x83, 0x8a, 0x83, 0x55]), // エリザ
+      Buffer.from('"},\n          "', 'ascii'),
+      Buffer.from([0x83, 0x4e, 0x83, 0x5c, 0x5c]), // クソ\ (Shift-JIS 0x5C ダメ文字!)
+      Buffer.from('",\n          {"rt2"},\n        },\n      },\n    },\n  },\n}\n', 'ascii'),
+    ]);
+
+    const origFontTtf = makeFakeSfnt('ttf', ['cmap', 'glyf', 'head']);
+    const origFontOtf = makeFakeSfnt('otf', ['CFF ', 'cmap', 'head']);
+    writePfsArchive(
+      path.join(gameDir, 'root.pfs'),
+      [
+        { name: 'system.ini', data: Buffer.from('[WINDOWS]\r\nCHARSET = SJIS\r\n', 'ascii') },
+        { name: 'system/adv/mw.lua', data: Buffer.from('local size = 24\nfunction mw_name(a) return a end\n', 'utf8') },
+        { name: 'font/main.ttf', data: origFontTtf },
+        { name: 'font/sub.otf', data: origFontOtf },
+        { name: 'script/01_01.ast', data: sjisAstBuf },
+      ],
+      'pf8',
+    );
+
+    const extracted = extractAdvEntries(gameDir).map((e) => e.text);
+    assert.ok(extracted.includes('クソ'), 'Must extract Shift-JIS 0x5C dialogue cleanly as クソ without trailing \\');
+    assert.equal(extracted.includes('制服'), false, 'Non-text command pose="制服" MUST NOT be extracted!');
+
+    // Passing a VARIABLE font must NOT replace any bundled font!
+    const varFontPath = path.join(fontFixtureDir, 'var_tc.ttf');
+    fs.writeFileSync(varFontPath, varTtf);
+    const patchResVar = patchAdvGame(
+      gameDir,
+      {
+        クソ: '可惡',
+        制服: '不該被翻',
+        エリザ: '伊莉莎',
+      },
+      {
+        createBackup: true,
+        applyLocaleFix: true,
+        fontScalePct: 125,
+        tcFontPath: varFontPath,
+        glossary: { エリザ: '伊莉莎' },
+      },
+    );
+    assert.equal(patchResVar.artemis_fonts_replaced ?? 0, 0, 'Variable font MUST NOT be injected into Artemis!');
+    assert.ok(patchResVar.patch_pfs);
+
+    const pfsInfo = inspectPfsArchive(path.join(gameDir, patchResVar.patch_pfs!));
+    const astEntry = pfsInfo.entries.find((e) => e.name.toLowerCase() === 'script/01_01.ast');
+    assert.ok(astEntry);
+    const patchedAst = extractPfsEntryBytes(path.join(gameDir, patchResVar.patch_pfs!), astEntry!, pfsInfo.xorKey)!.toString('utf8');
+    assert.ok(patchedAst.includes('"可惡"'), 'Shift-JIS 0x5C dialogue MUST translate cleanly to valid Lua string');
+    assert.equal(patchedAst.includes('クソ\\'), false, 'No dangling Shift-JIS 0x5C backslash may remain');
+    assert.ok(patchedAst.includes('pose="制服"'), 'Non-text fga pose="制服" MUST stay untouched');
+    assert.ok(patchedAst.includes('chara="エリザ"'), 'Non-text fga chara="エリザ" MUST stay untouched');
+    assert.ok(patchedAst.includes('ch="エリザ"'), 'vo sub-table ch="エリザ" inside text = { vo = {...} } MUST stay untouched');
+    assert.ok(patchedAst.includes('name = {"エリザ", "伊莉莎"}'), 'Speaker name table preserves ID [1] and adds display [2]');
+
+    // `system/adv/mw.lua` must NOT have bare `local size = 24` scaled to 30
+    const mwEntry = pfsInfo.entries.find((e) => e.name.toLowerCase() === 'system/adv/mw.lua');
+    assert.ok(mwEntry);
+    const patchedMw = extractPfsEntryBytes(path.join(gameDir, patchResVar.patch_pfs!), mwEntry!, pfsInfo.xorKey)!.toString('utf8');
+    assert.ok(patchedMw.includes('local size = 24'), 'Executable .lua logic variable `local size = 24` MUST NOT be altered!');
+
+    // Now pass a STATIC TTF -> must replace ONLY `.ttf` (NOT `.otf`!)
+    const staticFontPath = path.join(fontFixtureDir, 'static_tc.ttf');
+    fs.writeFileSync(staticFontPath, staticTtf);
+    const patchResStatic = patchAdvGame(
+      gameDir,
+      { クソ: '可惡', エリザ: '伊莉莎' },
+      { createBackup: true, applyLocaleFix: true, tcFontPath: staticFontPath },
+    );
+    assert.equal(patchResStatic.artemis_fonts_replaced, 1, 'Static TTF must replace ONLY .ttf slot, never stuffing TTF into .otf');
+    const pfsInfo2 = inspectPfsArchive(path.join(gameDir, patchResStatic.patch_pfs!));
+    assert.ok(pfsInfo2.entries.some((e) => e.name.toLowerCase() === 'font/main.ttf'));
+    assert.equal(
+      pfsInfo2.entries.some((e) => e.name.toLowerCase() === 'font/sub.otf'),
+      false,
+      'Static TTF must NOT overwrite font/sub.otf',
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 
 
 

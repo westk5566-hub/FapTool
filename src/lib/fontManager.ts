@@ -100,14 +100,100 @@ export function detectFontBufferKind(buf: Buffer): 'ttf' | 'otf' | 'ttc' | 'woff
   return 'unknown';
 }
 
-const NOTO_SANS_TC_TTF_URL =
-  'https://github.com/google/fonts/raw/main/ofl/notosanstc/NotoSansTC%5Bwght%5D.ttf';
+/**
+ * Returns true if an SFNT (`.ttf` / `.otf`) font buffer is an OpenType Variable Font
+ * (contains an `fvar` table). Legacy 2015–2018 FreeType/GDI game engines (such as Artemis Engine)
+ * can crash when rasterizing variable font glyphs on first dialogue render, so ADV font replacement
+ * must strictly use static (non-variable) fonts.
+ */
+export function isVariableFontBuffer(buf: Buffer): boolean {
+  if (!buf || buf.length < 12) return false;
+  const kind = detectFontBufferKind(buf);
+  if (kind !== 'ttf' && kind !== 'otf') return false;
+  const numTables = buf.readUInt16BE(4);
+  if (numTables === 0 || numTables > 256) return false;
+  const tableDirEnd = 12 + numTables * 16;
+  if (tableDirEnd > buf.length) return false;
+  for (let i = 0; i < numTables; i++) {
+    const recOff = 12 + i * 16;
+    if (
+      buf[recOff] === 0x66 && // 'f'
+      buf[recOff + 1] === 0x76 && // 'v'
+      buf[recOff + 2] === 0x61 && // 'a'
+      buf[recOff + 3] === 0x72 // 'r'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
- * Resolves a Traditional Chinese `.ttf` / `.otf` font file for ADV engines (Artemis bundled font
- * replacement). Prefers a genuine TrueType `.ttf` when available (for maximum compatibility with
- * 2015–2018 Windows Artemis TrueType loaders), then falls back cleanly to cached Noto Sans TC or
- * Windows Traditional Chinese TrueType fonts (`kaiu.ttf`).
+ * Unpacks a standalone static `.ttf` buffer from a TrueType Collection (`.ttc` / `'ttcf'`),
+ * allowing Windows built-in `msjh.ttc` (Microsoft JhengHei) to be used directly offline.
+ */
+export function extractStandaloneTtfFromTtc(buf: Buffer, fontIndex = 0): Buffer | null {
+  if (!buf || buf.length < 16 || buf.subarray(0, 4).toString('ascii') !== 'ttcf') return null;
+  const numFonts = buf.readUInt32BE(8);
+  if (numFonts === 0) return null;
+  const idx = Math.min(Math.max(0, fontIndex), numFonts - 1);
+  const offsetPos = 12 + idx * 4;
+  if (offsetPos + 4 > buf.length) return null;
+  const fontOffset = buf.readUInt32BE(offsetPos);
+  if (fontOffset + 12 > buf.length) return null;
+  const numTables = buf.readUInt16BE(fontOffset + 4);
+  if (numTables === 0 || numTables > 256 || fontOffset + 12 + numTables * 16 > buf.length) return null;
+
+  const tables: Array<{ tag: Buffer; checkSum: number; origOffset: number; length: number; paddedLength: number }> = [];
+  let totalDataBytes = 0;
+  for (let i = 0; i < numTables; i++) {
+    const recPos = fontOffset + 12 + i * 16;
+    const tag = buf.subarray(recPos, recPos + 4);
+    const checkSum = buf.readUInt32BE(recPos + 4);
+    const origOffset = buf.readUInt32BE(recPos + 8);
+    const length = buf.readUInt32BE(recPos + 12);
+    if (origOffset + length > buf.length) return null;
+    const paddedLength = (length + 3) & ~3;
+    tables.push({ tag, checkSum, origOffset, length, paddedLength });
+    totalDataBytes += paddedLength;
+  }
+
+  const headerSize = 12 + numTables * 16;
+  const out = Buffer.alloc(headerSize + totalDataBytes);
+  buf.copy(out, 0, fontOffset, fontOffset + 12);
+  let writeCursor = headerSize;
+  for (let i = 0; i < tables.length; i++) {
+    const t = tables[i];
+    const recOut = 12 + i * 16;
+    t.tag.copy(out, recOut);
+    out.writeUInt32BE(t.checkSum, recOut + 4);
+    out.writeUInt32BE(writeCursor, recOut + 8);
+    out.writeUInt32BE(t.length, recOut + 12);
+    if (t.length > 0) buf.copy(out, writeCursor, t.origOffset, t.origOffset + t.length);
+    writeCursor += t.paddedLength;
+  }
+  return out;
+}
+
+// MUST point to the STATIC TrueType Regular build — NEVER `NotoSansTC[wght].ttf` (Variable Font)!
+const NOTO_SANS_TC_STATIC_TTF_URL =
+  'https://github.com/google/fonts/raw/main/ofl/notosanstc/static/NotoSansTC-Regular.ttf';
+
+function isStaticTtfFile(filePath: string): boolean {
+  try {
+    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return false;
+    if (fs.statSync(filePath).size < 100_000) return false;
+    const buf = fs.readFileSync(filePath);
+    return detectFontBufferKind(buf) === 'ttf' && !isVariableFontBuffer(buf);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves a STATIC (non-variable) Traditional Chinese `.ttf` / `.otf` font file for ADV engines
+ * (Artemis bundled font replacement). Strictly rejects OpenType Variable Fonts (`fvar`) which crash
+ * legacy 2015–2018 Windows Artemis FreeType font rasterizers upon entering ADV dialogue mode.
  */
 export async function resolveTcFontForAdv(
   assetsDir: string,
@@ -115,7 +201,17 @@ export async function resolveTcFontForAdv(
 ): Promise<string | undefined> {
   if (customFontPath.trim()) {
     const p = path.resolve(customFontPath.trim());
-    if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+    try {
+      if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+        const buf = fs.readFileSync(p);
+        const kind = detectFontBufferKind(buf);
+        if ((kind === 'ttf' || kind === 'otf') && !isVariableFontBuffer(buf)) {
+          return p;
+        }
+      }
+    } catch {
+      // fall through
+    }
   }
 
   const cacheDir = path.join(assetsDir, 'fonts');
@@ -125,41 +221,56 @@ export async function resolveTcFontForAdv(
     // ignore
   }
 
-  // 1. Prefer cached or system TrueType `.ttf` first (avoids stuffing CFF `OTTO` into `.ttf` slots)
+  // 1. Prefer cached STATIC TrueType `.ttf` — auto-evict any stale variable font downloaded by v3.0.11!
   const cachedTtf = path.join(cacheDir, 'NotoSansTC-Regular.ttf');
-  if (fs.existsSync(cachedTtf) && fs.statSync(cachedTtf).size > 100_000) {
+  if (fs.existsSync(cachedTtf)) {
+    if (isStaticTtfFile(cachedTtf)) {
+      return cachedTtf;
+    }
     try {
-      const fd = fs.openSync(cachedTtf, 'r');
-      const head = Buffer.alloc(16);
-      fs.readSync(fd, head, 0, 16, 0);
-      fs.closeSync(fd);
-      if (detectFontBufferKind(head) === 'ttf') return cachedTtf;
+      fs.unlinkSync(cachedTtf);
     } catch {
-      // ignore
+      // ignore eviction error
     }
   }
 
+  // 2. Offline native Windows Microsoft JhengHei (`msjh.ttc`) unpacked to static `.ttf`
+  const cachedMsjh = path.join(cacheDir, 'msjh-static.ttf');
+  if (isStaticTtfFile(cachedMsjh)) {
+    return cachedMsjh;
+  }
+
   const winRoot = process.env.WINDIR || 'C:\\Windows';
+  const msjhTtcPath = path.join(winRoot, 'Fonts', 'msjh.ttc');
+  try {
+    if (fs.existsSync(msjhTtcPath) && fs.statSync(msjhTtcPath).isFile()) {
+      const ttcBuf = fs.readFileSync(msjhTtcPath);
+      const unpacked = extractStandaloneTtfFromTtc(ttcBuf, 0);
+      if (unpacked && unpacked.length > 100_000 && detectFontBufferKind(unpacked) === 'ttf' && !isVariableFontBuffer(unpacked)) {
+        const tmp = `${cachedMsjh}.tmp.${process.pid}.${Date.now()}`;
+        fs.writeFileSync(tmp, unpacked);
+        fs.renameSync(tmp, cachedMsjh);
+        return cachedMsjh;
+      }
+    }
+  } catch {
+    // fall through
+  }
+
   const localTtfCandidates = [
     path.join(winRoot, 'Fonts', 'NotoSansTC-Regular.ttf'),
     '/usr/share/fonts/truetype/noto/NotoSansTC-Regular.ttf',
   ];
   for (const cand of localTtfCandidates) {
-    try {
-      if (fs.existsSync(cand) && fs.statSync(cand).isFile() && fs.statSync(cand).size > 100_000) {
-        return cand;
-      }
-    } catch {
-      // try next
-    }
+    if (isStaticTtfFile(cand)) return cand;
   }
 
-  // Try fetching genuine TrueType Noto Sans TC once (fast timeout)
+  // 3. Fetch genuine STATIC TrueType Noto Sans TC once (fast timeout, strictly non-variable)
   try {
-    const resp = await fetch(NOTO_SANS_TC_TTF_URL, { redirect: 'follow', signal: AbortSignal.timeout(20_000) });
+    const resp = await fetch(NOTO_SANS_TC_STATIC_TTF_URL, { redirect: 'follow', signal: AbortSignal.timeout(20_000) });
     if (resp.ok) {
       const buf = Buffer.from(await resp.arrayBuffer());
-      if (buf.length > 100_000 && detectFontBufferKind(buf) === 'ttf') {
+      if (buf.length > 100_000 && detectFontBufferKind(buf) === 'ttf' && !isVariableFontBuffer(buf)) {
         const tmp = `${cachedTtf}.tmp.${process.pid}.${Date.now()}`;
         fs.writeFileSync(tmp, buf);
         fs.renameSync(tmp, cachedTtf);
@@ -167,19 +278,16 @@ export async function resolveTcFontForAdv(
       }
     }
   } catch {
-    // fall through to existing OTF or system TTF
+    // fall through to offline static TTF or OTF
   }
 
-  // Offline / fallback: Windows built-in Traditional Chinese TrueType (`kaiu.ttf`) before OTF
+  // 4. Offline Windows built-in static Traditional Chinese TrueType (`kaiu.ttf`)
   const kaiuPath = path.join(winRoot, 'Fonts', 'kaiu.ttf');
-  try {
-    if (fs.existsSync(kaiuPath) && fs.statSync(kaiuPath).isFile() && fs.statSync(kaiuPath).size > 100_000) {
-      return kaiuPath;
-    }
-  } catch {
-    // ignore
+  if (isStaticTtfFile(kaiuPath)) {
+    return kaiuPath;
   }
 
+  // 5. Fallback to static OpenType `.otf` (used ONLY for `.otf` slots, never stuffed into `.ttf`)
   try {
     return await ensureNotoSansTc(assetsDir, customFontPath);
   } catch {
@@ -190,7 +298,8 @@ export async function resolveTcFontForAdv(
     for (const cand of otfCandidates) {
       try {
         if (fs.existsSync(cand) && fs.statSync(cand).isFile() && fs.statSync(cand).size > 100_000) {
-          return cand;
+          const buf = fs.readFileSync(cand);
+          if (detectFontBufferKind(buf) === 'otf' && !isVariableFontBuffer(buf)) return cand;
         }
       } catch {
         // try next
