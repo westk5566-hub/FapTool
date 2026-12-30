@@ -13,13 +13,18 @@ import {
 import { isR18Text } from './prompts';
 import {
   extractRpgmExtraDocEntries,
+  hasColonScriptDirective,
   hasExtraDocsBackup,
+  isColonDirectiveLine,
+  isColonEndLine,
+  isColonScriptStartLine,
   isDangerousKeyName,
   isLikelyJsCodeString,
   isSafeExtraTextValue,
   isSafeTextKeyName,
   patchRpgmExtraDocs,
   restoreRpgmExtraDocs,
+  sanitizeColonDirectiveLines,
 } from './rpgmExtraDocs';
 
 export const DB_ARRAY_FILES = new Set([
@@ -254,6 +259,8 @@ export function shouldTranslate(text: unknown): text is string {
   if (typeof text !== 'string') return false;
   const stripped = text.trim();
   if (!stripped) return false;
+  // Never translate colon-tag scenario/event script directives (e.g. `:script`, `:end`, `:bg`, `:chara`)
+  if (isColonDirectiveLine(stripped) || hasColonScriptDirective(text)) return false;
   if (!HAS_TRANSLATABLE_CHAR.test(stripped)) return false;
   // Never translate raw JSON objects/arrays stored in database or event fields by RPG Maker plugins
   if (
@@ -340,6 +347,7 @@ function visitPluginCommandArgs(
 
 function visitEventList(commands: unknown, visitor: Visitor): void {
   if (!Array.isArray(commands)) return;
+  let inColonScriptBlock = false;
   for (const cmd of commands) {
     if (!cmd || typeof cmd !== 'object') continue;
     const rec = cmd as Record<string, unknown>;
@@ -347,15 +355,40 @@ function visitEventList(commands: unknown, visitor: Visitor): void {
     const params = rec.parameters;
     if (!Array.isArray(params)) continue;
 
+    // Reset `:script`..`:end` tracking when leaving Show Text (101/401) or Scrolling Text (105/405) sequences
+    if (code !== 101 && code !== 401 && code !== 105 && code !== 405) {
+      inColonScriptBlock = false;
+    }
+
     // 101: Show Text header (MZ stores speakerName in params[4])
     if (code === 101 && params.length >= 5 && shouldTranslate(params[4])) {
       const newVal = visitor(params[4], 'ui');
       if (newVal !== null) params[4] = newVal;
-    } else if ((code === 401 || code === 405) && params.length >= 1 && shouldTranslate(params[0])) {
-      // 401: Show Text, 405: Show Scrolling Text
-      const cat: EntryCategory = isR18Text(params[0]) ? 'r18' : 'dialogue';
-      const newVal = visitor(params[0], cat, true);
-      if (newVal !== null) params[0] = newVal;
+    } else if ((code === 401 || code === 405) && params.length >= 1 && typeof params[0] === 'string') {
+      const rawLine = params[0];
+      const trimmedLine = rawLine.trim();
+      // Preserve `:script` / `:eval` / `:js` ... `:end` blocks verbatim across consecutive 401/405 lines
+      if (inColonScriptBlock) {
+        if (isColonEndLine(trimmedLine)) {
+          inColonScriptBlock = false;
+        }
+        continue;
+      }
+      if (isColonScriptStartLine(trimmedLine)) {
+        if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/]|$)/i.test(trimmedLine)) {
+          inColonScriptBlock = true;
+        }
+        continue;
+      }
+      if (isColonDirectiveLine(trimmedLine) || hasColonScriptDirective(rawLine)) {
+        continue;
+      }
+      if (shouldTranslate(rawLine)) {
+        // 401: Show Text, 405: Show Scrolling Text
+        const cat: EntryCategory = isR18Text(rawLine) ? 'r18' : 'dialogue';
+        const newVal = visitor(rawLine, cat, true);
+        if (newVal !== null) params[0] = newVal;
+      }
     } else if (code === 102 && params.length >= 1 && Array.isArray(params[0])) {
       // 102: Show Choices
       const choices = params[0] as unknown[];
@@ -1042,6 +1075,9 @@ export function patchGame(
           if (allowWrap && wrapWidth > 0) {
             translated = wrapRpgmText(translated, wrapWidth);
           }
+          if (allowWrap && !text.trimStart().startsWith(':')) {
+            translated = sanitizeColonDirectiveLines(translated);
+          }
           fileReplaced++;
           return translated;
         }
@@ -1087,4 +1123,211 @@ export function patchGame(
     files_modified: filesModified,
     strings_replaced: stringsReplaced,
   };
+}
+
+/**
+ * Self-heals an already-patched standard RPG Maker MV/MZ `data/*.json` file (such as `Map*.json`,
+ * `CommonEvents.json`, `Troops.json`, or DB files) against its pristine `<webRoot>/data_backup/` copy:
+ * - Restores any `401`/`405` event line (or `102`/`357`/DB string) whose original was a `:tag`
+ *   directive or inside a `:script`..`:end` block verbatim (fixes `スクリプトが :endタグ で閉じられていません。`).
+ * - Converts any rogue leading ASCII `:` injected on a non-directive translated line to full-width `：`.
+ * Returns true if the file on disk was repaired.
+ */
+export function healMutatedRpgmJsonIfNeeded(webRoot: string, absJsonPath: string): boolean {
+  try {
+    const normWeb = path.resolve(webRoot);
+    const resolved = path.resolve(absJsonPath);
+    if (!resolved.startsWith(normWeb + path.sep)) return false;
+
+    const dataDir = path.dirname(resolved);
+    const baseName = path.basename(resolved);
+    const isStandardTarget =
+      DB_ARRAY_FILES.has(baseName) ||
+      baseName === 'CommonEvents.json' ||
+      baseName === 'Troops.json' ||
+      (baseName.startsWith('Map') && baseName !== 'MapInfos.json' && baseName.endsWith('.json'));
+    if (!isStandardTarget) return false;
+
+    const bakPath = path.join(path.dirname(dataDir), `${path.basename(dataDir)}_backup`, baseName);
+    if (!fs.existsSync(bakPath) || !fs.statSync(bakPath).isFile()) return false;
+
+    const orig = readJsonFile(bakPath);
+    const cur = readJsonFile(resolved);
+    let healed = false;
+
+    const healArgTree = (oNode: unknown, cNode: unknown, depth = 0): void => {
+      if (depth > 8 || !oNode || !cNode || typeof oNode !== 'object' || typeof cNode !== 'object') return;
+      if (Array.isArray(oNode) && Array.isArray(cNode)) {
+        const len = Math.min(oNode.length, cNode.length);
+        for (let i = 0; i < len; i++) {
+          if (typeof oNode[i] === 'string') {
+            if ((isColonDirectiveLine(oNode[i]) || hasColonScriptDirective(oNode[i])) && cNode[i] !== oNode[i]) {
+              cNode[i] = oNode[i];
+              healed = true;
+            }
+          } else {
+            healArgTree(oNode[i], cNode[i], depth + 1);
+          }
+        }
+        return;
+      }
+      if (!Array.isArray(oNode) && !Array.isArray(cNode)) {
+        const oRec = oNode as Record<string, unknown>;
+        const cRec = cNode as Record<string, unknown>;
+        for (const k of Object.keys(oRec)) {
+          if (!(k in cRec)) continue;
+          const oVal = oRec[k];
+          if (typeof oVal === 'string') {
+            if ((isColonDirectiveLine(oVal) || hasColonScriptDirective(oVal)) && cRec[k] !== oVal) {
+              cRec[k] = oVal;
+              healed = true;
+            }
+          } else {
+            healArgTree(oVal, cRec[k], depth + 1);
+          }
+        }
+      }
+    };
+
+    const healEventList = (oList: unknown, cList: unknown): void => {
+      if (!Array.isArray(oList) || !Array.isArray(cList)) return;
+      const len = Math.min(oList.length, cList.length);
+      let inOrigColonScript = false;
+      for (let i = 0; i < len; i++) {
+        const oCmd = oList[i] as Record<string, unknown> | null;
+        const cCmd = cList[i] as Record<string, unknown> | null;
+        if (!oCmd || !cCmd || typeof oCmd !== 'object' || typeof cCmd !== 'object') continue;
+        const code = oCmd.code;
+        if (code !== 101 && code !== 401 && code !== 105 && code !== 405) {
+          inOrigColonScript = false;
+        }
+        if (cCmd.code !== code) continue;
+        const oParams = oCmd.parameters;
+        const cParams = cCmd.parameters;
+        if (!Array.isArray(oParams) || !Array.isArray(cParams)) continue;
+
+        if ((code === 401 || code === 405) && typeof oParams[0] === 'string') {
+          const oText = oParams[0];
+          const oTrim = oText.trim();
+          const cText = cParams[0];
+          if (inOrigColonScript) {
+            if (isColonEndLine(oTrim)) inOrigColonScript = false;
+            if (cText !== oText) {
+              cParams[0] = oText;
+              healed = true;
+            }
+            continue;
+          }
+          if (isColonScriptStartLine(oTrim)) {
+            if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/]|$)/i.test(oTrim)) {
+              inOrigColonScript = true;
+            }
+            if (cText !== oText) {
+              cParams[0] = oText;
+              healed = true;
+            }
+            continue;
+          }
+          if (isColonDirectiveLine(oTrim) || hasColonScriptDirective(oText)) {
+            if (cText !== oText) {
+              cParams[0] = oText;
+              healed = true;
+            }
+            continue;
+          }
+          if (typeof cText === 'string' && cText !== oText && !oTrim.startsWith(':')) {
+            const fixed = sanitizeColonDirectiveLines(cText);
+            if (fixed !== cText) {
+              cParams[0] = fixed;
+              healed = true;
+            }
+          }
+        } else if (code === 102 && Array.isArray(oParams[0]) && Array.isArray(cParams[0])) {
+          const oChoices = oParams[0] as unknown[];
+          const cChoices = cParams[0] as unknown[];
+          for (let j = 0; j < Math.min(oChoices.length, cChoices.length); j++) {
+            const oc = oChoices[j];
+            if (typeof oc === 'string' && (isColonDirectiveLine(oc) || hasColonScriptDirective(oc)) && cChoices[j] !== oc) {
+              cChoices[j] = oc;
+              healed = true;
+            }
+          }
+        } else if (code === 357 && oParams.length >= 4 && cParams.length >= 4) {
+          healArgTree(oParams[3], cParams[3], 0);
+        }
+      }
+    };
+
+    if (baseName === 'CommonEvents.json' && Array.isArray(orig) && Array.isArray(cur)) {
+      for (let i = 0; i < Math.min(orig.length, cur.length); i++) {
+        if (orig[i] && cur[i]) {
+          healEventList((orig[i] as Record<string, unknown>).list, (cur[i] as Record<string, unknown>).list);
+        }
+      }
+    } else if (baseName === 'Troops.json' && Array.isArray(orig) && Array.isArray(cur)) {
+      for (let i = 0; i < Math.min(orig.length, cur.length); i++) {
+        const oPages = (orig[i] as Record<string, unknown> | null)?.pages;
+        const cPages = (cur[i] as Record<string, unknown> | null)?.pages;
+        if (Array.isArray(oPages) && Array.isArray(cPages)) {
+          for (let p = 0; p < Math.min(oPages.length, cPages.length); p++) {
+            healEventList((oPages[p] as Record<string, unknown> | null)?.list, (cPages[p] as Record<string, unknown> | null)?.list);
+          }
+        }
+      }
+    } else if (baseName.startsWith('Map') && orig && cur && typeof orig === 'object' && typeof cur === 'object') {
+      const oMap = orig as Record<string, unknown>;
+      const cMap = cur as Record<string, unknown>;
+      if (typeof oMap.note === 'string' && hasColonScriptDirective(oMap.note) && cMap.note !== oMap.note) {
+        cMap.note = oMap.note;
+        healed = true;
+      }
+      const oEvents = oMap.events;
+      const cEvents = cMap.events;
+      if (Array.isArray(oEvents) && Array.isArray(cEvents)) {
+        for (let i = 0; i < Math.min(oEvents.length, cEvents.length); i++) {
+          const oe = oEvents[i] as Record<string, unknown> | null;
+          const ce = cEvents[i] as Record<string, unknown> | null;
+          if (!oe || !ce) continue;
+          if (typeof oe.note === 'string' && hasColonScriptDirective(oe.note) && ce.note !== oe.note) {
+            ce.note = oe.note;
+            healed = true;
+          }
+          const oPages = oe.pages;
+          const cPages = ce.pages;
+          if (Array.isArray(oPages) && Array.isArray(cPages)) {
+            for (let p = 0; p < Math.min(oPages.length, cPages.length); p++) {
+              healEventList((oPages[p] as Record<string, unknown> | null)?.list, (cPages[p] as Record<string, unknown> | null)?.list);
+            }
+          }
+        }
+      }
+    } else if (DB_ARRAY_FILES.has(baseName) && Array.isArray(orig) && Array.isArray(cur)) {
+      for (let i = 0; i < Math.min(orig.length, cur.length); i++) {
+        const oObj = orig[i] as Record<string, unknown> | null;
+        const cObj = cur[i] as Record<string, unknown> | null;
+        if (!oObj || !cObj) continue;
+        if (typeof oObj.note === 'string' && hasColonScriptDirective(oObj.note) && cObj.note !== oObj.note) {
+          cObj.note = oObj.note;
+          healed = true;
+        }
+        for (const field of DB_TEXT_FIELDS) {
+          const oVal = oObj[field];
+          if (typeof oVal === 'string' && (isColonDirectiveLine(oVal) || hasColonScriptDirective(oVal)) && cObj[field] !== oVal) {
+            cObj[field] = oVal;
+            healed = true;
+          }
+        }
+      }
+    }
+
+    if (!healed) return false;
+    const serialized = JSON.stringify(cur);
+    JSON.parse(serialized);
+    const tmpPath = `${resolved}.heal.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpPath, serialized, 'utf8');
+    fs.renameSync(tmpPath, resolved);
+    return true;
+  } catch {
+    return false;
+  }
 }

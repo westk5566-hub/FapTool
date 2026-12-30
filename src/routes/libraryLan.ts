@@ -40,7 +40,7 @@ import {
   healMutatedExtraTxtIfNeeded,
   listPatchedUtf8ExtraDocs,
 } from '../lib/rpgmExtraDocs';
-import { detectRpgmEngine, findDataDir, hasBackupDir } from '../lib/rpgmParser';
+import { detectRpgmEngine, findDataDir, hasBackupDir, healMutatedRpgmJsonIfNeeded } from '../lib/rpgmParser';
 import {
   backupUniversalSaves,
   deleteSaveSlot,
@@ -1010,10 +1010,12 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
       res.setHeader('Cache-Control', 'no-store');
     } else if (/\.json$/i.test(relRaw)) {
       try {
+        healMutatedRpgmJsonIfNeeded(normalizedRoot, target);
         healMutatedExtraJsonIfNeeded(normalizedRoot, target);
       } catch {
         // Non-fatal
       }
+      res.setHeader('Cache-Control', 'no-store');
     }
 
     if (/^js\/plugins\/.+\.js$/i.test(relRaw)) {

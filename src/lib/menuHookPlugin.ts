@@ -17,6 +17,8 @@ import path from 'node:path';
 import { renderAntiWatermarkRuntimeSnippet } from './antiWatermark';
 import { upsertFapToolPlugin } from './pluginsConfig';
 import {
+  hasColonScriptDirective,
+  isColonDirectiveLine,
   isLikelyJsCodeString,
   listPatchedUtf8ExtraDocs,
   renderExternMessageRuntimeGuardSnippet,
@@ -43,6 +45,7 @@ export function buildMenuHookDictionary(
     const trimmedDst = dst.trim();
     if (trimmedSrc.length < 2 || trimmedSrc.length > 4000) return;
     if (!HAS_JP_CHAR_RE.test(trimmedSrc)) return;
+    if (isColonDirectiveLine(trimmedSrc) || hasColonScriptDirective(trimmedSrc)) return;
     if (isLikelyJsCodeString(trimmedSrc)) return;
     const strippedCodes = trimmedSrc.replace(/\\[A-Za-z]+(?:\[[^\]]*\])?/g, '');
     if (/https?:\/\/|\.(?:png|jpe?g|webp|gif|ogg|m4a|wav|mp3|json|js|css|ttf|otf|woff2?)$/i.test(strippedCodes)) {
@@ -174,6 +177,7 @@ const MENU_HOOK_TEMPLATE = `//==================================================
 
     function translateSingleLine(text) {
         if (typeof text !== "string" || !text) return text;
+        if (/^\\s*:[A-Za-z_][A-Za-z0-9_-]*(?:[\\s:;=(/]|$)/.test(text)) return text;
         if (!HAS_JP.test(text)) return text;
 
         var direct = lookupExact(text);
@@ -228,6 +232,7 @@ const MENU_HOOK_TEMPLATE = `//==================================================
             if (!text) return "";
         }
         if (!HAS_JP.test(text)) return text;
+        if (/(?:^|[\\s\\r\\n]):(?:script|eval|js|end)(?:[\\s:;=(/]|$)/i.test(text)) return text;
 
         var norm = text.indexOf("\\r\\n") !== -1 ? text.replace(/\\r\\n/g, "\\n") : text;
         var direct = translateSingleLine(norm);

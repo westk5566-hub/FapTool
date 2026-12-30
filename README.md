@@ -1,4 +1,4 @@
-# FapTool v3.0.12
+# FapTool v3.0.13
 
 專為 **RPG Maker MV / MZ**、**WOLF RPG** 與 **ADV 視覺小說／拔作（KiriKiri / XP3、Artemis / PFS、TyranoScript、Ren'Py）** 打造的繁體中文 AI 翻譯工作台、安全外掛與跨裝置遠端遊玩工具（Windows x64 免安裝隨身版）。
 
@@ -6,7 +6,7 @@
 
 ## 快速開始（Windows 免安裝版）
 
-1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.12-win-x64-portable.zip`**。
+1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.13-win-x64-portable.zip`**。
 2. 解壓至任意資料夾（例如 `D:\Tools\FapTool\`），雙擊 **`FapTool.exe`** 啟動。
 3. 所有設定、API Key 與翻譯快取皆保存在同目錄 `./data/`，不寫入系統登錄檔。
 
@@ -35,6 +35,7 @@
 
 ## 更新重點
 
+- **v3.0.13**：徹底修復 **RPG Maker MV/MZ 劇情插件遊玩時跳出 `スクリプトが :endタグ で閉じられていません。` 警告錯誤**：① **全面保護冒號指令與 `:script ... :end` 腳本區塊**：在標準事件指令（`Map*.json`／`CommonEvents.json`／`Troops.json` 跨頁連續 `401`/`405` 顯示文字、`102` 選項、`357` 插件參數與 `note` 備註）、外部 `.txt`／`.csv`／自訂 `.json` 劇本檔與執行期 `FapTool_MenuTranslate.js` 全面排除 `:script`／`:eval`／`:js`～`:end` 區塊及所有 `:tag` 指令行（不再誤將 `:end` 或腳本內日文送出翻譯），同時自動將譯文中意外出現在句首的半形 `:` 轉為全形 `：` 防止誤觸發未閉合指令；② **已寫回遊戲免重翻即時自癒**：新增 `data/*.json`（對照 `data_backup/`）與外部 `.txt`／`.csv`／自訂 `.json`（對照 `faptool_extra_backup/`）網頁啟動即時自癒，更新後重新整理遊戲即可自動還原先前被誤譯的 `:script`／`:end` 標籤並保留原有中文對話翻譯。
 - **v3.0.12**：徹底修復 **Artemis Engine（如《PRISON_ACADEMIA／監獄アカデミア》）可進入主選單但點「開始遊戲」立即閃退**與 **RPG Maker MV/MZ `DRS_AllDataExtractor.js` 網頁啟動 `SyntaxError: Unexpected end of JSON input`**兩項關鍵問題：① **Artemis 開始遊戲閃退根治（補丁版本升級至 v11）**：杜絕下載／寫入 OpenType 可變字型（`NotoSansTC[wght].ttf` 含 `fvar` 表，會在 2015–2018 舊版 Artemis 進入第一句對話渲染字形時閃退），改為優先離線解包 Windows 原生靜態正黑體（`msjh.ttc` → 靜態 `.ttf`）或下載靜態 `NotoSansTC-Regular.ttf` 並嚴格驗證 `.ttf`/`.otf` 格式一致且自動清理舊版可變字型快取；修正 Shift-JIS `.ast` 劇情腳本寫回未經 `0x5C`「ダメ文字」安全解碼導致進入第一章即觸發 Lua 字串語法錯誤問題；嚴格限制 `.ast` 僅翻譯明確對話／選項／人名區塊，杜絕誤譯 `fg`／`vo`／`chara`／`pose` 等日文內部指令參數；修正執行期 `mw_name`／`tag.name` 掛鉤誤覆寫 `a.name`／第一參數角色語音查詢鍵導致 `csv` 查表 `nil` 崩潰問題；並強化 `.asb` 內嵌 Shift-JIS `[lua]` 解碼、移除單段 `[print]` 殘留換行與限制 `.lua`／`.asb` 僅縮放明確字體大小屬性；② **RPG Maker MV/MZ 瀏覽器 `fs.readFileSync` 真實同步載入**：升級 `__r18_save_sync.js` 內建 `require('fs')` 墊片為同源同步 XHR 讀取並回傳支援 `.toString('utf8')` 的類 Node `Buffer` 物件與安全 JSON 回退，徹底解決 `DRS_AllDataExtractor.js` 啟動報 `Unexpected end of JSON input`。
 - **v3.0.11**：全面修復五項重大問題：① **所有 ADV 遊戲動畫／影片場景畫面全黑但文字正常**（Windows 遠端串流全面升級為 `PerMonitorAwareV2`＋未遮蔽視窗優先採用 DWM 合成 `CopyFromScreen(SourceCopy | CaptureBlt)` 擷取 DirectShow／EVR／VMR／D3D 影片層與透明對話框，並自動偵測／復原黑背景動畫幀；同步修正 KiriKiri `Override.tjs` 誤攔無參數 `[playvideo]` 導致本機過場動畫全黑問題）；② **Artemis Engine（如《PRISON_ACADEMIA》）啟動畫面全黑完全無反應**（新增 Shift-JIS `0x5C`「ダメ文字」安全解碼器避免轉碼 UTF-8 後產生 `"機能\"` 未閉合字串語法錯誤；移除會將角色 `0` 覆蓋為無效按鍵且干擾 C++ 協程的 `e:tag{"keyconfig"}` 與 `_G.e.tag` 攔截；嚴格禁止覆寫 `"gothic"`／`"mincho"` 邏輯字體鍵名與將 CFF `.otf` 硬塞進 `.ttf` 字型檔，自動清理舊版殘留散裝字型檔，並升級 Lua 頂層 `return` 詞法分析與補丁版本至 v10）；③ **KiriKiri2（如 Lilith `LPK-30011`）啟動 `first.ks:272` `[image]` 找不到 `title2` 擴展名錯誤**（阻擋 `F8` 誤改標題圖變數並於 `Override.tjs` 內建純 TJS2 `[image]`／`[pimage]` 缺檔自動回退保護）；④ **RPG Maker MV/MZ 網頁／遠端遊玩載入 NW.js 插件（如 `DRS_AllDataExtractor.js`）跳出 `ReferenceError: require is not defined`**（於瀏覽器橋接層最頂端注入與 `Utils.isNwjs()` 完全相容的 `require`／`process` 瀏覽器安全墊片）；⑤ **RPG Maker MV/MZ 圖鑑／用語辭典／選單頁面未提取翻譯文本（如《操心的魔導具》`SceneGlossary.js` 人物介紹與 `収集率 016 %`）**（新增資料庫與地圖 `note` 備註欄安全標籤解析與無損寫回，支援 `<SGDescription:...>／<SGDescription2:...>／<SGCategory:...>` 與各類圖鑑／任務／簡介冒號及成對區塊標籤，嚴格排除立繪／開關／腳本並自動保護 `>` 分隔符；同步擴充 `js/plugins.js` 與 `.format()` 選單參數掃描，並於 `FapTool_MenuTranslate.js` 新增 `%1`～`%9` 動態格式樣板與數字標籤執行期翻譯）。
 - **v3.0.10**：緊急修復 **Artemis Engine（如《PRISON_ACADEMIA／監獄アカデミア》）在 `CHARSET = UTF-8` 模式下因純文字 `.iet` 啟動腳本仍為 Shift-JIS 而導致黑畫面印出 Lua 原始碼無法開機**問題：全面將封包內所有純文字 `.iet`（如 `system/first.iet`／`main.iet`）、`.ast`、`.art`、`.ipt`、`.ini`、`.tbl`、`.csv`、`.txt` 與二進位 `.asb` 無損轉碼為無 BOM UTF-8（徹底杜絕 Shift-JIS `ー`＝`0x81 0x5B` 被誤判為 `[` 吞掉 `[lua]...[/lua]` 標籤）；嚴格跳過 `.lub` Lua 位元組碼與二進位資產；縮小 Lua 字體縮放範圍避免誤改 `system/adv/*.lua` 邏輯變數，並改為在頂層 `return` 前安全注入 Lua 5.1 外掛；升級補丁版本號至 v9，重新「寫回遊戲」或「免轉區啟動」即可自動修復。

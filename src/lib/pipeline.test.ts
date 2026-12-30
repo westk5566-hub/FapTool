@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.12 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.13 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.12');
-  assert.equal(APP_VERSION, '3.0.12');
+  assert.equal(pkg.version, '3.0.13');
+  assert.equal(APP_VERSION, '3.0.13');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.12/m, 'README.md must include a v3.0.12 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.12-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.13/m, 'README.md must include a v3.0.13 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.13-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -12726,14 +12726,248 @@ test('v3.0.12 Artemis Start-Game crash fixes: variable font rejection, Shift-JIS
   }
 });
 
+test('v3.0.13 RPG Maker :script / :end colon-directive protection & automatic self-healing (Map/CommonEvents, .txt, .csv, custom .json, MenuHook)', async () => {
+  const {
+    extractEntries,
+    healMutatedRpgmJsonIfNeeded,
+    patchGame,
+    shouldTranslate,
+  } = await import('./rpgmParser');
+  const {
+    healMutatedExtraCsvIfNeeded,
+    healMutatedExtraJsonIfNeeded,
+    healMutatedExtraTxtIfNeeded,
+    isColonDirectiveLine,
+    hasColonScriptDirective,
+  } = await import('./rpgmExtraDocs');
+  const { buildMenuHookDictionary } = await import('./menuHookPlugin');
 
+  // 1. Direct predicate checks: colon directives and :script/:end MUST NEVER be translated, while normal CJK prose with colons stays translatable
+  assert.equal(shouldTranslate(':script'), false);
+  assert.equal(shouldTranslate(':end'), false);
+  assert.equal(shouldTranslate(':end // 終了'), false);
+  assert.equal(shouldTranslate(':chara エルフ 笑顔'), false);
+  assert.equal(shouldTranslate(':script\nconst x = "エルフ";\n:end'), false);
+  assert.equal(shouldTranslate('年齢 : 24'), true);
+  assert.equal(shouldTranslate('身体能力 : C+'), true);
+  assert.equal(shouldTranslate('「こんにちは：おはよう」'), true);
+  assert.equal(isColonDirectiveLine(':bg town_day'), true);
+  assert.equal(hasColonScriptDirective('foo :script bar() :end'), true);
 
+  // Runtime menu hook dictionary must also reject colon directives
+  const hookDict = buildMenuHookDictionary({
+    ':chara エルフ 笑顔': '：角色 精靈 笑容',
+    ':end // 終了': '：結束 // 結束',
+    '街の広場': '城鎮廣場',
+  });
+  assert.equal(hookDict[':chara エルフ 笑顔'], undefined);
+  assert.equal(hookDict[':end // 終了'], undefined);
+  assert.equal(hookDict['街の広場'], '城鎮廣場');
 
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-colon-script-'));
+  try {
+    const dataDir = path.join(tmpRoot, 'data');
+    const scenarioDir = path.join(tmpRoot, 'scenario');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(scenarioDir, { recursive: true });
 
+    fs.writeFileSync(
+      path.join(dataDir, 'System.json'),
+      JSON.stringify({ gameTitle: 'エルフの街', terms: { basic: [], commands: [], params: [], messages: {} } }),
+      'utf8',
+    );
 
+    // Map001.json with a multi-box 101/401 `:script` .. `:end` block (split across two Show Text boxes!) + `:chara` + normal dialogue
+    const mapData = {
+      displayName: '街の広場',
+      note: '',
+      events: [
+        null,
+        {
+          id: 1,
+          name: 'EV001',
+          note: '',
+          pages: [
+            {
+              list: [
+                { code: 101, indent: 0, parameters: ['', 0, 0, 2] },
+                { code: 401, indent: 0, parameters: [':script'] },
+                { code: 401, indent: 0, parameters: ['showStand("エルフ");'] },
+                { code: 401, indent: 0, parameters: ['// 日本語コメント'] },
+                { code: 101, indent: 0, parameters: ['', 0, 0, 2] },
+                { code: 401, indent: 0, parameters: ['applyFlag("町イベント");'] },
+                { code: 401, indent: 0, parameters: [':end'] },
+                { code: 101, indent: 0, parameters: ['', 0, 0, 2] },
+                { code: 401, indent: 0, parameters: [':chara エルフ 笑顔'] },
+                { code: 401, indent: 0, parameters: ['ようこそ、エルフの街へ！'] },
+                { code: 401, indent: 0, parameters: ['……静かな朝ね。'] },
+                { code: 0, indent: 0, parameters: [] },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const mapPath = path.join(dataDir, 'Map001.json');
+    fs.writeFileSync(mapPath, JSON.stringify(mapData), 'utf8');
 
+    // External `.txt` scenario with `:script ... :end` and `:chara` / `:bg`
+    const txtPath = path.join(scenarioDir, 'town_event.txt');
+    const origTxt = [
+      ':bg 街_昼',
+      ':chara エルフ 笑顔',
+      ':script',
+      '  const target = "エルフ";',
+      '  runEvent("開始処理");',
+      ':end // スクリプト終了',
+      'こんにちは、旅人さん。',
+      'さあ、中へどうぞ。',
+    ].join('\n');
+    fs.writeFileSync(txtPath, origTxt, 'utf8');
 
+    // External `.csv` scenario with `:script ... :end` rows
+    const csvPath = path.join(dataDir, 'ScenarioScript.csv');
+    const origCsv = [
+      'id,text',
+      ':script,',
+      'runCheck("エルフ"),',
+      ':end,',
+      'MSG_01,街へようこそ！',
+    ].join('\n');
+    fs.writeFileSync(csvPath, origCsv, 'utf8');
 
+    // Custom `.json` scenario with string array containing `:script ... :end`
+    const customJsonPath = path.join(dataDir, 'ScenarioLines.json');
+    const origCustomJson = {
+      lines: [
+        ':script',
+        'runScript("エルフ");',
+        ':end',
+        ':chara エルフ',
+        'お待たせしました。',
+      ],
+    };
+    fs.writeFileSync(customJsonPath, JSON.stringify(origCustomJson, null, 2), 'utf8');
 
+    // 2. Extraction MUST skip `:script`, `:end`, JS inside `:script..:end`, and `:chara`/`:bg`, while extracting real dialogue
+    const extracted = extractEntries(tmpRoot).map((e) => e.text);
+    assert.equal(extracted.includes(':script'), false);
+    assert.equal(extracted.includes(':end'), false);
+    assert.equal(extracted.includes(':end // スクリプト終了'), false);
+    assert.equal(extracted.includes(':chara エルフ 笑顔'), false);
+    assert.equal(extracted.includes(':bg 街_昼'), false);
+    assert.equal(extracted.includes('showStand("エルフ");'), false);
+    assert.equal(extracted.includes('applyFlag("町イベント");'), false);
+    assert.equal(extracted.includes('runEvent("開始処理");'), false);
+    assert.equal(extracted.includes('runCheck("エルフ")'), false);
+    assert.equal(extracted.includes('runScript("エルフ");'), false);
+    assert.ok(extracted.includes('ようこそ、エルフの街へ！'));
+    assert.ok(extracted.includes('こんにちは、旅人さん。'));
+    assert.ok(extracted.includes('街へようこそ！'));
+    assert.ok(extracted.includes('お待たせしました。'));
 
+    // 3. Patching MUST preserve all `:script ... :end` blocks & sanitize AI-hallucinated leading ASCII `:`
+    patchGame(
+      tmpRoot,
+      {
+        ':script': '：腳本',
+        ':end': '：結束',
+        ':end // スクリプト終了': '：結束 // 腳本結束',
+        ':chara エルフ 笑顔': '：角色 精靈 笑容',
+        'showStand("エルフ");': '顯示立繪("精靈");',
+        'ようこそ、エルフの街へ！': '歡迎來到精靈之鎮！',
+        '……静かな朝ね。': ':真是安靜的早晨呢。',
+        'こんにちは、旅人さん。': '你好，旅人先生。',
+        'さあ、中へどうぞ。': ':請往裡面走。',
+        '街へようこそ！': ':歡迎來到城鎮！',
+        'お待たせしました。': ':讓您久等了。',
+      },
+      { createBackup: true, wrapWidth: 24 },
+    );
 
+    const patchedMap = JSON.parse(fs.readFileSync(mapPath, 'utf8'));
+    const patchedList = patchedMap.events[1].pages[0].list;
+    assert.equal(patchedList[1].parameters[0], ':script');
+    assert.equal(patchedList[2].parameters[0], 'showStand("エルフ");');
+    assert.equal(patchedList[5].parameters[0], 'applyFlag("町イベント");');
+    assert.equal(patchedList[6].parameters[0], ':end');
+    assert.equal(patchedList[8].parameters[0], ':chara エルフ 笑顔');
+    assert.equal(patchedList[9].parameters[0], '歡迎來到精靈之鎮！');
+    assert.equal(patchedList[10].parameters[0], '：真是安靜的早晨呢。', 'Leading ASCII `:` on translated 401 line must become full-width `：`');
+
+    const patchedTxt = fs.readFileSync(txtPath, 'utf8');
+    assert.ok(patchedTxt.includes(':bg 街_昼'));
+    assert.ok(patchedTxt.includes(':script\n  const target = "エルフ";\n  runEvent("開始処理");\n:end // スクリプト終了'));
+    assert.ok(patchedTxt.includes('你好，旅人先生。'));
+    assert.ok(patchedTxt.includes('：請往裡面走。'), 'Leading ASCII `:` on translated .txt line must become full-width `：`');
+
+    const patchedCsv = fs.readFileSync(csvPath, 'utf8');
+    assert.ok(patchedCsv.includes(':script,'));
+    assert.ok(patchedCsv.includes('runCheck("エルフ"),'));
+    assert.ok(patchedCsv.includes(':end,'));
+    assert.ok(patchedCsv.includes('MSG_01,：歡迎來到城鎮！'));
+
+    const patchedCustomJson = JSON.parse(fs.readFileSync(customJsonPath, 'utf8'));
+    assert.deepEqual(patchedCustomJson.lines, [
+      ':script',
+      'runScript("エルフ");',
+      ':end',
+      ':chara エルフ',
+      '：讓您久等了。',
+    ]);
+
+    // 4. Simulate ALREADY-BROKEN legacy v3.0.12 files on disk (where `:end` was translated to `：結束`) -> self-healers MUST fix them while preserving valid translations!
+    patchedList[6].parameters[0] = '：結束';
+    patchedList[2].parameters[0] = '顯示立繪("精靈");';
+    patchedList[10].parameters[0] = ':壞掉的冒號';
+    fs.writeFileSync(mapPath, JSON.stringify(patchedMap), 'utf8');
+    assert.equal(healMutatedRpgmJsonIfNeeded(tmpRoot, mapPath), true);
+    const healedMap = JSON.parse(fs.readFileSync(mapPath, 'utf8'));
+    const healedList = healedMap.events[1].pages[0].list;
+    assert.equal(healedList[6].parameters[0], ':end', 'healMutatedRpgmJsonIfNeeded must restore :end in Map001.json');
+    assert.equal(healedList[2].parameters[0], 'showStand("エルフ");', 'healMutatedRpgmJsonIfNeeded must restore JS inside :script..:end');
+    assert.equal(healedList[9].parameters[0], '歡迎來到精靈之鎮！', 'Valid dialogue translation must be preserved');
+    assert.equal(healedList[10].parameters[0], '：壞掉的冒號', 'Rogue leading ASCII `:` must be converted to `：`');
+    assert.equal(healMutatedRpgmJsonIfNeeded(tmpRoot, mapPath), false, 'Second self-heal pass must be idempotent no-op');
+
+    // Simulate broken `.txt` where `:end // スクリプト終了` was mutated
+    fs.writeFileSync(
+      txtPath,
+      patchedTxt.replace(':end // スクリプト終了', '：結束 // 腳本結束').replace('  runEvent("開始処理");', '  執行("開始");'),
+      'utf8',
+    );
+    assert.equal(healMutatedExtraTxtIfNeeded(tmpRoot, txtPath), true);
+    const healedTxt = fs.readFileSync(txtPath, 'utf8');
+    assert.ok(healedTxt.includes(':end // スクリプト終了'));
+    assert.ok(healedTxt.includes('  runEvent("開始処理");'));
+    assert.ok(healedTxt.includes('你好，旅人先生。'));
+    assert.equal(healMutatedExtraTxtIfNeeded(tmpRoot, txtPath), false);
+
+    // Simulate broken `.csv` where `:end,` was mutated
+    fs.writeFileSync(csvPath, patchedCsv.replace(':end,', '：結束,'), 'utf8');
+    assert.equal(healMutatedExtraCsvIfNeeded(tmpRoot, csvPath), true);
+    const healedCsv = fs.readFileSync(csvPath, 'utf8');
+    assert.ok(healedCsv.includes(':end,'));
+    assert.ok(healedCsv.includes('MSG_01,：歡迎來到城鎮！'));
+    assert.equal(healMutatedExtraCsvIfNeeded(tmpRoot, csvPath), false);
+
+    // Simulate broken custom `.json` where `:end` was mutated
+    fs.writeFileSync(
+      customJsonPath,
+      JSON.stringify({ lines: [':script', '已損壞', '：結束', ':chara エルフ', '：讓您久等了。'] }, null, 2),
+      'utf8',
+    );
+    assert.equal(healMutatedExtraJsonIfNeeded(tmpRoot, customJsonPath), true);
+    const healedCustomJson = JSON.parse(fs.readFileSync(customJsonPath, 'utf8'));
+    assert.deepEqual(healedCustomJson.lines, [
+      ':script',
+      'runScript("エルフ");',
+      ':end',
+      ':chara エルフ',
+      '：讓您久等了。',
+    ]);
+    assert.equal(healMutatedExtraJsonIfNeeded(tmpRoot, customJsonPath), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
