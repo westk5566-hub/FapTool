@@ -101,10 +101,10 @@ export interface ExtraDocEntry {
   category: 'ui' | 'dialogue' | 'r18';
 }
 
-export const COLON_DIRECTIVE_LINE_RE = /^:[A-Za-z_][A-Za-z0-9_-]*(?:[\s:;=(/]|$)/;
-export const COLON_SCRIPT_START_RE = /^:(?:script|eval|js)(?:[\s:;=(/]|$)/i;
-export const COLON_END_TAG_RE = /^:end(?:[\s:;=(/]|$)/i;
-export const HAS_COLON_SCRIPT_TAG_RE = /(?:^|[\s\r\n]):(?:script|eval|js|end)(?:[\s:;=(/]|$)/i;
+export const COLON_DIRECTIVE_LINE_RE = /^:[A-Za-z_][A-Za-z0-9_-]*(?:[\s:;=(/\[]|$)/;
+export const COLON_SCRIPT_START_RE = /^:(?:script|eval|js)(?:[\s:;=(/\[]|$)/i;
+export const COLON_END_TAG_RE = /^:end(?:[\s:;=(/\[]|$)/i;
+export const HAS_COLON_SCRIPT_TAG_RE = /(?:^|[\s\r\n]):(?:script|eval|js|end)(?:[\s:;=(/\[]|$)/i;
 
 export function isColonDirectiveLine(val: string): boolean {
   return COLON_DIRECTIVE_LINE_RE.test(val.trim());
@@ -120,6 +120,11 @@ export function isColonEndLine(val: string): boolean {
 
 export function hasColonScriptDirective(val: string): boolean {
   return HAS_COLON_SCRIPT_TAG_RE.test(val);
+}
+
+export function hasAnyColonDirectiveLine(val: string): boolean {
+  if (!val || !val.includes(':')) return false;
+  return /(?:^|\r?\n)[ \t]*:[A-Za-z_][A-Za-z0-9_-]*(?:[\s:;=(/\[]|$)/.test(val);
 }
 
 export function sanitizeColonDirectiveLines(text: string): string {
@@ -368,14 +373,40 @@ export function serializeDelimitedTable(
   delimiter: ',' | '\t',
   eol: '\r\n' | '\n',
   trailingNewline: boolean,
-  options?: { externMessageSafe?: boolean; protectedRowIndices?: Set<number> },
+  options?: {
+    externMessageSafe?: boolean;
+    protectedRowIndices?: Set<number>;
+    protectedCells?: Set<string>;
+    backslashQuoteEscape?: boolean;
+  },
 ): string {
   const externSafe = Boolean(options?.externMessageSafe);
   const protectedRows = options?.protectedRowIndices;
-  const quoteCell = (val: string, isProtectedRow: boolean): string => {
-    if (isProtectedRow) {
+  const protectedCells = options?.protectedCells;
+  const useBsEscape = Boolean(options?.backslashQuoteEscape);
+
+  const escapeBackslashQuotes = (val: string): string => {
+    let escaped = '';
+    for (let i = 0; i < val.length; i++) {
+      if (val[i] === '"') {
+        let bs = 0;
+        for (let j = i - 1; j >= 0 && val[j] === '\\'; j--) bs++;
+        escaped += bs % 2 === 1 ? '"' : '\\"';
+      } else {
+        escaped += val[i];
+      }
+    }
+    if (escaped.endsWith('\\')) escaped += ' ';
+    return escaped;
+  };
+
+  const quoteCell = (val: string, isProtected: boolean): string => {
+    if (isProtected) {
       const mustQuote = val.includes(delimiter) || val.includes('\n') || val.includes('\r') || val.startsWith('"');
       if (!mustQuote) return val;
+      if (useBsEscape) {
+        return `"${escapeBackslashQuotes(val)}"`;
+      }
       return `"${val.replace(/"/g, '""')}"`;
     }
     const needsQuote = val.includes('"') || val.includes(delimiter) || val.includes('\n') || val.includes('\r');
@@ -398,8 +429,10 @@ export function serializeDelimitedTable(
   };
   const body = rows
     .map((r, rIdx) => {
-      const isProt = Boolean(protectedRows?.has(rIdx));
-      return r.map((cell) => quoteCell(cell, isProt)).join(delimiter);
+      const rowProt = Boolean(protectedRows?.has(rIdx));
+      return r
+        .map((cell, cIdx) => quoteCell(cell, rowProt || Boolean(protectedCells?.has(`${rIdx}:${cIdx}`))))
+        .join(delimiter);
     })
     .join(eol);
   return trailingNewline ? body + eol : body;
@@ -514,9 +547,26 @@ function getExtraBackupPath(webRoot: string, relPath: string): string {
   return path.join(path.resolve(webRoot), EXTRA_DOCS_BACKUP_DIR_NAME, relPath);
 }
 
+function resolveExistingExtraBackupPath(webRoot: string, relPath: string): string | null {
+  const normWeb = path.resolve(webRoot);
+  const primary = getExtraBackupPath(normWeb, relPath);
+  if (fs.existsSync(primary) && fs.statSync(primary).isFile()) {
+    return primary;
+  }
+  // Fallback: standard RPGM `backupDataDir()` copies the entire `data/` directory into `data_backup/`
+  const normRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (normRel.toLowerCase().startsWith('data/')) {
+    const dataBak = path.join(normWeb, 'data_backup', normRel.slice('data/'.length));
+    if (fs.existsSync(dataBak) && fs.statSync(dataBak).isFile()) {
+      return dataBak;
+    }
+  }
+  return null;
+}
+
 function readExtraDocSourceBuffer(webRoot: string, doc: ExtraDocFile): Buffer {
-  const bakPath = getExtraBackupPath(webRoot, doc.relPath);
-  if (fs.existsSync(bakPath) && fs.statSync(bakPath).isFile()) {
+  const bakPath = resolveExistingExtraBackupPath(webRoot, doc.relPath);
+  if (bakPath) {
     return fs.readFileSync(bakPath);
   }
   return fs.readFileSync(doc.absPath);
@@ -574,7 +624,7 @@ function visitCustomJsonNode(
           continue;
         }
         if (isColonScriptStartLine(elTrim)) {
-          if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/]|$)/i.test(elTrim)) {
+          if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(elTrim)) {
             inColonScriptBlock = true;
           }
           continue;
@@ -784,25 +834,68 @@ function visitCsvDocument(
   const startRow = hasHeader ? 1 : 0;
   const origRowsSnapshot = rows.map((r) => r.slice());
   let changed = false;
-  let inColonScriptBlock = false;
+  let inRowColonScriptBlock = false;
   const protectedRowIndices = new Set<number>();
+  const protectedCells = new Set<string>();
+
+  const visitMultiLineColonCell = (
+    rawCell: string,
+  ): { nextCell: string; cellChanged: boolean } => {
+    const cellEol = rawCell.includes('\r\n') ? '\r\n' : '\n';
+    const subLines = rawCell.split(/\r?\n/);
+    let inSubScript = false;
+    let subChanged = false;
+    for (let li = 0; li < subLines.length; li++) {
+      const subLine = subLines[li];
+      const subTrim = subLine.trim();
+      if (!subTrim) continue;
+      if (inSubScript) {
+        if (isColonEndLine(subTrim)) inSubScript = false;
+        continue;
+      }
+      if (isColonScriptStartLine(subTrim)) {
+        if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(subTrim)) {
+          inSubScript = true;
+        }
+        continue;
+      }
+      if (isColonDirectiveLine(subTrim) || subTrim.startsWith(':') || hasColonScriptDirective(subLine)) {
+        continue;
+      }
+      if (!isSafeExtraTextValue(subTrim)) continue;
+      const nextSub = visitor(subTrim, classifyExtraText(subTrim));
+      if (nextSub !== null && nextSub !== subTrim) {
+        const safeSub = sanitizeExtraCsvTranslatedCell(subTrim, nextSub, decoded.eol);
+        if (safeSub !== subTrim) {
+          const lead = subLine.slice(0, subLine.indexOf(subTrim));
+          const trail = subLine.slice(subLine.indexOf(subTrim) + subTrim.length);
+          subLines[li] = lead + safeSub + trail;
+          subChanged = true;
+        }
+      }
+    }
+    return { nextCell: subChanged ? subLines.join(cellEol) : rawCell, cellChanged: subChanged };
+  };
 
   for (let r = startRow; r < rows.length; r++) {
     const row = rows[r];
     if (!row || row.length === 0) continue;
-    // Skip comment lines, colon-tag script blocks (`:script` .. `:end`), and ExternMessage `[MessageID]` headers
+    // Skip comment lines, colon-tag script blocks (`:script` / `:script[immediate]` .. `:end`),
+    // continuation rows (empty col 0 with col 1 directive), and ExternMessage `[MessageID]` headers
     const firstTrim = (row[0] || '').trim();
-    if (inColonScriptBlock) {
+    const rowProbeTrim = firstTrim || (row[1] || '').trim();
+    if (inRowColonScriptBlock) {
       protectedRowIndices.add(r);
-      if (isColonEndLine(firstTrim)) {
-        inColonScriptBlock = false;
+      if (isColonEndLine(firstTrim) || (!firstTrim && isColonEndLine(rowProbeTrim))) {
+        inRowColonScriptBlock = false;
       }
       continue;
     }
-    if (isColonScriptStartLine(firstTrim)) {
+    if (isColonScriptStartLine(firstTrim) || (!firstTrim && isColonScriptStartLine(rowProbeTrim))) {
       protectedRowIndices.add(r);
-      if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/]|$)/i.test(firstTrim)) {
-        inColonScriptBlock = true;
+      const scriptLine = firstTrim || rowProbeTrim;
+      if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(scriptLine)) {
+        inRowColonScriptBlock = true;
       }
       continue;
     }
@@ -817,6 +910,7 @@ function visitCsvDocument(
       continue;
     }
 
+    let inColColonScript = false;
     for (let c = 0; c < row.length; c++) {
       const colHeader = headerRow[c] || '';
       if (colHeader && isDangerousKeyName(colHeader)) continue;
@@ -828,7 +922,39 @@ function visitCsvDocument(
         if (maxCols >= 2 && !(colHeader && isSafeTextKeyName(colHeader))) continue;
       }
       const val = row[c];
-      if (c === 0 && (val.trim().startsWith('[') || val.includes('['))) continue;
+      const valTrim = val.trim();
+      if (inColColonScript) {
+        protectedCells.add(`${r}:${c}`);
+        if (isColonEndLine(valTrim)) {
+          inColColonScript = false;
+        }
+        continue;
+      }
+      if (isColonScriptStartLine(valTrim) && !val.includes('\n') && !val.includes('\r')) {
+        protectedCells.add(`${r}:${c}`);
+        if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(valTrim)) {
+          inColColonScript = true;
+        }
+        continue;
+      }
+      if (c === 0 && (valTrim.startsWith('[') || val.includes('['))) continue;
+
+      // Multi-line ExternMessage CSV cell containing `:script`/`:script[immediate]`/`:end`/`:face[...]`/`:page`:
+      // translate ONLY non-directive dialogue lines outside `:script ... :end` and protect JS quotes!
+      if ((val.includes('\n') || val.includes('\r')) && (hasColonScriptDirective(val) || hasAnyColonDirectiveLine(val))) {
+        protectedCells.add(`${r}:${c}`);
+        const subRes = visitMultiLineColonCell(val);
+        if (subRes.cellChanged) {
+          row[c] = subRes.nextCell;
+          changed = true;
+        }
+        continue;
+      }
+
+      if (isColonDirectiveLine(valTrim) || hasColonScriptDirective(val)) {
+        protectedCells.add(`${r}:${c}`);
+        continue;
+      }
       if (!isSafeExtraTextValue(val)) continue;
       const next = visitor(val, classifyExtraText(val));
       if (next !== null && next !== val) {
@@ -850,6 +976,8 @@ function visitCsvDocument(
   let outStr = serializeDelimitedTable(rows, delimiter, decoded.eol, trailingNewline, {
     externMessageSafe: externSafeMode,
     protectedRowIndices,
+    protectedCells,
+    backslashQuoteEscape: usesBackslashEscape,
   });
 
   // Final ironclad verification for comma-delimited CSVs (e.g. ExternMessage.csv):
@@ -863,6 +991,8 @@ function visitCsvDocument(
         // Restore any row whose serialized form breaks ExternMessage parsing
         const safeRows = rows.map((row, idx) => {
           if (protectedRowIndices.has(idx)) return origRowsSnapshot[idx] || row;
+          const rowHasProtCell = row.some((_v, cIdx) => protectedCells.has(`${idx}:${cIdx}`));
+          if (rowHasProtCell) return origRowsSnapshot[idx] || row;
           const singleOut = serializeDelimitedTable([row], delimiter, decoded.eol, false, {
             externMessageSafe: true,
           });
@@ -875,6 +1005,8 @@ function visitCsvDocument(
         outStr = serializeDelimitedTable(safeRows, delimiter, decoded.eol, trailingNewline, {
           externMessageSafe: true,
           protectedRowIndices,
+          protectedCells,
+          backslashQuoteEscape: usesBackslashEscape,
         });
       }
     }
@@ -906,7 +1038,7 @@ function visitTxtDocument(
       continue;
     }
     if (isColonScriptStartLine(trimmed)) {
-      if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/]|$)/i.test(trimmed)) {
+      if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(trimmed)) {
         inColonScriptBlock = true;
       }
       continue;
@@ -971,8 +1103,8 @@ export function healMutatedExtraTxtIfNeeded(webRoot: string, absTxtPath: string)
     const resolved = path.resolve(absTxtPath);
     if (!resolved.startsWith(normWeb + path.sep)) return false;
     const relPath = path.relative(normWeb, resolved).replace(/\\/g, '/');
-    const bakPath = getExtraBackupPath(normWeb, relPath);
-    if (!fs.existsSync(bakPath) || !fs.statSync(bakPath).isFile()) return false;
+    const bakPath = resolveExistingExtraBackupPath(normWeb, relPath);
+    if (!bakPath) return false;
 
     const origDecoded = decodeExtraDocBuffer(fs.readFileSync(bakPath));
     const curDecoded = decodeExtraDocBuffer(fs.readFileSync(resolved));
@@ -996,7 +1128,7 @@ export function healMutatedExtraTxtIfNeeded(webRoot: string, absTxtPath: string)
           continue;
         }
         if (isColonScriptStartLine(oTrim)) {
-          if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/]|$)/i.test(oTrim)) {
+          if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oTrim)) {
             inOrigColonScript = true;
           }
           if (curLines[i] !== origLines[i]) {
@@ -1085,8 +1217,8 @@ export function healMutatedExtraCsvIfNeeded(webRoot: string, absCsvPath: string)
     const resolved = path.resolve(absCsvPath);
     if (!resolved.startsWith(normWeb + path.sep)) return false;
     const relPath = path.relative(normWeb, resolved).replace(/\\/g, '/');
-    const bakPath = getExtraBackupPath(normWeb, relPath);
-    if (!fs.existsSync(bakPath) || !fs.statSync(bakPath).isFile()) return false;
+    const bakPath = resolveExistingExtraBackupPath(normWeb, relPath);
+    if (!bakPath) return false;
 
     const origDecoded = decodeExtraDocBuffer(fs.readFileSync(bakPath));
     const curDecoded = decodeExtraDocBuffer(fs.readFileSync(resolved));
@@ -1109,6 +1241,46 @@ export function healMutatedExtraCsvIfNeeded(webRoot: string, absCsvPath: string)
     let healed = false;
     let outRows = curRows;
     const protectedRowIndices = new Set<number>();
+    const protectedCells = new Set<string>();
+
+    const healMultiLineColonCell = (origCell: string, curCell: string): string => {
+      const oLines = origCell.split(/\r?\n/);
+      const cLines = curCell.split(/\r?\n/);
+      const cellEol = origCell.includes('\r\n') ? '\r\n' : '\n';
+      if (oLines.length !== cLines.length) {
+        // Line count drifted inside a cell containing `:script`/`:end`: restore pristine backup cell verbatim
+        return origCell;
+      }
+      let inOrigSubScript = false;
+      let cellChanged = false;
+      for (let li = 0; li < oLines.length; li++) {
+        const oTrim = oLines[li].trim();
+        const isProtectedSub =
+          inOrigSubScript ||
+          isColonScriptStartLine(oTrim) ||
+          isColonDirectiveLine(oTrim) ||
+          oTrim.startsWith(':') ||
+          hasColonScriptDirective(oLines[li]);
+        if (inOrigSubScript) {
+          if (isColonEndLine(oTrim)) inOrigSubScript = false;
+        } else if (isColonScriptStartLine(oTrim) && !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oTrim)) {
+          inOrigSubScript = true;
+        }
+        if (isProtectedSub) {
+          if (cLines[li] !== oLines[li]) {
+            cLines[li] = oLines[li];
+            cellChanged = true;
+          }
+        } else if (cLines[li] !== oLines[li] && !oTrim.startsWith(':')) {
+          const fixedSub = sanitizeColonDirectiveLines(cLines[li]);
+          if (fixedSub !== cLines[li]) {
+            cLines[li] = fixedSub;
+            cellChanged = true;
+          }
+        }
+      }
+      return cellChanged ? cLines.join(cellEol) : curCell;
+    };
 
     if (origRows.length === curRows.length) {
       let inOrigColonScript = false;
@@ -1126,10 +1298,20 @@ export function healMutatedExtraCsvIfNeeded(webRoot: string, absCsvPath: string)
           continue;
         }
         const oFirstTrim = (oRow[0] || '').trim();
-        const rowIsColonScript = inOrigColonScript || isColonScriptStartLine(oFirstTrim) || oFirstTrim.startsWith(':');
+        const oProbeTrim = oFirstTrim || (oRow[1] || '').trim();
+        const rowIsColonScript =
+          inOrigColonScript ||
+          isColonScriptStartLine(oFirstTrim) ||
+          (!oFirstTrim && isColonScriptStartLine(oProbeTrim)) ||
+          oFirstTrim.startsWith(':');
         if (inOrigColonScript) {
-          if (isColonEndLine(oFirstTrim)) inOrigColonScript = false;
-        } else if (isColonScriptStartLine(oFirstTrim) && !/(?:^|[\s\r\n]):end(?:[\s:;=(/]|$)/i.test(oFirstTrim)) {
+          if (isColonEndLine(oFirstTrim) || (!oFirstTrim && isColonEndLine(oProbeTrim))) {
+            inOrigColonScript = false;
+          }
+        } else if (
+          (isColonScriptStartLine(oFirstTrim) && !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oFirstTrim)) ||
+          (!oFirstTrim && isColonScriptStartLine(oProbeTrim) && !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oProbeTrim))
+        ) {
           inOrigColonScript = true;
         }
         if (rowIsColonScript) {
@@ -1144,21 +1326,52 @@ export function healMutatedExtraCsvIfNeeded(webRoot: string, absCsvPath: string)
           cRow[0] = oRow[0];
           healed = true;
         }
+        let inOrigColScript = false;
         for (let c = 0; c < Math.min(oRow.length, cRow.length); c++) {
           const colHeader = headerRow[c] || '';
+          const oCell = oRow[c];
+          const oCellTrim = oCell.trim();
+          const isColScriptProtected =
+            inOrigColScript ||
+            (isColonScriptStartLine(oCellTrim) && !oCell.includes('\n') && !oCell.includes('\r'));
+          if (inOrigColScript) {
+            if (isColonEndLine(oCellTrim)) inOrigColScript = false;
+          } else if (
+            isColonScriptStartLine(oCellTrim) &&
+            !oCell.includes('\n') &&
+            !oCell.includes('\r') &&
+            !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oCellTrim)
+          ) {
+            inOrigColScript = true;
+          }
+
           if (
             (colHeader && isDangerousKeyName(colHeader)) ||
-            isColonDirectiveLine(oRow[c]) ||
-            hasColonScriptDirective(oRow[c])
+            isColScriptProtected ||
+            ((!oCell.includes('\n') && !oCell.includes('\r')) && (isColonDirectiveLine(oCellTrim) || hasColonScriptDirective(oCell)))
           ) {
-            if (cRow[c] !== oRow[c]) {
-              cRow[c] = oRow[c];
+            protectedCells.add(`${r}:${c}`);
+            if (cRow[c] !== oCell) {
+              cRow[c] = oCell;
               healed = true;
             }
             continue;
           }
-          if (cRow[c] !== oRow[c]) {
-            const fixed = sanitizeExtraCsvTranslatedCell(oRow[c], cRow[c], curDecoded.eol);
+
+          if ((oCell.includes('\n') || oCell.includes('\r')) && (hasColonScriptDirective(oCell) || hasAnyColonDirectiveLine(oCell))) {
+            protectedCells.add(`${r}:${c}`);
+            if (cRow[c] !== oCell) {
+              const healedCell = healMultiLineColonCell(oCell, cRow[c]);
+              if (healedCell !== cRow[c]) {
+                cRow[c] = healedCell;
+                healed = true;
+              }
+            }
+            continue;
+          }
+
+          if (cRow[c] !== oCell) {
+            const fixed = sanitizeExtraCsvTranslatedCell(oCell, cRow[c], curDecoded.eol);
             if (fixed !== cRow[c]) {
               cRow[c] = fixed;
               healed = true;
@@ -1168,7 +1381,8 @@ export function healMutatedExtraCsvIfNeeded(webRoot: string, absCsvPath: string)
       }
     } else if (delimiter === ',') {
       // Row count mismatch (e.g. broken quote/newline desync from an older patch):
-      // Re-align translated rows by col 0 ID onto pristine backup rows, keeping valid translations.
+      // Re-align translated rows by col 0 ID onto pristine backup rows, keeping valid translations
+      // while strictly preserving all `:script` / `:end` rows & cells verbatim.
       const curById = new Map<string, string[]>();
       for (const cr of curRows) {
         const id = (cr[0] || '').trim();
@@ -1176,17 +1390,74 @@ export function healMutatedExtraCsvIfNeeded(webRoot: string, absCsvPath: string)
           curById.set(id, cr);
         }
       }
+      let inOrigColonScript = false;
       outRows = origRows.map((oRow, idx) => {
         if (hasHeader && idx === 0) return oRow.slice();
-        const id = (oRow[0] || '').trim();
+        const oFirstTrim = (oRow[0] || '').trim();
+        const oProbeTrim = oFirstTrim || (oRow[1] || '').trim();
+        const rowIsColonScript =
+          inOrigColonScript ||
+          isColonScriptStartLine(oFirstTrim) ||
+          (!oFirstTrim && isColonScriptStartLine(oProbeTrim)) ||
+          oFirstTrim.startsWith(':');
+        if (inOrigColonScript) {
+          if (isColonEndLine(oFirstTrim) || (!oFirstTrim && isColonEndLine(oProbeTrim))) inOrigColonScript = false;
+        } else if (
+          (isColonScriptStartLine(oFirstTrim) && !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oFirstTrim)) ||
+          (!oFirstTrim && isColonScriptStartLine(oProbeTrim) && !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oProbeTrim))
+        ) {
+          inOrigColonScript = true;
+        }
+        if (rowIsColonScript) {
+          protectedRowIndices.add(idx);
+          return oRow.slice();
+        }
+        const id = oFirstTrim;
         const matched = id ? curById.get(id) : undefined;
-        if (!matched || matched.length !== oRow.length) return oRow.slice();
+        if (!matched || matched.length !== oRow.length) {
+          oRow.forEach((cell, cIdx) => {
+            if (hasColonScriptDirective(cell) || hasAnyColonDirectiveLine(cell)) {
+              protectedCells.add(`${idx}:${cIdx}`);
+            }
+          });
+          return oRow.slice();
+        }
         const merged = oRow.slice();
+        let inOrigColScript = false;
         for (let c = protectCol0 ? 1 : 0; c < oRow.length; c++) {
           const colHeader = headerRow[c] || '';
-          if (colHeader && isDangerousKeyName(colHeader)) continue;
-          if (matched[c] && matched[c] !== oRow[c]) {
-            merged[c] = sanitizeExtraCsvTranslatedCell(oRow[c], matched[c], curDecoded.eol);
+          const oCell = oRow[c];
+          const oCellTrim = oCell.trim();
+          const isColProt =
+            inOrigColScript ||
+            (isColonScriptStartLine(oCellTrim) && !oCell.includes('\n') && !oCell.includes('\r'));
+          if (inOrigColScript) {
+            if (isColonEndLine(oCellTrim)) inOrigColScript = false;
+          } else if (
+            isColonScriptStartLine(oCellTrim) &&
+            !oCell.includes('\n') &&
+            !oCell.includes('\r') &&
+            !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oCellTrim)
+          ) {
+            inOrigColScript = true;
+          }
+          if (
+            (colHeader && isDangerousKeyName(colHeader)) ||
+            isColProt ||
+            ((!oCell.includes('\n') && !oCell.includes('\r')) && (isColonDirectiveLine(oCellTrim) || hasColonScriptDirective(oCell)))
+          ) {
+            protectedCells.add(`${idx}:${c}`);
+            continue;
+          }
+          if ((oCell.includes('\n') || oCell.includes('\r')) && (hasColonScriptDirective(oCell) || hasAnyColonDirectiveLine(oCell))) {
+            protectedCells.add(`${idx}:${c}`);
+            if (matched[c] && matched[c] !== oCell) {
+              merged[c] = healMultiLineColonCell(oCell, matched[c]);
+            }
+            continue;
+          }
+          if (matched[c] && matched[c] !== oCell) {
+            merged[c] = sanitizeExtraCsvTranslatedCell(oCell, matched[c], curDecoded.eol);
           }
         }
         return merged;
@@ -1211,6 +1482,8 @@ export function healMutatedExtraCsvIfNeeded(webRoot: string, absCsvPath: string)
     const outStr = serializeDelimitedTable(outRows, delimiter, curDecoded.eol, trailingNewline, {
       externMessageSafe: delimiter === ',' && (isExternFile || maxCols >= 2),
       protectedRowIndices,
+      protectedCells,
+      backslashQuoteEscape: origUsesBs,
     });
     const outBuf = encodeExtraDocText(outStr, curDecoded.encoding, curDecoded.hasBom);
     const tmpPath = `${resolved}.heal.${process.pid}.${Date.now()}`;
@@ -1232,8 +1505,8 @@ export function healMutatedExtraJsonIfNeeded(webRoot: string, absJsonPath: strin
     const resolved = path.resolve(absJsonPath);
     if (!resolved.startsWith(normWeb + path.sep)) return false;
     const relPath = path.relative(normWeb, resolved).replace(/\\/g, '/');
-    const bakPath = getExtraBackupPath(normWeb, relPath);
-    if (!fs.existsSync(bakPath) || !fs.statSync(bakPath).isFile()) return false;
+    const bakPath = resolveExistingExtraBackupPath(normWeb, relPath);
+    if (!bakPath) return false;
 
     const orig = JSON.parse(decodeExtraDocBuffer(fs.readFileSync(bakPath)).text);
     const cur = JSON.parse(decodeExtraDocBuffer(fs.readFileSync(resolved)).text);
@@ -1256,7 +1529,7 @@ export function healMutatedExtraJsonIfNeeded(webRoot: string, absJsonPath: strin
               hasColonScriptDirective(oEl);
             if (inOrigColonScript) {
               if (isColonEndLine(oTrim)) inOrigColonScript = false;
-            } else if (isColonScriptStartLine(oTrim) && !/(?:^|[\s\r\n]):end(?:[\s:;=(/]|$)/i.test(oTrim)) {
+            } else if (isColonScriptStartLine(oTrim) && !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oTrim)) {
               inOrigColonScript = true;
             }
             if (isProtected) {
@@ -1373,6 +1646,12 @@ export function renderExternMessageRuntimeGuardSnippet(utf8ExtraPaths: string[] 
   ).replace(/<\//g, '<\\/');
   return `
     (function() {
+      var GUARD_VER = 3014;
+      if (typeof window.__ftExternMessageGuardVer === "number" && window.__ftExternMessageGuardVer >= GUARD_VER) {
+        if (typeof window.__ftInstallExternMessageGuards === "function") window.__ftInstallExternMessageGuards();
+        return;
+      }
+      window.__ftExternMessageGuardVer = GUARD_VER;
       var PATCHED_UTF8_FILES = ${safePathsJson};
 
       function isPatchedUtf8Path(rawUrl) {
@@ -1386,10 +1665,7 @@ export function renderExternMessageRuntimeGuardSnippet(utf8ExtraPaths: string[] 
         return false;
       }
 
-      function parseSafeExternCsv(rawText) {
-        if (typeof rawText !== "string") return [];
-        var text = rawText.charCodeAt(0) === 0xFEFF ? rawText.slice(1) : rawText;
-        text = text.replace(/\\r\\n/g, "\\n").replace(/\\r/g, "\\n");
+      function parseExternCsvPass(text, strictBsEscape) {
         var rows = [];
         var row = [];
         var cell = "";
@@ -1398,21 +1674,30 @@ export function renderExternMessageRuntimeGuardSnippet(utf8ExtraPaths: string[] 
         for (var i = 0; i < len; i++) {
           var ch = text[i];
           if (inQuotes) {
-            if (ch === "\\\\" && text[i + 1] === "\\"" && text[i - 1] !== "\\\\") {
-              var afterBs = text[i + 2];
-              var isMultiLineBsQuote = false;
-              if (afterBs === "\\n") {
-                var nextNl = text.indexOf("\\n", i + 3);
-                var nextLineEnd = nextNl === -1 ? len : nextNl;
-                var nextLine = text.slice(i + 3, nextLineEnd);
-                if (nextLine.indexOf("\\"") !== -1 && (nextLine.indexOf(",") === -1 || nextLine.indexOf("\\"") < nextLine.indexOf(","))) {
-                  isMultiLineBsQuote = true;
+            if (ch === "\\\\" && text[i + 1] === "\\"") {
+              var bsCount = 1;
+              for (var b = i - 1; b >= 0 && text[b] === "\\\\"; b--) bsCount++;
+              if (bsCount % 2 === 1) {
+                if (strictBsEscape) {
+                  cell += "\\"";
+                  i++;
+                  continue;
                 }
-              }
-              if ((afterBs !== undefined && afterBs !== "," && afterBs !== "\\n" && afterBs !== "\\"") || isMultiLineBsQuote) {
-                cell += "\\"";
-                i++;
-                continue;
+                var afterBs = text[i + 2];
+                var isMultiLineBsQuote = false;
+                if (afterBs === "\\n") {
+                  var nextNl = text.indexOf("\\n", i + 3);
+                  var nextLineEnd = nextNl === -1 ? len : nextNl;
+                  var nextLine = text.slice(i + 3, nextLineEnd);
+                  if (nextLine.indexOf("\\"") !== -1 && (nextLine.indexOf(",") === -1 || nextLine.indexOf("\\"") < nextLine.indexOf(","))) {
+                    isMultiLineBsQuote = true;
+                  }
+                }
+                if ((afterBs !== undefined && afterBs !== "," && afterBs !== "\\n" && afterBs !== "\\"") || isMultiLineBsQuote) {
+                  cell += "\\"";
+                  i++;
+                  continue;
+                }
               }
             }
             if (ch === "\\"") {
@@ -1445,7 +1730,113 @@ export function renderExternMessageRuntimeGuardSnippet(utf8ExtraPaths: string[] 
           row.push(cell);
           rows.push(row);
         }
-        return rows;
+        return { rows: rows, unclosed: inQuotes };
+      }
+
+      function hasBrokenExternRows(rows) {
+        for (var i = 0; i < rows.length; i++) {
+          var id = rows[i] && rows[i][0] != null ? String(rows[i][0]) : "";
+          if (!id) continue;
+          if (id.indexOf("[") !== -1 || id.indexOf("]") !== -1 || id.indexOf("\\n") !== -1) return true;
+        }
+        return false;
+      }
+
+      function hasInternalBackslashQuote(text) {
+        var inQ = false;
+        for (var i = 0; i < text.length; i++) {
+          var ch = text[i];
+          if (inQ) {
+            if (ch === "\\\\" && text[i + 1] === "\\"") {
+              var after = text[i + 2];
+              if (after !== undefined && after !== "," && after !== "\\n" && after !== "\\"") {
+                return true;
+              }
+              i++;
+              continue;
+            }
+            if (ch === "\\"") {
+              if (text[i + 1] === "\\"") { i++; continue; }
+              inQ = false;
+            }
+          } else if (ch === "\\"" && (i === 0 || text[i - 1] === "," || text[i - 1] === "\\n")) {
+            inQ = true;
+          }
+        }
+        return false;
+      }
+
+      function parseSafeExternCsv(rawText) {
+        if (typeof rawText !== "string") return [];
+        var text = rawText.charCodeAt(0) === 0xFEFF ? rawText.slice(1) : rawText;
+        text = text.replace(/\\r\\n/g, "\\n").replace(/\\r/g, "\\n");
+        var preferStrict = hasInternalBackslashQuote(text);
+        var primaryRes = parseExternCsvPass(text, preferStrict);
+        if (!primaryRes.unclosed && !hasBrokenExternRows(primaryRes.rows)) {
+          return primaryRes.rows;
+        }
+        var altRes = parseExternCsvPass(text, !preferStrict);
+        if (!altRes.unclosed && !hasBrokenExternRows(altRes.rows)) {
+          return altRes.rows;
+        }
+        return primaryRes.unclosed ? altRes.rows : primaryRes.rows;
+      }
+
+      function sanitizeExternMessageMap(mapObj) {
+        if (!mapObj || typeof mapObj !== "object") return;
+        var keys = Object.keys(mapObj);
+        for (var k = 0; k < keys.length; k++) {
+          var val = mapObj[keys[k]];
+          if (typeof val === "string") {
+            var s0 = val.replace(/\\r\\n/g, "\\n").replace(/\\r/g, "\\n");
+            var lines0 = s0.split("\\n");
+            var inS0 = false;
+            var changed0 = s0 !== val;
+            for (var p = 0; p < lines0.length; p++) {
+              var st0 = lines0[p].trim();
+              if (!inS0 && /^:script(?:[\\s\\[;=(/]|$)/i.test(st0)) {
+                if (lines0[p] !== st0) { lines0[p] = st0; changed0 = true; }
+                inS0 = true;
+              } else if (inS0 && /^:end(?:[\\s\\[;=(/]|$)/i.test(st0)) {
+                if (lines0[p] !== ":end") { lines0[p] = ":end"; changed0 = true; }
+                inS0 = false;
+              } else if (inS0 && /^[:：]\\s*(?:end|結束|结束|終了)(?:\\s|$)/i.test(st0)) {
+                lines0[p] = ":end";
+                changed0 = true;
+                inS0 = false;
+              }
+            }
+            if (inS0) { lines0.push(":end"); changed0 = true; }
+            if (changed0) mapObj[keys[k]] = lines0.join("\\n");
+            continue;
+          }
+          if (!Array.isArray(val)) continue;
+          var inScript = false;
+          for (var i = 0; i < val.length; i++) {
+            if (typeof val[i] !== "string") continue;
+            var s = val[i].replace(/\\r\\n/g, "\\n").replace(/\\r/g, "\\n");
+            var sub = s.split("\\n");
+            var subChanged = s !== val[i];
+            for (var j = 0; j < sub.length; j++) {
+              var st = sub[j].trim();
+              if (!inScript && /^:script(?:[\\s\\[;=(/]|$)/i.test(st)) {
+                if (sub[j] !== st) { sub[j] = st; subChanged = true; }
+                inScript = true;
+              } else if (inScript && /^:end(?:[\\s\\[;=(/]|$)/i.test(st)) {
+                if (sub[j] !== ":end") { sub[j] = ":end"; subChanged = true; }
+                inScript = false;
+              } else if (inScript && /^[:：]\\s*(?:end|結束|结束|終了)(?:\\s|$)/i.test(st)) {
+                sub[j] = ":end";
+                subChanged = true;
+                inScript = false;
+              }
+            }
+            if (subChanged) val[i] = sub.join("\\n");
+          }
+          if (inScript) {
+            val.push(":end");
+          }
+        }
       }
 
       // Upgrade shift_jis XHR overrideMimeType -> utf-8 for FapTool-patched UTF-8 CSV/TSV/TXT files
@@ -1491,6 +1882,10 @@ export function renderExternMessageRuntimeGuardSnippet(utf8ExtraPaths: string[] 
             }
           }
 
+          if (em._map) {
+            sanitizeExternMessageMap(em._map);
+          }
+
           if (typeof em.setup === "function" && !em.setup.__faptoolGuarded) {
             var _origSetup = em.setup;
             var guardedSetup = function() {
@@ -1502,7 +1897,9 @@ export function renderExternMessageRuntimeGuardSnippet(utf8ExtraPaths: string[] 
                 }
               } catch (_) {}
               try {
-                return _origSetup.apply(this, arguments);
+                var res = _origSetup.apply(this, arguments);
+                sanitizeExternMessageMap(this._map);
+                return res;
               } catch (err) {
                 var msg = err && err.message ? String(err.message) : String(err || "");
                 if (/ExternalMessage:/i.test(msg) || /MessageID/i.test(msg)) {
@@ -1528,6 +1925,7 @@ export function renderExternMessageRuntimeGuardSnippet(utf8ExtraPaths: string[] 
                     }
                     recovered[id] = line.slice(1);
                   }
+                  sanitizeExternMessageMap(recovered);
                   this._map = recovered;
                   try {
                     if (typeof console !== "undefined" && console.warn) {

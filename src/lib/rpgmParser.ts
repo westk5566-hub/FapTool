@@ -375,7 +375,7 @@ function visitEventList(commands: unknown, visitor: Visitor): void {
         continue;
       }
       if (isColonScriptStartLine(trimmedLine)) {
-        if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/]|$)/i.test(trimmedLine)) {
+        if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(trimmedLine)) {
           inColonScriptBlock = true;
         }
         continue;
@@ -1219,7 +1219,7 @@ export function healMutatedRpgmJsonIfNeeded(webRoot: string, absJsonPath: string
             continue;
           }
           if (isColonScriptStartLine(oTrim)) {
-            if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/]|$)/i.test(oTrim)) {
+            if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oTrim)) {
               inOrigColonScript = true;
             }
             if (cText !== oText) {
@@ -1253,7 +1253,14 @@ export function healMutatedRpgmJsonIfNeeded(webRoot: string, absJsonPath: string
             }
           }
         } else if (code === 357 && oParams.length >= 4 && cParams.length >= 4) {
-          healArgTree(oParams[3], cParams[3], 0);
+          if (/externmessage/i.test(String(oParams[0] || ''))) {
+            if (JSON.stringify(cParams[3]) !== JSON.stringify(oParams[3])) {
+              cParams[3] = JSON.parse(JSON.stringify(oParams[3]));
+              healed = true;
+            }
+          } else {
+            healArgTree(oParams[3], cParams[3], 0);
+          }
         }
       }
     };

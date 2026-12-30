@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.13 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.14 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.13');
-  assert.equal(APP_VERSION, '3.0.13');
+  assert.equal(pkg.version, '3.0.14');
+  assert.equal(APP_VERSION, '3.0.14');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.13/m, 'README.md must include a v3.0.13 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.13-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.14/m, 'README.md must include a v3.0.14 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.14-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -12971,3 +12971,178 @@ test('v3.0.13 RPG Maker :script / :end colon-directive protection & automatic se
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('v3.0.14 ExternMessage.js :script[immediate], multi-column/multi-line CSV cell protection, backslash-quote `\\",` runtime parser, data_backup fallback, and _map FailSafe', async () => {
+  const vm = await import('node:vm');
+  const {
+    extractRpgmExtraDocEntries,
+    healMutatedExtraCsvIfNeeded,
+    isColonDirectiveLine,
+    isColonScriptStartLine,
+    patchRpgmExtraDocs,
+    renderExternMessageRuntimeGuardSnippet,
+  } = await import('./rpgmExtraDocs');
+  const { shouldTranslate } = await import('./rpgmParser');
+
+  // 1. `:script[immediate]`, `:face[...]`, `:page`, `:end` must be recognized as colon directives
+  assert.equal(isColonScriptStartLine(':script[immediate]'), true);
+  assert.equal(isColonDirectiveLine(':script[immediate]'), true);
+  assert.equal(isColonDirectiveLine(':face[Elf,0]'), true);
+  assert.equal(isColonDirectiveLine(':page'), true);
+  assert.equal(shouldTranslate(':script[immediate]'), false);
+  assert.equal(shouldTranslate(':face[Elf,0]'), false);
+
+  // 2. Runtime `parseSafeExternCsv` MUST NOT split a quoted CSV cell at `\",` or `\"\n` inside `:script ... :end`!
+  const guardCode = renderExternMessageRuntimeGuardSnippet(['data/ExternMessage.csv']);
+  const externCsvWithBsQuotes = [
+    'EV_TOWN,":face[Elf,0]',
+    '迷宮街ダイダレイアへようこそ！',
+    ':script[immediate]',
+    'PluginManager.callCommand(this, \\"TownPlugin\\", \\"Enter\\", {});',
+    'var title = \\"ダイダレイア\\"',
+    'var ok = true;',
+    ':end"',
+    'EV_MULTI,:script[immediate],"$gameSwitches.setValue(5, true);",:end,さあ行きましょう。',
+  ].join('\n');
+
+  const sandbox: Record<string, unknown> = {
+    window: {} as Record<string, unknown>,
+    console: { warn: () => {}, log: () => {} },
+    CsvImportor: {
+      parseFromCSV: () => {
+        throw new Error('should be replaced by guard');
+      },
+    },
+    $externMessage: {
+      CsvFileEncode: 'shift_jis',
+      CsvFilePath: 'ExternMessage.csv',
+      _map: [] as unknown,
+      setup: function (this: { _map: Record<string, string[]> }) {
+        const rows = (sandbox.CsvImportor as { parseFromCSV: (s: string) => string[][] }).parseFromCSV(
+          sandbox.$externMessageCSV as string,
+        );
+        const m: Record<string, string[]> = {};
+        for (const r of rows) {
+          if (r[0]) m[r[0]] = r.slice(1);
+        }
+        this._map = m;
+      },
+    },
+    $externMessageCSV: externCsvWithBsQuotes,
+  };
+  (sandbox.window as Record<string, unknown>).CsvImportor = sandbox.CsvImportor;
+  (sandbox.window as Record<string, unknown>).$externMessage = sandbox.$externMessage;
+  (sandbox.window as Record<string, unknown>).$externMessageCSV = sandbox.$externMessageCSV;
+
+  vm.runInNewContext(guardCode, sandbox);
+  const em = sandbox.$externMessage as {
+    CsvFileEncode: string;
+    _map: Record<string, string[]>;
+    setup: () => void;
+  };
+  assert.equal(em.CsvFileEncode, 'utf-8');
+  em.setup();
+  assert.ok(em._map.EV_TOWN, 'EV_TOWN must parse into a single intact row');
+  const townCell = em._map.EV_TOWN[0];
+  assert.ok(townCell.includes(':script[immediate]'), 'Must keep :script[immediate]');
+  assert.ok(
+    townCell.includes('PluginManager.callCommand(this, "TownPlugin", "Enter", {});'),
+    'Must NOT prematurely split cell on `\\",` inside JS callCommand!',
+  );
+  assert.ok(townCell.includes('var title = "ダイダレイア"\nvar ok = true;\n:end'), 'Must NOT prematurely split cell on `\\"\\n` before `:end`!');
+  assert.deepEqual(Array.from(em._map.EV_MULTI), [':script[immediate]', '$gameSwitches.setValue(5, true);', ':end', 'さあ行きましょう。']);
+
+  // Runtime `_map` FailSafe must also repair an unclosed `:script[immediate]` or translated `：結束`
+  sandbox.$externMessageCSV = [
+    'EV_BROKEN,":script[immediate]',
+    'var x = 1;',
+    '：結束"',
+    'EV_UNCLOSED,:script,var y = 2;',
+  ].join('\n');
+  em.setup();
+  assert.ok(em._map.EV_BROKEN[0].includes('\n:end'), 'Runtime guard must normalize translated `：結束` back to `:end`');
+  assert.equal(em._map.EV_UNCLOSED[em._map.EV_UNCLOSED.length - 1], ':end', 'Runtime guard must auto-close dangling `:script`');
+
+  // 3. Full extraction, patching, quote preservation, and `data_backup/` fallback self-healing for ExternMessage.csv
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-extern-script-'));
+  try {
+    const dataDir = path.join(tmpRoot, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const csvPath = path.join(dataDir, 'ExternMessage.csv');
+    fs.writeFileSync(csvPath, externCsvWithBsQuotes + '\n', 'utf8');
+
+    const extracted = extractRpgmExtraDocEntries(tmpRoot, dataDir).map((e) => e.text);
+    assert.ok(extracted.includes('迷宮街ダイダレイアへようこそ！'), 'Must extract dialogue line inside multi-line ExternMessage cell');
+    assert.ok(extracted.includes('さあ行きましょう。'), 'Must extract dialogue column after multi-column :script[immediate]..:end');
+    assert.equal(extracted.some((t) => t.includes(':script') || t.includes(':end') || t.includes('TownPlugin') || t.includes(':face')), false);
+
+    patchRpgmExtraDocs(
+      tmpRoot,
+      dataDir,
+      {
+        '迷宮街ダイダレイアへようこそ！': '歡迎來到迷宮街代達雷亞！',
+        'さあ行きましょう。': '來吧，我們走吧。',
+      },
+      true,
+    );
+    const patchedRaw = fs.readFileSync(csvPath, 'utf8');
+    assert.ok(patchedRaw.includes('歡迎來到迷宮街代達雷亞！'));
+    assert.ok(patchedRaw.includes('來吧，我們走吧。'));
+    assert.ok(patchedRaw.includes(':script[immediate]'));
+    assert.ok(patchedRaw.includes('PluginManager.callCommand(this, \\"TownPlugin\\", \\"Enter\\", {});'), 'Patched CSV must preserve `\\"` JS quotes verbatim, never `”` or `\\""`');
+    assert.ok(patchedRaw.includes(':end"'));
+
+    // Verify patched CSV parses cleanly under our runtime guard!
+    sandbox.$externMessageCSV = patchedRaw;
+    em.setup();
+    assert.ok(em._map.EV_TOWN[0].includes('歡迎來到迷宮街代達雷亞！'));
+    assert.ok(em._map.EV_TOWN[0].includes(':end'));
+    assert.equal(em._map.EV_MULTI[3], '來吧，我們走吧。');
+
+    // 4. Test self-healing even when `faptool_extra_backup` is removed and ONLY `data_backup/` exists!
+    const dataBackupDir = path.join(tmpRoot, 'data_backup');
+    fs.mkdirSync(dataBackupDir, { recursive: true });
+    fs.writeFileSync(path.join(dataBackupDir, 'ExternMessage.csv'), externCsvWithBsQuotes + '\n', 'utf8');
+    fs.rmSync(path.join(tmpRoot, 'faptool_extra_backup'), { recursive: true, force: true });
+
+    // Corrupt live ExternMessage.csv (simulating older v3.0.12 patch breaking `:script[immediate]`, JS quotes, and `:end`)
+    const brokenCsv = patchedRaw
+      .replace(':script[immediate]', '：腳本[immediate]')
+      .replace(':end"', '：結束"')
+      .replace('\\"TownPlugin\\"', '”TownPlugin”');
+    fs.writeFileSync(csvPath, brokenCsv, 'utf8');
+
+    assert.equal(healMutatedExtraCsvIfNeeded(tmpRoot, csvPath), true, 'Must heal ExternMessage.csv via data_backup fallback');
+    const healedRaw = fs.readFileSync(csvPath, 'utf8');
+    assert.ok(healedRaw.includes(':script[immediate]'));
+    assert.ok(healedRaw.includes('PluginManager.callCommand(this, \\"TownPlugin\\", \\"Enter\\", {});'));
+    assert.ok(healedRaw.includes(':end"'));
+    assert.ok(healedRaw.includes('歡迎來到迷宮街代達雷亞！'), 'Must preserve valid translated dialogue inside multi-line cell');
+    assert.equal(healMutatedExtraCsvIfNeeded(tmpRoot, csvPath), false, 'Second heal pass must be idempotent');
+
+    // 5. Test automatic upgrade of a legacy v3.0.12 FapTool_MenuTranslate.js on disk
+    const { MENU_HOOK_PLUGIN_VERSION, upgradeMenuHookPluginIfNeeded } = await import('./menuHookPlugin');
+    const pluginsDir = path.join(tmpRoot, 'js', 'plugins');
+    fs.mkdirSync(pluginsDir, { recursive: true });
+    const menuPluginPath = path.join(pluginsDir, 'FapTool_MenuTranslate.js');
+    const legacyPlugin = [
+      '// FapTool_MenuTranslate.js - Auto-generated by FapTool',
+      '(function() {',
+      '    var DICT = {"ステータス":"狀態",":script[immediate]":"：腳本[immediate]",":end":"：結束"};',
+      '    var HAS_JP = /[\\u3040-\\u30ff\\u4e00-\\u9fff]/;',
+      '})();',
+    ].join('\n');
+    fs.writeFileSync(menuPluginPath, legacyPlugin, 'utf8');
+    assert.equal(upgradeMenuHookPluginIfNeeded(tmpRoot, menuPluginPath), true, 'Must upgrade legacy FapTool_MenuTranslate.js');
+    const upgradedPlugin = fs.readFileSync(menuPluginPath, 'utf8');
+    assert.ok(upgradedPlugin.includes(`Auto-generated by FapTool (v${MENU_HOOK_PLUGIN_VERSION})`));
+    assert.ok(upgradedPlugin.includes('"ステータス":"狀態"'), 'Must preserve safe menu translation entries');
+    assert.equal(upgradedPlugin.includes(':script[immediate]'), false, 'Must strip legacy :script keys from DICT');
+    assert.equal(upgradedPlugin.includes('：結束'), false, 'Must strip legacy :end keys from DICT');
+    assert.ok(upgradedPlugin.includes('GUARD_VER = 3014'), 'Must embed v3.0.14 ExternMessage guard');
+    assert.equal(upgradeMenuHookPluginIfNeeded(tmpRoot, menuPluginPath), false, 'Second upgrade pass must be idempotent');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+

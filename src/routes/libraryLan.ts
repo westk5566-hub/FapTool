@@ -27,6 +27,7 @@ import {
   runConnectionDiagnostics,
   selectBestLanIp,
 } from '../lib/networkManager';
+import { upgradeMenuHookPluginIfNeeded } from '../lib/menuHookPlugin';
 import {
   decodeTextBufferSmart,
   healMutatedPluginFileIfNeeded,
@@ -1025,7 +1026,14 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
         // Non-fatal
       }
       const basePluginLow = path.basename(target).toLowerCase();
-      if (basePluginLow !== 'faptool_menutranslate.js' && basePluginLow !== 'r18translator_qol.js') {
+      if (basePluginLow === 'faptool_menutranslate.js') {
+        try {
+          upgradeMenuHookPluginIfNeeded(normalizedRoot, target);
+        } catch {
+          // Non-fatal
+        }
+        res.setHeader('Cache-Control', 'no-store');
+      } else if (basePluginLow !== 'r18translator_qol.js') {
         try {
           const pluginText = decodeTextBufferSmart(fs.readFileSync(target));
           const sanitized = sanitizeAntiTranslationPluginSource(pluginText);
@@ -1106,7 +1114,7 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
 
     if (STATIC_GAME_MEDIA_RE.test(target) || /\.(?:wasm|data|unityweb)(?:\.(?:gz|br))?$/i.test(target)) {
       res.setHeader('Cache-Control', 'public, max-age=86400');
-    } else {
+    } else if (!res.getHeader('Cache-Control')) {
       res.setHeader('Cache-Control', 'no-cache');
     }
     res.sendFile(target);
