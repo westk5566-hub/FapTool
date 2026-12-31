@@ -10,7 +10,7 @@ let FS_CURRENT_DIR = "";
 let _editorSearchTimer = null;
 let _discoverTimer = null;
 const CUSTOM_MODEL_SENTINEL = "__custom__";
-const LAST_VALID_MODEL_VAL = { model: "", polish_model: "", fallback_model: "" };
+const LAST_VALID_MODEL_VAL = { model: "", polish_model: "", fallback_model: "", agent_model: "" };
 let STORED_KEY_STATE = {
   main: { configured: false, count: 0, masked: [] },
   polish: { configured: false, count: 0, masked: [] },
@@ -22,6 +22,7 @@ const FIELDS = [
   "batch_size","concurrency","wrap_width","two_pass","polish_model","polish_reasoning_effort",
   "polish_api_base","polish_api_keys_raw",
   "fallback_api_base","fallback_api_keys_raw","fallback_model",
+  "agent_model","agent_reasoning_effort",
   "auto_replace_font","custom_font_path","adv_font_scale","install_qol_plugin","scan_plugins_js","auto_glossary_on_translate","auto_export_novel_pdf",
   "glossary_raw"
 ];
@@ -534,6 +535,79 @@ function populateRoleSelect(selectId, roleCatalog, preferredVal) {
   }
 }
 
+function populateAgentModelSelect(roleCatalog, preferredVal) {
+  const sel = document.getElementById("agent_model");
+  if (!sel || !roleCatalog) return;
+  const currentVal = sel.value === CUSTOM_MODEL_SENTINEL ? LAST_VALID_MODEL_VAL.agent_model : sel.value;
+  const keepVal = preferredVal !== undefined ? String(preferredVal || "").trim() : String(currentVal || "").trim();
+  sel.innerHTML = "";
+
+  const autoOpt = document.createElement("option");
+  autoOpt.value = "";
+  autoOpt.textContent = "自動（沿用潤色／主力高推理模型）";
+  sel.appendChild(autoOpt);
+
+  const recGroup = document.createElement("optgroup");
+  recGroup.label = "推薦高推理診斷模型";
+  for (const m of roleCatalog.recommended || []) {
+    const opt = document.createElement("option");
+    opt.value = m.model_id;
+    opt.textContent = m.label;
+    recGroup.appendChild(opt);
+  }
+  sel.appendChild(recGroup);
+
+  const avail = roleCatalog.available || [];
+  if (avail.length > 0) {
+    const avGroup = document.createElement("optgroup");
+    avGroup.label = `API 即時偵測模型（共 ${avail.length} 個）`;
+    for (const m of avail) {
+      const opt = document.createElement("option");
+      opt.value = m.model_id;
+      opt.textContent = m.label;
+      avGroup.appendChild(opt);
+    }
+    sel.appendChild(avGroup);
+  }
+
+  const popular = roleCatalog.popular || [];
+  if (popular.length > 0) {
+    const groups = new Map();
+    for (const m of popular) {
+      const gLabel = m.provider_label || "熱門 AI 模型";
+      if (!groups.has(gLabel)) groups.set(gLabel, []);
+      groups.get(gLabel).push(m);
+    }
+    for (const [gLabel, items] of groups.entries()) {
+      const pg = document.createElement("optgroup");
+      pg.label = `熱門模型 · ${gLabel}`;
+      for (const m of items) {
+        const opt = document.createElement("option");
+        opt.value = m.model_id;
+        opt.textContent = m.label;
+        pg.appendChild(opt);
+      }
+      sel.appendChild(pg);
+    }
+  }
+
+  const customGroup = document.createElement("optgroup");
+  customGroup.label = "其他 / 手動輸入";
+  const customTrigger = document.createElement("option");
+  customTrigger.value = CUSTOM_MODEL_SENTINEL;
+  customTrigger.textContent = "＋ 手動輸入任意模型 ID...";
+  customGroup.appendChild(customTrigger);
+  sel.appendChild(customGroup);
+
+  if (keepVal && keepVal !== CUSTOM_MODEL_SENTINEL) {
+    ensureSelectHasValue(sel, keepVal);
+    LAST_VALID_MODEL_VAL.agent_model = keepVal;
+  } else {
+    sel.value = "";
+    LAST_VALID_MODEL_VAL.agent_model = "";
+  }
+}
+
 function onRoleModelSelectChange(selectId) {
   const sel = document.getElementById(selectId);
   const wrap = document.getElementById(selectId + "_custom_wrap");
@@ -552,7 +626,13 @@ function onRoleModelSelectChange(selectId) {
   LAST_VALID_MODEL_VAL[selectId] = sel.value;
   if (selectId === "model") onModelChange();
   if (selectId === "fallback_model") updateFallbackStatusBadge();
-  saveConfig().catch(() => {});
+  saveConfig()
+    .then(() => {
+      if (selectId === "agent_model" && typeof refreshAgentPanel === "function") {
+        refreshAgentPanel(false);
+      }
+    })
+    .catch(() => {});
 }
 
 function commitCustomModel(selectId) {
@@ -562,7 +642,8 @@ function commitCustomModel(selectId) {
   if (!sel || !inp) return;
   const val = inp.value.trim();
   if (!val) {
-    if (LAST_VALID_MODEL_VAL[selectId]) sel.value = LAST_VALID_MODEL_VAL[selectId];
+    sel.value = selectId === "agent_model" ? "" : (LAST_VALID_MODEL_VAL[selectId] || "");
+    if (selectId === "agent_model") LAST_VALID_MODEL_VAL.agent_model = "";
     if (wrap) wrap.classList.remove("visible");
     return;
   }
@@ -571,7 +652,13 @@ function commitCustomModel(selectId) {
   if (wrap) wrap.classList.remove("visible");
   if (selectId === "model") onModelChange();
   if (selectId === "fallback_model") updateFallbackStatusBadge();
-  saveConfig().catch(() => {});
+  saveConfig()
+    .then(() => {
+      if (selectId === "agent_model" && typeof refreshAgentPanel === "function") {
+        refreshAgentPanel(false);
+      }
+    })
+    .catch(() => {});
   showToast(`已套用自訂模型：${val}`, "ok");
 }
 
@@ -755,6 +842,7 @@ function renderAllModelSelects(catalogs, cfgOverride, onlyRole) {
   }
   if (!onlyRole || onlyRole === "main" || onlyRole === "polish") {
     populateRoleSelect("polish_model", MODEL_CATALOGS.polish, cfgOverride?.polish_model);
+    populateAgentModelSelect(MODEL_CATALOGS.polish || MODEL_CATALOGS.main, cfgOverride?.agent_model);
   }
   if ((!onlyRole || onlyRole === "fallback") && MODEL_CATALOGS.fallback) {
     populateRoleSelect("fallback_model", MODEL_CATALOGS.fallback, cfgOverride?.fallback_model);
@@ -1259,9 +1347,9 @@ const USAGE_GUIDE_CHAPTERS = [
           </ul>
         </div>
         <div class="guide-card">
-          <h4 class="guide-card-title">常見問題速解</h4>
+          <h4 class="guide-card-title">AI 修復與常見問題速解</h4>
           <ul class="guide-list">
-            <li><strong>Windows 藍框警告</strong>：點「其他資訊 → 仍要執行」即可（未簽章隨身檔正常現象）。</li>
+            <li><strong>本機 AI 修復</strong>：遊戲跳出腳本報錯（如 <code>:end</code> 標籤未閉合）或仍有選單／外掛日文漏翻時，可直接在報錯橫幅點「AI 診斷與修復」或切至上方「AI 修復」分頁，預覽差異後安全備份套用並支援一鍵回滾。</li>
             <li><strong>翻譯常遇到 429 限速</strong>：在 API 金鑰欄換行多貼幾組 Key，或把併發調低至 5–8。</li>
             <li><strong>中文字缺字變口口</strong>：勾選「自動字型」後重新按一次「寫回遊戲」。</li>
             <li><strong>串流畫面異常或想重開</strong>：點手機左上角 <strong>Q → 重啟主機遊戲</strong> 即可乾淨重啟。</li>
@@ -1278,7 +1366,7 @@ function openUsageGuideModal(chapterIdx = 0) {
   const ch = USAGE_GUIDE_CHAPTERS[safeIdx];
   const ver = (typeof UPDATE_STATE !== "undefined" && UPDATE_STATE && UPDATE_STATE.current_version)
     ? `v${UPDATE_STATE.current_version}`
-    : "v3.0.16";
+    : "v3.0.17";
 
   const navHtml = USAGE_GUIDE_CHAPTERS.map((c, idx) => `
     <button type="button" class="guide-tab ${idx === safeIdx ? "active" : ""}" data-guide-idx="${idx}" onclick="openUsageGuideModal(${idx})">${escapeHtml(c.tab)}</button>

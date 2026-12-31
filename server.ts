@@ -15,6 +15,7 @@ import { registerConfigAndModelRoutes } from './src/routes/configModels';
 import { registerEditorRoutes } from './src/routes/editor';
 import { registerFsAndScanRoutes } from './src/routes/fsScan';
 import { registerLibraryAndLanRoutes } from './src/routes/libraryLan';
+import { registerRepairAgentRoutes } from './src/routes/repairAgent';
 import { registerTranslateAndPatchRoutes } from './src/routes/translatePatch';
 import { createServerContext } from './src/server/context';
 
@@ -137,6 +138,7 @@ registerFsAndScanRoutes(app, ctx);
 registerEditorRoutes(app, ctx);
 registerTranslateAndPatchRoutes(app, ctx);
 registerLibraryAndLanRoutes(app, ctx);
+registerRepairAgentRoutes(app, ctx);
 
 const ALLOW_PORT_FALLBACK =
   (process.env.FAPTOOL_AUTO_PORT || '').trim() === '1' ||

@@ -61,6 +61,7 @@ import {
   UI_SYSTEM_PROMPT,
 } from '../lib/prompts';
 import { RemoteDesktopStreamManager } from '../lib/remoteDesktopStream';
+import { RepairIncidentStore } from '../lib/repairAgent';
 import {
   detectRpgmEngine,
   extractDatabaseTerms,
@@ -121,6 +122,7 @@ export interface ServerContext {
   tunnel: TunnelManager;
   remoteStream: RemoteDesktopStreamManager;
   updater: PrivateUpdater;
+  incidents: RepairIncidentStore;
   state: ServerState;
   getActivePort(): number;
   setActivePort(port: number): void;
@@ -199,6 +201,7 @@ export function createServerContext(initialPort: number, entryMetaUrl?: string):
 
   const library = new GameLibrary(paths.libraryPath, paths.coversDir);
   const devices = new DeviceRegistry(paths.devicesPath);
+  const incidents = new RepairIncidentStore(path.join(paths.dataDir, 'repair_incidents.json'));
   const tunnel = new TunnelManager({
     installRoot: paths.installRoot,
     appRoot: paths.appRoot,
@@ -894,6 +897,7 @@ a,button{display:inline-flex;align-items:center;justify-content:center;min-heigh
     tunnel,
     remoteStream,
     updater,
+    incidents,
     state,
     getActivePort: () => activePort,
     setActivePort: (port: number) => {

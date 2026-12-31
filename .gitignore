@@ -6,6 +6,8 @@ node_modules/
 .env.local
 config.json
 library.json
+game_library.json
+repair_incidents.json
 trusted_devices.json
 data/
 assets/

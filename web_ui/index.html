@@ -29,6 +29,7 @@
     <button type="button" class="nav-link" data-tab="editor" onclick="switchTab('editor', this); loadEditor();" data-tip="檢視與校對譯文，支援批次處理與快捷鍵">校對編輯</button>
     <button type="button" class="nav-link" data-tab="prompts" onclick="switchTab('prompts', this)" data-tip="管理內建與自訂翻譯風格提示詞">翻譯風格</button>
     <button type="button" class="nav-link" data-tab="library" onclick="switchTab('library', this); refreshLibrary(); refreshLanStatus(); refreshDevices();" data-tip="管理遊戲書庫、遠端串流與已綁定裝置">遊戲書庫</button>
+    <button type="button" class="nav-link" data-tab="agent" onclick="switchTab('agent', this); refreshAgentPanel();" data-tip="AI 自動排查遊戲腳本報錯、漏翻字串與控制碼異常，預覽差異後安全備份套用">AI 修復<span id="nav-agent-badge" class="ws-tab-sub"></span></button>
   </nav>
   <div class="topbar-action">
     <button type="button" class="btn btn-sm btn-guide" id="btn-topbar-guide" onclick="openUsageGuideModal(0)" data-tip="開啟使用教學與熱鍵速查">
@@ -145,7 +146,10 @@
               <button type="button" class="seg-btn" id="btn-log-warn" onclick="setLogFilter('warn', this)">僅異常</button>
             </div>
           </div>
-          <button type="button" class="btn btn-xs" id="btn-copy-logs" onclick="copyLogsToClipboard()" data-tip="複製目前顯示的執行日誌">複製日誌</button>
+          <div class="row" style="gap:6px">
+            <button type="button" class="btn btn-xs" onclick="openAgentTabWithLogs()" data-tip="將目前遊戲與異常日誌帶入 AI 修復面板進行診斷">AI 診斷異常</button>
+            <button type="button" class="btn btn-xs" id="btn-copy-logs" onclick="copyLogsToClipboard()" data-tip="複製目前顯示的執行日誌">複製日誌</button>
+          </div>
         </div>
 
         <div class="log-console" id="log-box" aria-live="polite"></div>
@@ -769,6 +773,173 @@
       </div>
     </div>
   </section>
+
+  <!-- TAB 5: LOCAL AI REPAIR AGENT -->
+  <section id="tab-agent" class="tab-panel">
+    <div class="panel agent-control-strip">
+      <div class="agent-control-head">
+        <div>
+          <h2 class="section-title">本機 AI 診斷與修復</h2>
+          <div class="meta-line" id="agent-endpoint-meta" style="margin-top:4px">
+            <span>共用現有金鑰池</span>
+            <span class="meta-sep">·</span>
+            <span>套用前強制通過語法預檢並建立無損回滾快照</span>
+          </div>
+        </div>
+        <div class="row" style="gap:8px">
+          <button type="button" class="btn btn-sm" id="btn-agent-prescan" onclick="runAgentPreScan()" data-tip="免消耗 Token，立即掃描目標遊戲的 JSON、外掛 JS、:script/:end 閉合與控制碼狀態">靜態快速健檢</button>
+          <button type="button" class="btn btn-sm" onclick="refreshAgentPanel(true)" data-tip="重新同步書庫、待處理報錯佇列與備份快照">重新整理</button>
+        </div>
+      </div>
+
+      <div class="agent-config-bar">
+        <div class="field">
+          <div class="field-label-row">
+            <label class="field-label" for="agent-game-select">診斷目標遊戲</label>
+            <button type="button" class="meta-link" onclick="syncAgentGameFromWorkspace()">同步工作台路徑</button>
+          </div>
+          <select id="agent-game-select" onchange="onAgentGameSelectChange(this.value)"></select>
+        </div>
+
+        <div class="field">
+          <div class="field-label-row">
+            <label class="field-label" for="agent_model" data-tip="共用工作台現有主力／潤色／備援金鑰池，免重複輸入 API Key">專用診斷模型（共用金鑰池）</label>
+            <button type="button" class="meta-link" onclick="openWorkspaceApiSettingsFromAgent()">管理金鑰池</button>
+          </div>
+          <select id="agent_model" onchange="onRoleModelSelectChange('agent_model')"></select>
+          <div class="custom-model-row" id="agent_model_custom_wrap">
+            <input type="text" id="agent_model_custom_input" aria-label="自訂 AI 修復模型 ID" placeholder="模型 ID（例：gemini-2.5-pro、claude-sonnet-4-5、o3）" onkeydown="if(event.key==='Enter'){event.preventDefault();commitCustomModel('agent_model');}" />
+            <button type="button" class="btn btn-xs" onclick="commitCustomModel('agent_model')">套用</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="agent_reasoning_effort" data-tip="提高推理強度有助於精準定位跨檔案腳本與標籤閉合問題">推理強度</label>
+          <select id="agent_reasoning_effort" onchange="onAgentEffortChange()">
+            <option value="high" selected>高（推薦診斷）</option>
+            <option value="medium">中</option>
+            <option value="low">低（快速）</option>
+            <option value="none">關閉</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="agent-studio-grid">
+      <!-- Left Column: Incident Queue, Prompt & Live Read-Only Investigation Trace -->
+      <div class="panel stack">
+        <div id="agent-incidents-section" class="agent-subblock" style="display:none">
+          <div class="row-between" style="margin-bottom:8px">
+            <span class="cfg-kicker">遊玩現場待處理回報</span>
+            <span class="meta-line" id="agent-incidents-count">0 筆待處理</span>
+          </div>
+          <div id="agent-incidents-list" class="agent-incidents-list"></div>
+        </div>
+
+        <div class="stack" style="gap:10px">
+          <div class="row-between">
+            <label class="section-title" for="agent-prompt-input">問題描述與報錯線索</label>
+            <span class="meta-line" id="agent-active-incident-tag">手動診斷模式</span>
+          </div>
+
+          <div class="agent-preset-row" role="group" aria-label="常見問題快速範本">
+            <button type="button" class="btn btn-xs" onclick="applyAgentQuickPreset('script_end')">排查 :end 與腳本報錯</button>
+            <button type="button" class="btn btn-xs" onclick="applyAgentQuickPreset('untranslated')">追查畫面漏翻與選單字串</button>
+            <button type="button" class="btn btn-xs" onclick="applyAgentQuickPreset('control_codes')">修復控制碼錯位與壞譯</button>
+          </div>
+
+          <textarea
+            id="agent-prompt-input"
+            class="agent-prompt-area"
+            rows="5"
+            placeholder="貼上遊戲報錯訊息（例如：スクリプトが :endタグ で閉じられていません）、描述哪個畫面仍有日文未翻譯，或直接點擊上方快速範本..."
+          ></textarea>
+
+          <div id="agent-auth-hint" class="agent-notice-bar" style="display:none"></div>
+
+          <div class="row-between">
+            <div class="row" style="gap:8px">
+              <button type="button" class="btn btn-primary" id="btn-agent-diagnose" onclick="startAgentDiagnoseStream()">開始 AI 診斷</button>
+              <button type="button" class="btn btn-warn" id="btn-agent-stop" onclick="stopAgentDiagnose()" style="display:none">中止診斷</button>
+              <button type="button" class="btn" onclick="runAgentPreScan()">僅跑靜態健檢</button>
+            </div>
+            <button type="button" class="meta-link" id="btn-agent-clear-prompt" onclick="clearAgentSessionView()">清空紀錄</button>
+          </div>
+        </div>
+
+        <div class="agent-trace-section">
+          <div class="row-between" style="margin-bottom:8px">
+            <span class="cfg-kicker">唯讀探勘與診斷軌跡</span>
+            <span class="meta-line" id="agent-trace-status">待命</span>
+          </div>
+          <div id="agent-trace-list" class="agent-trace-list" aria-live="polite">
+            <div class="agent-empty-box">
+              <div class="agent-empty-title">尚未啟動診斷</div>
+              <div class="agent-empty-desc">AI Agent 在探勘階段僅擁有唯讀檢索權限（比對原始備份、檢查外掛與翻譯快取），不會自行改動任何遊戲檔案。您也可先點「靜態快速健檢」執行零 Token 結構檢查。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Column: Diff Preview, Gatekeeper Checks & Atomic Rollback Snapshots -->
+      <div class="panel stack">
+        <div>
+          <div class="section-head" style="margin-bottom:8px">
+            <div>
+              <h2 class="section-title">修復方案與差異預覽</h2>
+              <div class="meta-line" id="agent-proposal-meta" style="margin-top:3px">等待診斷結果 · 確認前不會寫入磁碟</div>
+            </div>
+          </div>
+
+          <div id="agent-proposal-empty" class="agent-empty-box">
+            <div class="agent-empty-title">尚無待審核的修復方案</div>
+            <div class="agent-empty-desc">完成 AI 診斷（或靜態健檢發現可自動還原的損毀檔）後，此處將顯示繁體中文根因分析、JSON／JS／標籤閉合預檢結果與逐行差異對照（Unified Diff），由您勾選確認後自動備份並套用。</div>
+          </div>
+
+          <div id="agent-proposal-content" class="stack" style="display:none;gap:12px">
+            <div class="agent-root-cause-box">
+              <div class="agent-proposal-summary" id="agent-proposal-summary"></div>
+              <div class="agent-proposal-prose" id="agent-proposal-root-cause"></div>
+              <div id="agent-proposal-warnings" class="agent-warning-list" style="display:none"></div>
+            </div>
+
+            <div class="row-between">
+              <span class="cfg-kicker">變更項目明細（可逐項勾選）</span>
+              <div class="row" style="gap:10px">
+                <button type="button" class="meta-link" onclick="toggleAllAgentHunks(true)">全選有效項</button>
+                <span class="meta-sep">·</span>
+                <button type="button" class="meta-link" onclick="toggleAllAgentHunks(false)">全部取消</button>
+              </div>
+            </div>
+
+            <div id="agent-hunks-list" class="agent-hunks-list"></div>
+
+            <div class="agent-apply-bar">
+              <div class="meta-line" id="agent-apply-selection-meta">已勾選 0 項變更 · 套用前自動建立快照</div>
+              <div class="row" style="gap:8px">
+                <button type="button" class="btn btn-sm" onclick="discardAgentProposal()">捨棄方案</button>
+                <button type="button" class="btn btn-primary" id="btn-agent-apply" onclick="applySelectedAgentProposal()">確認備份並套用</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="divider" style="margin:4px 0"></div>
+
+        <div>
+          <div class="row-between" style="margin-bottom:8px">
+            <div>
+              <h3 class="section-title">修復備份快照（一鍵回滾）</h3>
+              <div class="meta-line" style="margin-top:2px">儲存於遊戲目錄 <code>.faptool_repair_snapshots/</code>，完整保護檔案、快取與選單字典</div>
+            </div>
+          </div>
+          <div id="agent-snapshots-list" class="agent-snapshots-list">
+            <div class="meta-line" style="padding:8px 0">尚無套用紀錄</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
 </main>
 
 <!-- Mobile Bottom Navigation Bar (<= 768px) -->
@@ -788,6 +959,10 @@
   <button type="button" class="mob-nav-btn" data-tab="library" onclick="switchTab('library'); refreshLibrary(); refreshLanStatus(); refreshDevices();">
     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
     <span>遊戲書庫</span>
+  </button>
+  <button type="button" class="mob-nav-btn" data-tab="agent" onclick="switchTab('agent'); refreshAgentPanel();">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4l-6 6a2 2 0 0 0 2.8 2.8l6-6a4 4 0 0 0 5.4-5.4l-2.3 2.3-2.8-2.8 2.3-2.3Z"/></svg>
+    <span>AI 修復</span>
   </button>
 </nav>
 
@@ -825,6 +1000,7 @@
 <script src="/js/editor.js"></script>
 <script src="/js/stylesStudio.js"></script>
 <script src="/js/remoteLibrary.js"></script>
+<script src="/js/repairAgent.js"></script>
 <script src="/js/updater.js"></script>
 </body>
 </html>

@@ -26,6 +26,8 @@ const APP_OUT = path.join(OUT_ROOT, 'app');
 const FORBIDDEN_NAMES = new Set([
   'config.json',
   'library.json',
+  'game_library.json',
+  'repair_incidents.json',
   'trusted_devices.json',
   '.env',
   '.env.local',

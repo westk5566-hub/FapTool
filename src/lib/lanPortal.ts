@@ -758,6 +758,7 @@ function renderUnifiedRemotePlayShellHtml(
         <input type="range" id="vpad-opacity" min="25" max="100" value="72" aria-label="虛擬手把透明度" />
       </div>
       <div class="kbd-hint">${kbdHintText}</div>
+      <button class="qol-btn qol-span2" type="button" id="btn-stream-ai-repair" title="將目前遊戲回報至主機 AI 修復面板排查腳本報錯或漏翻">AI 診斷與修復</button>
       <a class="qol-back" href="/lan/">返回遊戲書庫</a>
     </div>
   </div>
@@ -1026,6 +1027,40 @@ function renderUnifiedRemotePlayShellHtml(
           panel.classList.remove("open");
           frame.src = frame.src;
           showOuterToast("已重新載入遊戲");
+        });
+      }
+      var btnStreamAiRepair = document.getElementById("btn-stream-ai-repair");
+      if (btnStreamAiRepair) {
+        btnStreamAiRepair.addEventListener("click", function () {
+          btnStreamAiRepair.disabled = true;
+          fetch("/api/games/" + encodeURIComponent(GAME_ID) + "/incidents", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json", "X-Requested-With": "FapTool" },
+            body: JSON.stringify({
+              error_title: "遊玩現場診斷與漏翻回報 (" + ${JSON.stringify(engineLabel)} + ")",
+              error_report: "使用者於遊玩選單送交 AI 診斷請求（引擎：" + ${JSON.stringify(engineLabel)} + "，狀態：" + (streamStateEl ? streamStateEl.textContent : "執行中") + "）"
+            })
+          })
+            .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+            .then(function (res) {
+              panel.classList.remove("open");
+              if (!res.ok) {
+                showOuterToast((res.data && res.data.error) || "送交 AI 修復失敗");
+                return;
+              }
+              if (res.data && res.data.is_local_admin && res.data.incident && res.data.incident.id) {
+                window.location.assign("/?tab=agent&incident=" + encodeURIComponent(res.data.incident.id));
+              } else {
+                showOuterToast("已送交主機 AI 修復佇列，請於電腦端工作台確認套用");
+              }
+            })
+            .catch(function (err) {
+              showOuterToast("送交失敗：" + err);
+            })
+            .finally(function () {
+              btnStreamAiRepair.disabled = false;
+            });
         });
       }
 
@@ -1912,8 +1947,18 @@ export function renderPlayShellHtml(
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
+      white-space: nowrap;
     }
     .err-btn:hover { border-color: #64748b; }
+    .err-btn.err-btn-ai {
+      background: #e11d48;
+      border-color: #fb7185;
+      color: #fff;
+    }
+    .err-btn.err-btn-ai:hover {
+      background: #f43f5e;
+      border-color: #fda4af;
+    }
     .err-detail {
       margin: 0;
       padding: 8px 10px;
@@ -1990,6 +2035,7 @@ export function renderPlayShellHtml(
     <div class="err-head">
       <div class="err-title" id="game-error-title">遊戲腳本錯誤診斷</div>
       <div class="err-actions">
+        <button type="button" class="err-btn err-btn-ai" id="btn-ai-repair-err">AI 診斷與修復</button>
         <button type="button" class="err-btn" id="btn-copy-game-err">複製錯誤詳情</button>
         <button type="button" class="err-btn" id="btn-reload-game">重新載入</button>
         <button type="button" class="err-btn" id="btn-close-game-err">關閉</button>
@@ -2295,6 +2341,58 @@ export function renderPlayShellHtml(
           }
         } catch (_) {}
         showGameErrorDiagnostic({ name: "Diagnostics", message: "即時執行期與漏翻診斷報告", stack: "(正在載入伺服器檔案與外掛結構...)" });
+      });
+    }
+
+    var aiRepairErrBtn = document.getElementById("btn-ai-repair-err");
+    if (aiRepairErrBtn) {
+      aiRepairErrBtn.addEventListener("click", function () {
+        var reportText = lastErrorReport || (errDetailEl ? errDetailEl.textContent : "") || "遊戲執行期診斷回報";
+        var titleText = (errTitleEl && errTitleEl.textContent) ? errTitleEl.textContent : "遊戲腳本錯誤診斷";
+        var samples = [];
+        try {
+          var cw = frame && frame.contentWindow;
+          if (cw && cw.__ftUntranslatedSamples) {
+            if (Array.isArray(cw.__ftUntranslatedSamples)) {
+              samples = cw.__ftUntranslatedSamples.slice(0, 60);
+            } else if (cw.__ftUntranslatedSamples instanceof cw.Set || typeof cw.__ftUntranslatedSamples.forEach === "function") {
+              cw.__ftUntranslatedSamples.forEach(function (v) { if (samples.length < 60) samples.push(String(v)); });
+            }
+          }
+        } catch (_) {}
+        aiRepairErrBtn.disabled = true;
+        aiRepairErrBtn.textContent = "送交中...";
+        fetch("/api/games/" + encodeURIComponent(DIAG_GAME_ID) + "/incidents", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", "X-Requested-With": "FapTool" },
+          body: JSON.stringify({
+            error_title: titleText,
+            error_report: reportText,
+            untranslated_samples: samples
+          })
+        })
+          .then(function (r) {
+            return r.json().then(function (d) { return { ok: r.ok, data: d }; });
+          })
+          .then(function (res) {
+            if (!res.ok) {
+              showOuterToast((res.data && res.data.error) || "送交 AI 修復失敗");
+              return;
+            }
+            if (res.data && res.data.is_local_admin && res.data.incident && res.data.incident.id) {
+              window.location.assign("/?tab=agent&incident=" + encodeURIComponent(res.data.incident.id));
+            } else {
+              showOuterToast("已送交主機 AI 修復佇列，請於電腦端工作台確認套用");
+            }
+          })
+          .catch(function (err) {
+            showOuterToast("送交 AI 修復失敗：" + err);
+          })
+          .finally(function () {
+            aiRepairErrBtn.disabled = false;
+            aiRepairErrBtn.textContent = "AI 診斷與修復";
+          });
       });
     }
 

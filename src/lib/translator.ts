@@ -743,6 +743,38 @@ async function callChatCompletion(opts: {
   throw new Error(`${isDeepSeek ? 'DeepSeek ' : ''}API 請求失敗 (重試 ${opts.maxRetries} 次): ${String(lastErr)}`);
 }
 
+export interface AgentCompletionOptions {
+  apiBase: string;
+  apiKeys: string[];
+  model: string;
+  reasoningEffort: string;
+  temperature?: number;
+  maxRetries?: number;
+  timeoutSec?: number;
+  systemPrompt: string;
+  userText: string;
+  jsonMode?: boolean;
+  stopSignal?: StopSignal;
+}
+
+export async function callAgentCompletion(opts: AgentCompletionOptions): Promise<string> {
+  const pool = new ApiKeyPool(opts.apiKeys);
+  return callChatCompletion({
+    apiBase: opts.apiBase,
+    apiKey: opts.apiKeys[0] || '',
+    keyPool: pool,
+    model: opts.model,
+    reasoningEffort: opts.reasoningEffort,
+    temperature: opts.temperature ?? 0.15,
+    maxRetries: opts.maxRetries ?? 2,
+    timeoutSec: opts.timeoutSec ?? 75,
+    systemPrompt: opts.systemPrompt,
+    userText: opts.userText,
+    jsonMode: opts.jsonMode ?? true,
+    stopSignal: opts.stopSignal,
+  });
+}
+
 export interface ProgressCallback {
   (done: number, total: number, src: string, dst: string): void;
 }

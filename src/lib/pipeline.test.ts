@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.16 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.17 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.16');
-  assert.equal(APP_VERSION, '3.0.16');
+  assert.equal(pkg.version, '3.0.17');
+  assert.equal(APP_VERSION, '3.0.17');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.16/m, 'README.md must include a v3.0.16 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.16-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.17/m, 'README.md must include a v3.0.17 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.17-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -13366,7 +13366,7 @@ test('v3.0.16 full-stack optimizations: O(1) cache lookup + WeakMap validation, 
   const { extractEntries } = await import('./rpgmParser');
   const { renderMenuHookPluginJs, MENU_HOOK_PLUGIN_VERSION } = await import('./menuHookPlugin');
 
-  assert.equal(MENU_HOOK_PLUGIN_VERSION, '3.0.16');
+  assert.equal(MENU_HOOK_PLUGIN_VERSION, '3.0.17');
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-v3016-'));
   try {

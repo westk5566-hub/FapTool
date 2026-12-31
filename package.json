@@ -1,6 +1,6 @@
 {
   "name": "rpgm-translator-web",
-  "version": "3.0.16",
+  "version": "3.0.17",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,7 @@
     "build": "tsc --noEmit",
     "bundle": "node scripts/build-bundle.mjs",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/lib/pipeline.test.ts"
+    "test": "tsx --test src/lib/pipeline.test.ts src/lib/repairAgent.test.ts"
   },
   "dependencies": {
     "@pdf-lib/fontkit": "^1.1.1",

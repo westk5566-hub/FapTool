@@ -32,6 +32,8 @@ export interface AppConfig {
   fallback_api_base: string;
   fallback_api_keys_raw: string;
   fallback_model: string;
+  agent_model: string;
+  agent_reasoning_effort: string;
   auto_replace_font: boolean;
   custom_font_path: string;
   adv_font_scale: number;
@@ -74,6 +76,8 @@ export const DEFAULT_CONFIG: AppConfig = {
   fallback_api_base: 'https://api.deepseek.com',
   fallback_api_keys_raw: '',
   fallback_model: 'deepseek-chat',
+  agent_model: '',
+  agent_reasoning_effort: 'high',
   auto_replace_font: true,
   custom_font_path: '',
   adv_font_scale: 100,
