@@ -650,6 +650,7 @@ async function startTranslate() {
   try {
     await api("/api/translate/start", "POST", collectConfig());
     showToast("翻譯已開始");
+    pollStatus(true);
   } catch (e) {
     if (btn) btn.disabled = false;
     showNotice(e.message, "無法啟動翻譯");
@@ -666,6 +667,7 @@ async function polishExisting() {
   try {
     await api("/api/translate/polish_existing", "POST", collectConfig());
     showToast("批量潤色已開始");
+    pollStatus(true);
   } catch (e) {
     if (btn) btn.disabled = false;
     showNotice(e.message, "無法啟動潤色");
@@ -996,7 +998,18 @@ function copyLogsToClipboard() {
   }
 }
 
-async function pollStatus() {
+let _pollStatusInFlight = false;
+let _idlePollTick = 0;
+let _lastLogSignature = "";
+
+async function pollStatus(force = false) {
+  if (_pollStatusInFlight) return;
+  if (!force && !LAST_TRANSLATE_RUNNING) {
+    if (typeof document !== "undefined" && document.hidden) return;
+    _idlePollTick = (_idlePollTick + 1) % 3;
+    if (_idlePollTick !== 1) return;
+  }
+  _pollStatusInFlight = true;
   try {
     const st = await api("/api/translate/status");
     const pct = st.total > 0 ? Math.min(100, Math.round((st.done / st.total) * 100)) : 0;
@@ -1016,17 +1029,30 @@ async function pollStatus() {
     const retryBtn = document.getElementById("btn-retry");
     if (retryBtn) retryBtn.disabled = st.running || TASK_ACTION_IN_FLIGHT;
 
-    if (LAST_TRANSLATE_RUNNING !== Boolean(st.running)) {
-      LAST_TRANSLATE_RUNNING = Boolean(st.running);
+    const wasRunning = LAST_TRANSLATE_RUNNING;
+    const nowRunning = Boolean(st.running);
+    if (wasRunning !== nowRunning) {
+      LAST_TRANSLATE_RUNNING = nowRunning;
       updateWorkflowStepper();
+      if (wasRunning && !nowRunning && getCurrentGameDir()) {
+        scanGame().catch(() => {});
+      }
     }
 
     const retryCount = Math.max(Number(st.failed_count || 0), LAST_SCAN_MISSING);
     updateRetryButton(st.running, retryCount);
 
-    LAST_RAW_LOGS = Array.isArray(st.logs) ? st.logs : [];
-    renderFilteredLogs();
-  } catch (_) {}
+    const logs = Array.isArray(st.logs) ? st.logs : [];
+    const sig = `${LOG_FILTER}|${logs.length}|${logs.length > 0 ? logs[logs.length - 1] : ""}`;
+    if (sig !== _lastLogSignature) {
+      _lastLogSignature = sig;
+      LAST_RAW_LOGS = logs;
+      renderFilteredLogs();
+    }
+  } catch (_) {
+  } finally {
+    _pollStatusInFlight = false;
+  }
 }
 
 /* ---- Library & Portal ---- */

@@ -445,19 +445,10 @@ interface EntryCacheRecord {
 const ENTRY_CACHE = new Map<string, EntryCacheRecord>();
 
 function computeGameDataFingerprint(gameDir: string, scanJs: boolean): string {
-  const parts: string[] = [`parserVer:3`, `scanJs:${scanJs ? 1 : 0}`];
+  const parts: string[] = [`parserVer:4`, `scanJs:${scanJs ? 1 : 0}`];
   const candidateDirs = [
     path.join(gameDir, 'data'),
-    path.join(gameDir, 'data', 'csv'),
-    path.join(gameDir, 'data', 'text'),
-    path.join(gameDir, 'data', 'scenario'),
     path.join(gameDir, 'www', 'data'),
-    path.join(gameDir, 'www', 'data', 'csv'),
-    path.join(gameDir, 'www', 'data', 'text'),
-    path.join(gameDir, 'csv'),
-    path.join(gameDir, 'text'),
-    path.join(gameDir, 'www', 'csv'),
-    path.join(gameDir, 'www', 'text'),
     path.join(gameDir, 'Data'),
     path.join(gameDir, 'Data', 'BasicData'),
     path.join(gameDir, 'Data', 'MapData'),
@@ -465,6 +456,26 @@ function computeGameDataFingerprint(gameDir: string, scanJs: boolean): string {
     path.join(gameDir, 'script'),
     gameDir,
   ];
+  // Dynamically include non-media subdirectories (up to 2 levels under gameDir / www) so custom extra-doc folders
+  // (e.g. events/, scenes/, quest/, csv/, text/) are accurately fingerprinted on edit/patch/restore.
+  const dynamicParents = [
+    gameDir,
+    path.join(gameDir, 'www'),
+    path.join(gameDir, 'data'),
+    path.join(gameDir, 'www', 'data'),
+  ];
+  for (const pDir of dynamicParents) {
+    try {
+      const subEnts = fs.readdirSync(pDir, { withFileTypes: true });
+      for (const ent of subEnts) {
+        if (!ent.isDirectory() || shouldSkipDirName(ent.name)) continue;
+        if (ent.name.toLowerCase() === 'js') continue;
+        candidateDirs.push(path.join(pDir, ent.name));
+      }
+    } catch {
+      // ignore missing parent
+    }
+  }
   if (scanJs) {
     candidateDirs.push(
       path.join(gameDir, 'js'),

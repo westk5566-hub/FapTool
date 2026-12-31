@@ -243,6 +243,7 @@ export class TranslationCache {
   private readonly flushDelayMs: number;
   private readonly maxDirtyWrites: number;
   private records = new Map<string, CacheRecord>();
+  private validationMemo = new WeakMap<CacheRecord, ReturnType<typeof validateTranslation>>();
   private dirty = false;
   private dirtyWrites = 0;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -273,13 +274,22 @@ export class TranslationCache {
     return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
   }
 
-  private static makeKey(sourceHash: string, targetLang: string): string {
-    return `${targetLang}\0${sourceHash}`;
+  private static makeSourceKey(sourceText: string, targetLang: string): string {
+    return `${targetLang}\0${sourceText}`;
+  }
+
+  private getValidationResult(rec: CacheRecord): ReturnType<typeof validateTranslation> {
+    let cached = this.validationMemo.get(rec);
+    if (!cached) {
+      cached = validateTranslation(rec.sourceText, rec.translatedText, rec.targetLang);
+      this.validationMemo.set(rec, cached);
+    }
+    return cached;
   }
 
   private isRecordValid(rec: CacheRecord): boolean {
     if (rec.model === '__FAILED__') return false;
-    const check = validateTranslation(rec.sourceText, rec.translatedText, rec.targetLang);
+    const check = this.getValidationResult(rec);
     if (rec.model === 'manual_edit') {
       // Allow manual overrides unless empty or obvious refusal/tag leak
       return check.ok || (check.reason !== 'empty' && check.reason !== 'refusal' && check.reason !== 'tag_leak');
@@ -301,10 +311,10 @@ export class TranslationCache {
             typeof item.translatedText === 'string'
           ) {
             const h =
-              typeof item.sourceHash === 'string'
+              typeof item.sourceHash === 'string' && item.sourceHash
                 ? item.sourceHash
                 : TranslationCache.hashText(item.sourceText);
-            this.records.set(TranslationCache.makeKey(h, item.targetLang), {
+            this.records.set(TranslationCache.makeSourceKey(item.sourceText, item.targetLang), {
               sourceHash: h,
               targetLang: item.targetLang,
               sourceText: item.sourceText,
@@ -409,15 +419,13 @@ export class TranslationCache {
   }
 
   get(sourceText: string, targetLang: string): string | null {
-    const h = TranslationCache.hashText(sourceText);
-    const rec = this.records.get(TranslationCache.makeKey(h, targetLang));
+    const rec = this.records.get(TranslationCache.makeSourceKey(sourceText, targetLang));
     if (!rec || !this.isRecordValid(rec)) return null;
     return rec.translatedText;
   }
 
   getRecord(sourceText: string, targetLang: string): CacheRecord | null {
-    const h = TranslationCache.hashText(sourceText);
-    return this.records.get(TranslationCache.makeKey(h, targetLang)) ?? null;
+    return this.records.get(TranslationCache.makeSourceKey(sourceText, targetLang)) ?? null;
   }
 
   set(
@@ -429,9 +437,9 @@ export class TranslationCache {
     stages?: StageTranslationMeta,
     options?: { preserveStages?: boolean },
   ): void {
-    const h = TranslationCache.hashText(sourceText);
-    const key = TranslationCache.makeKey(h, targetLang);
+    const key = TranslationCache.makeSourceKey(sourceText, targetLang);
     const existing = this.records.get(key);
+    const h = existing?.sourceHash || TranslationCache.hashText(sourceText);
     const preserve = options?.preserveStages ?? (model === 'manual_edit' || model === 'ai_polish' || model.startsWith('polish:'));
     const stageFields = buildCompactStageFields(existing, stages, preserve);
     const rec: CacheRecord = {
@@ -453,11 +461,11 @@ export class TranslationCache {
     const now = Date.now() / 1000;
     const defaultStages: StageTranslationMeta | undefined =
       model === 'static_dict' ? { finalSource: 'static' } : undefined;
+    const preserve = model === 'manual_edit' || model === 'ai_polish' || model.startsWith('polish:');
     for (const [src, dst] of items) {
-      const h = TranslationCache.hashText(src);
-      const key = TranslationCache.makeKey(h, targetLang);
+      const key = TranslationCache.makeSourceKey(src, targetLang);
       const existing = this.records.get(key);
-      const preserve = model === 'manual_edit' || model === 'ai_polish' || model.startsWith('polish:');
+      const h = existing?.sourceHash || TranslationCache.hashText(src);
       const stageFields = buildCompactStageFields(existing, defaultStages, preserve);
       this.records.set(key, {
         sourceHash: h,
@@ -476,9 +484,9 @@ export class TranslationCache {
     if (items.length === 0) return;
     const now = Date.now() / 1000;
     for (const item of items) {
-      const h = TranslationCache.hashText(item.src);
-      const key = TranslationCache.makeKey(h, targetLang);
+      const key = TranslationCache.makeSourceKey(item.src, targetLang);
       const existing = this.records.get(key);
+      const h = existing?.sourceHash || TranslationCache.hashText(item.src);
       const model = item.model ?? defaultModel;
       const preserve = item.preserveStages ?? (model === 'manual_edit' || model === 'ai_polish' || model.startsWith('polish:'));
       const stageFields = buildCompactStageFields(existing, item.stages, preserve);
@@ -506,11 +514,12 @@ export class TranslationCache {
       if (rec.targetLang !== targetLang || rec.model === '__FAILED__' || rec.model === 'manual_edit') {
         continue;
       }
-      const check = validateTranslation(rec.sourceText, rec.translatedText, targetLang);
+      const check = this.getValidationResult(rec);
       if (!check.ok) {
         rec.model = '__FAILED__';
         rec.translatedText = rec.sourceText;
         rec.failReason = check.detail || '攔截到異常譯文';
+        this.validationMemo.delete(rec);
         cleaned++;
       }
     }
@@ -606,8 +615,7 @@ export class TranslationCache {
     let removed = 0;
     for (const src of sourceTexts) {
       if (typeof src !== 'string' || !src) continue;
-      const h = TranslationCache.hashText(src);
-      if (this.records.delete(TranslationCache.makeKey(h, targetLang))) {
+      if (this.records.delete(TranslationCache.makeSourceKey(src, targetLang))) {
         removed++;
       }
     }

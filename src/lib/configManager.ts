@@ -106,7 +106,61 @@ const PER_GAME_KEYS: Array<keyof AppConfig> = [
   'scan_plugins_js',
 ];
 
+interface CachedConfigEntry {
+  mtimeMs: number;
+  size: number;
+  cfg: AppConfig;
+}
+
+const CONFIG_MEMORY_CACHE = new Map<string, CachedConfigEntry>();
+
+function cloneAppConfig(src: AppConfig): AppConfig {
+  return {
+    ...src,
+    prompt_styles: src.prompt_styles.map((s) => ({ ...s })),
+  };
+}
+
+function storeCachedConfig(resolvedPath: string, cfg: AppConfig, st?: fs.Stats): void {
+  let statObj = st;
+  if (!statObj) {
+    try {
+      statObj = fs.statSync(resolvedPath);
+    } catch {
+      return;
+    }
+  }
+  if (CONFIG_MEMORY_CACHE.size > 32) {
+    const oldest = CONFIG_MEMORY_CACHE.keys().next().value;
+    if (oldest) CONFIG_MEMORY_CACHE.delete(oldest);
+  }
+  CONFIG_MEMORY_CACHE.set(resolvedPath, {
+    mtimeMs: statObj.mtimeMs,
+    size: statObj.size,
+    cfg: cloneAppConfig(cfg),
+  });
+}
+
 export function loadConfig(configPath: string): AppConfig {
+  const resolved = path.resolve(configPath);
+  let fileStat: fs.Stats | null = null;
+  try {
+    fileStat = fs.statSync(resolved);
+  } catch {
+    fileStat = null;
+  }
+
+  // Race-free mtime+size cache: only serve from memory when file exists and is older than 50ms
+  // (prevents racy-filesystem same-millisecond overwrites in rapid sequential writes while hitting 100% on normal HTTP traffic)
+  if (fileStat && Date.now() - fileStat.mtimeMs > 50) {
+    const hit = CONFIG_MEMORY_CACHE.get(resolved);
+    if (hit && hit.mtimeMs === fileStat.mtimeMs && hit.size === fileStat.size) {
+      return cloneAppConfig(hit.cfg);
+    }
+  } else if (!fileStat) {
+    CONFIG_MEMORY_CACHE.delete(resolved);
+  }
+
   const cfg: AppConfig = {
     ...DEFAULT_CONFIG,
     prompt_styles: createBuiltinPromptStyles(),
@@ -115,8 +169,8 @@ export function loadConfig(configPath: string): AppConfig {
   let savedRawStyles: unknown = undefined;
   let savedObj: Record<string, unknown> | null = null;
   try {
-    if (fs.existsSync(configPath)) {
-      const saved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    if (fileStat) {
+      const saved = JSON.parse(fs.readFileSync(resolved, 'utf8'));
       if (saved && typeof saved === 'object') {
         savedObj = saved as Record<string, unknown>;
         savedRawStyles = savedObj.prompt_styles;
@@ -143,10 +197,15 @@ export function loadConfig(configPath: string): AppConfig {
   }
   if (needsPersist) {
     try {
-      writeJsonAtomic(configPath, cfg);
+      writeJsonAtomic(resolved, cfg);
+      storeCachedConfig(resolved, cfg);
+      return cloneAppConfig(cfg);
     } catch {
       // Read-only fallback
     }
+  }
+  if (fileStat) {
+    storeCachedConfig(resolved, cfg, fileStat);
   }
   return cfg;
 }
@@ -168,7 +227,8 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
 }
 
 export function saveConfig(configPath: string, data: Partial<AppConfig>): void {
-  const existing = loadConfig(configPath);
+  const resolved = path.resolve(configPath);
+  const existing = loadConfig(resolved);
   const merged: AppConfig = {
     ...existing,
     ...data,
@@ -195,7 +255,8 @@ export function saveConfig(configPath: string, data: Partial<AppConfig>): void {
   } else {
     merged.r18_prompt = activeStyle.system_prompt;
   }
-  writeJsonAtomic(configPath, merged);
+  writeJsonAtomic(resolved, merged);
+  storeCachedConfig(resolved, merged);
 }
 
 export function loadGameProfile(gameDir: string): Partial<AppConfig> {

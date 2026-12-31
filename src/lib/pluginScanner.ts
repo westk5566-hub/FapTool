@@ -27,11 +27,18 @@ const DANGEROUS_STATEMENT_RE =
 
 // Whitelist 1: 1st argument of known UI text/menu rendering calls (never 2nd arg like addCommand's symbol)
 const SAFE_CALL_FIRST_ARG_RE =
-  /(?:\b(?:drawText|drawTextEx|fillText|strokeText|addCommand|setText|setHelpText|showText|addText|drawHeader|drawTitle|drawCaption|alert|confirm)|\$gameMessage\s*\.\s*add)\s*\(\s*$/;
+  /(?:\b(?:drawText|drawTextEx|fillText|strokeText|addCommand|setText|changeText|setHelpText|showText|addText|drawHeader|drawTitle|drawCaption|drawLabel|setTitle|setCaption|addLog|pushLog|showPopup|setSpeakerName|alert|confirm)|\$gameMessage\s*\.\s*(?:add|setSpeakerName))\s*\(\s*$/;
 
 // Whitelist 2: Explicit UI display property / variable assignment (intentionally excludes bare "name" used by Audio/Plugin descriptors)
 const SAFE_DISPLAY_PROP_RE =
-  /\b(?:helpText|help|label|caption|title|header|footer|description|desc|message|msg|text|displayName|menuName|commandName|buttonText|confirmText|cancelText|promptText|completeMessage|completeText|rateText|categoryName|subCategoryName|unknownText|maskText|emptyText|noticeText|profileText|detailText|infoText|format)\s*[:=]\s*(?:String\s*\(\s*)?(?:[A-Za-z0-9_$.]+\s*\[[^\]]+\]\s*\|\|\s*)?$/;
+  /\b(?:helpText|help|helpMessage|label|labelText|caption|title|titleText|windowTitle|sceneTitle|subTitle|header|footer|description|desc|message|msg|text|displayName|menuName|menuText|commandName|buttonText|confirmText|cancelText|promptText|completeMessage|completeText|rateText|categoryName|subCategoryName|unknownText|maskText|emptyText|noticeText|profileText|detailText|infoText|statusText|stateText|rankText|tabName|logText|tipText|hintText|questName|areaName|mapName|placeName|floorName|chapterName|sectionName|conditionText|effectText|rewardText|costText|valueText|unitText|warningText|errorMessage|prefix|suffix|format)\s*[:=]\s*(?:String\s*\(\s*)?(?:[A-Za-z0-9_$.]+\s*\[[^\]]+\]\s*\|\|\s*)?$/;
+
+// Whitelist 3: Ternary branch (`cond ? '解放済み' : '未解放'`), UI getter `return '未解放';`, or array literal of Japanese labels
+const SAFE_DISPLAY_FUNC_RE =
+  /\b(?:drawText|drawTextEx|fillText|strokeText|addCommand|setText|changeText|setHelpText|showText|addText|setSpeakerName|helpText|titleText|statusText|labelText|commandName|categoryName|description|message|format|text|label|caption|title|header|name|tabs|menus|headers|titles|labels|messages|choices)\b/i;
+
+const DANGEROUS_ARRAY_PROP_RE =
+  /\b(?:symbol|symbols|key|keys|id|ids|code|codes|tag|tags|meta|note|notes|type|types|mode|modes|file|files|image|images|picture|pictures|se|bgm|bgs|me|sound|audio|script|scripts|eval|formula|cond|condition|plugin|plugins|switch|switches|var|vars|variable|variables|command|commands)\s*[:=]\s*\[\s*$/i;
 
 export interface SafeStringToken {
   start: number;
@@ -69,6 +76,78 @@ function getStatementPrefix(source: string, pos: number): string {
 }
 
 /**
+ * Inspects the nearest unclosed enclosing delimiter before `pos` (up to 320 chars back).
+ * Distinguishes bracket property access (`obj['k']`) from array literals (`['A', 'B']`).
+ */
+function inspectEnclosingDelimiter(
+  source: string,
+  pos: number,
+): { opener: '[' | '(' | '{' | ''; isIndexAccess: boolean; openerPos: number } {
+  const minIdx = Math.max(0, pos - 320);
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let inQuote: '' | '"' | "'" | '`' = '';
+
+  for (let i = pos - 1; i >= minIdx; i--) {
+    const ch = source[i];
+    if (inQuote) {
+      if (ch === inQuote && source[i - 1] !== '\\') inQuote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inQuote = ch;
+      continue;
+    }
+    if (ch === ')') { parenDepth++; continue; }
+    if (ch === ']') { bracketDepth++; continue; }
+    if (ch === '}') { braceDepth++; continue; }
+    if (ch === '(') {
+      if (parenDepth === 0) return { opener: '(', isIndexAccess: false, openerPos: i };
+      parenDepth--;
+      continue;
+    }
+    if (ch === '{') {
+      if (braceDepth === 0) return { opener: '{', isIndexAccess: false, openerPos: i };
+      braceDepth--;
+      continue;
+    }
+    if (ch === '[') {
+      if (bracketDepth === 0) {
+        // Check character before '[' (ignoring whitespace) to distinguish `obj['k']` vs `['A', 'B']`
+        let prevIdx = i - 1;
+        while (prevIdx >= 0 && /\s/.test(source[prevIdx])) prevIdx--;
+        const prevCh = prevIdx >= 0 ? source[prevIdx] : '';
+        const isIndexAccess = /[A-Za-z0-9_$)\]]/.test(prevCh);
+        return { opener: '[', isIndexAccess, openerPos: i };
+      }
+      bracketDepth--;
+      continue;
+    }
+    if (ch === ';') break;
+  }
+  return { opener: '', isIndexAccess: false, openerPos: -1 };
+}
+
+/**
+ * Returns true if `beforeTrimmed` ends with a ternary `:` (preceded by a matching `?` in the same expression,
+ * and NOT an object property key like `{ symbol: '...' }`).
+ */
+function isTernaryElseColon(stmtPrefix: string, beforeTrimmed: string): boolean {
+  if (!beforeTrimmed.endsWith(':')) return false;
+  const qIdx = stmtPrefix.lastIndexOf('?');
+  if (qIdx < 0) return false;
+  const between = stmtPrefix.slice(qIdx + 1, stmtPrefix.length);
+  // If an unclosed '{' appears after '?', this ':' is an object property key, not the ternary else
+  let braceDepth = 0;
+  for (let i = 0; i < between.length; i++) {
+    if (between[i] === '{') braceDepth++;
+    else if (between[i] === '}') braceDepth = Math.max(0, braceDepth - 1);
+  }
+  return braceDepth === 0;
+}
+
+/**
  * Checks if a quoted string literal at [start, end) is in a safe UI display context.
  */
 function isSafeDisplayContext(source: string, start: number, end: number, value: string): boolean {
@@ -82,10 +161,11 @@ function isSafeDisplayContext(source: string, start: number, end: number, value:
   const after = source.slice(end, Math.min(source.length, end + 60));
   const beforeTrimmed = before.trimEnd();
   const afterTrimmed = after.trimStart();
+  const enclosing = inspectEnclosingDelimiter(source, start);
 
   // --- Hard Danger Blacklist ---
   // 1. Bracket lookup key: obj['...'], params['...'], meta['...']
-  if (beforeTrimmed.endsWith('[') || afterTrimmed.startsWith(']')) return false;
+  if (enclosing.opener === '[' && enclosing.isIndexAccess) return false;
 
   // 2. Switch case or object literal property key: case '...': or { '...': val }
   if (/\bcase\s+$/.test(before)) return false;
@@ -103,6 +183,9 @@ function isSafeDisplayContext(source: string, start: number, end: number, value:
     if (!isSafeFallback) return false;
   }
 
+  // Never extract colon-tag scenario/script directives
+  if (/^\s*:[A-Za-z_][A-Za-z0-9_-]*(?:[\s:;=(/\[]|$)/.test(trimmed)) return false;
+
   // --- Safe Display Whitelist ---
   if (SAFE_CALL_FIRST_ARG_RE.test(beforeTrimmed)) {
     return true;
@@ -113,6 +196,30 @@ function isSafeDisplayContext(source: string, start: number, end: number, value:
   // RPG Maker UI format strings like '収集率 %1 %'.format(rate)
   if (afterTrimmed.startsWith('.format(')) {
     return true;
+  }
+  // Ternary branches (`flag ? '解放済み' : '未解放'`) — strictly verify ':' belongs to a ternary, NEVER `{ symbol: '...' }`
+  if (beforeTrimmed.endsWith('?') || isTernaryElseColon(stmtPrefix, beforeTrimmed)) {
+    if (HAS_KANA_RE.test(value) || SAFE_DISPLAY_FUNC_RE.test(stmtPrefix)) {
+      return true;
+    }
+  }
+  // UI getter returns (`return '未解放';`)
+  if (/\breturn\s*$/.test(beforeTrimmed) && /^(?:;|\}|$|\r?\n)/.test(afterTrimmed)) {
+    if (HAS_KANA_RE.test(value) || SAFE_DISPLAY_FUNC_RE.test(stmtPrefix)) {
+      return true;
+    }
+  }
+  // String array literals of Japanese UI labels (`['迷宮街', 'ギルド', '宿屋']`), NEVER function args like `addCommand('a', 'b', true)`
+  if (
+    enclosing.opener === '[' &&
+    !enclosing.isIndexAccess &&
+    /(?:\[|,)\s*$/.test(beforeTrimmed) &&
+    /^(?:,|\])/.test(afterTrimmed)
+  ) {
+    const arrPrefix = source.slice(Math.max(0, enclosing.openerPos - 80), enclosing.openerPos + 1);
+    if (!DANGEROUS_ARRAY_PROP_RE.test(arrPrefix) && (HAS_KANA_RE.test(value) || SAFE_DISPLAY_FUNC_RE.test(arrPrefix))) {
+      return true;
+    }
   }
 
   return false;
@@ -146,19 +253,36 @@ export function findSafePluginDisplayTokens(source: string): SafeStringToken[] {
       continue;
     }
 
-    // Template literal `...` (skip entirely so ${...} expressions are never broken)
+    // Template literal `...`: skip interpolated `${...}` templates, but extract pure static Japanese display labels
     if (ch === '`') {
+      const start = i;
       i++;
+      let raw = '';
+      let hasExpr = false;
+      let closed = false;
       while (i < len) {
-        if (source[i] === '\\') {
+        if (source[i] === '\\' && i + 1 < len) {
+          raw += source[i] + source[i + 1];
           i += 2;
           continue;
         }
+        if (source[i] === '$' && source[i + 1] === '{') {
+          hasExpr = true;
+        }
         if (source[i] === '`') {
           i++;
+          closed = true;
           break;
         }
+        raw += source[i];
         i++;
+      }
+      if (closed && !hasExpr && !raw.includes('\n') && !raw.includes('\r')) {
+        const end = i;
+        const decoded = unescapeJsLiteral(raw);
+        if (isSafeDisplayContext(source, start, end, decoded)) {
+          tokens.push({ start, end, quote: '"', value: decoded });
+        }
       }
       continue;
     }
@@ -395,12 +519,14 @@ const LONG_TEXT_PARAM_KEY_RE =
 
 function isSafePluginParamValue(val: string, key: string): boolean {
   const trimmed = val.trim();
-  const isLongField = LONG_TEXT_PARAM_KEY_RE.test(key);
+  const isLongField = LONG_TEXT_PARAM_KEY_RE.test(key) || isSafePluginParamKey(key);
   const maxLen = isLongField ? 4000 : 240;
   if (trimmed.length < 2 || trimmed.length > maxLen) return false;
   if (!isLongField && (trimmed.includes('\n') || trimmed.includes('\r'))) return false;
   // Allow Kana OR pure-Kanji >= 2 chars (e.g. "回想", "実績", "設定") for safe display keys
   if (!HAS_JP_OR_CJK_RE.test(trimmed)) return false;
+  if (/^\s*:[A-Za-z_][A-Za-z0-9_-]*(?:[\s:;=(/\[]|$)/.test(trimmed)) return false;
+  if (/(?:^|[\s\r\n]):(?:script|eval|js|end)(?:[\s:;=(/\[]|$)/i.test(trimmed)) return false;
   if (isLikelyJsCodeString(trimmed)) return false;
   // Allow RPG Maker control codes (\C[2], \N[1], \V[3], \I[5], \tx[id], etc.) while rejecting real file paths/URLs
   const withoutRpgmCodes = trimmed.replace(/\\[A-Za-z]+(?:\[[^\]]*\])?/g, '').trim();

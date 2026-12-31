@@ -997,6 +997,120 @@ export function renderSaveSyncBridgeJs(
     return null;
   }
 
+  function safeTrunc(str, maxLen) {
+    var s = String(str == null ? "" : str);
+    return s.length > maxLen ? s.slice(0, maxLen) + "...(truncated)" : s;
+  }
+
+  function collectRpgmRuntimeContext() {
+    var lines = [];
+    try {
+      var sm = window.SceneManager;
+      if (sm && sm._scene && sm._scene.constructor && sm._scene.constructor.name) {
+        lines.push("Scene: " + sm._scene.constructor.name);
+      }
+    } catch (_) {}
+
+    try {
+      var gm = window.$gameMap;
+      if (gm && typeof gm.mapId === "function") {
+        lines.push("MapId: " + gm.mapId());
+      }
+      var interp = gm && gm._interpreter;
+      var depth = 0;
+      while (interp && interp._childInterpreter && depth < 6) {
+        interp = interp._childInterpreter;
+        depth++;
+      }
+      if (interp && Array.isArray(interp._list) && interp._list.length > 0) {
+        var idx = Number(interp._index || 0);
+        lines.push(
+          "ActiveInterpreter(depth=" + depth + "): mapId=" + (interp._mapId || 0) +
+          ", eventId=" + (interp._eventId || 0) +
+          ", index=" + idx + "/" + interp._list.length
+        );
+        var from = Math.max(0, idx - 5);
+        var to = Math.min(interp._list.length - 1, idx + 8);
+        lines.push("NearbyCommands:");
+        for (var ci = from; ci <= to; ci++) {
+          var cmd = interp._list[ci];
+          if (!cmd) continue;
+          var mark = ci === idx ? ">> " : "   ";
+          var pStr = "";
+          try { pStr = safeTrunc(JSON.stringify(cmd.parameters), 220); } catch (_) { pStr = "[unserializable]"; }
+          lines.push(mark + "[" + ci + "] code=" + cmd.code + " params=" + pStr);
+        }
+      }
+    } catch (_) {}
+
+    try {
+      var gmsg = window.$gameMessage;
+      if (gmsg) {
+        if (gmsg._speakerName) lines.push("MessageSpeaker: " + safeTrunc(gmsg._speakerName, 80));
+        if (Array.isArray(gmsg._texts) && gmsg._texts.length > 0) {
+          lines.push("MessageTexts: " + safeTrunc(JSON.stringify(gmsg._texts.slice(0, 8)), 400));
+        }
+      }
+    } catch (_) {}
+
+    try {
+      var em = (typeof $externMessage !== "undefined" ? $externMessage : window.$externMessage);
+      if (em) {
+        var mapObj = em._map;
+        var mapKeys = mapObj && typeof mapObj === "object" ? Object.keys(mapObj) : [];
+        lines.push(
+          "ExternMessage: path=" + String(em.CsvFilePath || "") +
+          ", encode=" + String(em.CsvFileEncode || "") +
+          ", mapKeys=" + mapKeys.length
+        );
+        var unclosed = [];
+        for (var ki = 0; ki < mapKeys.length && unclosed.length < 5; ki++) {
+          var mk = mapKeys[ki];
+          var mv = mapObj[mk];
+          var flat = Array.isArray(mv) ? mv.join("\\n") : (typeof mv === "string" ? mv : "");
+          if (flat && /(?:^|\\r?\\n)\\s*:script(?:[\\s\\[;=(/]|$)/i.test(flat)) {
+            var sLines = flat.split(/\\r?\\n/);
+            var open = false;
+            for (var si = 0; si < sLines.length; si++) {
+              var st = sLines[si].trim();
+              if (!open && /^:script(?:[\\s\\[;=(/]|$)/i.test(st)) open = true;
+              else if (open && /^:end(?:[\\s\\[;=(/]|$)/i.test(st)) open = false;
+            }
+            if (open) unclosed.push(mk + " => " + safeTrunc(flat, 180));
+          }
+        }
+        if (unclosed.length > 0) {
+          lines.push("ExternMessageUnclosedScripts(" + unclosed.length + "): " + unclosed.join(" | "));
+        }
+      }
+    } catch (_) {}
+
+    try {
+      var pl = window.$plugins;
+      if (Array.isArray(pl)) {
+        var activePl = [];
+        for (var pi = 0; pi < pl.length; pi++) {
+          if (pl[pi] && pl[pi].status && pl[pi].name) activePl.push(pl[pi].name);
+        }
+        lines.push("ActivePlugins(" + activePl.length + "): " + activePl.join(", "));
+      }
+    } catch (_) {}
+
+    try {
+      var uns = window.__ftUntranslatedSamples;
+      if (Array.isArray(uns) && uns.length > 0) {
+        lines.push("UntranslatedSamples(" + uns.length + "):");
+        for (var ui = 0; ui < Math.min(uns.length, 25); ui++) {
+          lines.push("  - " + safeTrunc(uns[ui], 140));
+        }
+      }
+    } catch (_) {}
+
+    return lines.join("\\n");
+  }
+
+  window.__ftCollectRuntimeDiagnostics = collectRpgmRuntimeContext;
+
   function forwardBootError(name, message, stack, source, line, col) {
     try {
       var n = String(name || "Error");
@@ -1014,14 +1128,14 @@ export function renderSaveSyncBridgeJs(
         }
       }
       var sig = n + "|" + m + "|" + s.slice(0, 120);
-      if (sig === reportedErrorSig) return;
+      if (n !== "Diagnostics" && sig === reportedErrorSig) return;
       reportedErrorSig = sig;
       if (window.parent && window.parent !== window) {
         window.parent.postMessage({
           type: "faptool-game-error",
           name: n,
           message: m,
-          stack: s.slice(0, 2400),
+          stack: s.slice(0, 7500),
           source: outSource,
           line: outLine,
           col: outCol
@@ -1162,6 +1276,37 @@ export function renderSaveSyncBridgeJs(
       forwardBootError("UnhandledRejection", String(reason), "", "", 0, 0);
     }
   });
+
+  // Intercept window.alert (e.g. plugin script errors like "スクリプトが :endタグ で閉じられていません。")
+  // so exact plugin file/line stack trace + active event interpreter + ExternMessage state are captured.
+  try {
+    if (typeof window.alert === "function" && !window.alert.__faptoolAlertTracked) {
+      var _origAlert = window.alert;
+      var trackedAlert = function (msg) {
+        try {
+          var alertText = msg === undefined ? "" : String(msg);
+          var trace = "";
+          try { trace = String(new Error("Alert: " + alertText).stack || ""); } catch (_) {}
+          var ctx = collectRpgmRuntimeContext();
+          var fullDetail = trace + (ctx ? "\\n\\n--- RPGM 執行期上下文 ---\\n" + ctx : "");
+          forwardBootError("Alert", alertText, fullDetail, "", 0, 0);
+        } catch (_) {}
+        return _origAlert.apply(window, arguments);
+      };
+      trackedAlert.__faptoolAlertTracked = true;
+      window.alert = trackedAlert;
+    }
+  } catch (_) {}
+
+  try {
+    window.addEventListener("message", function (ev) {
+      if (ev.origin !== window.location.origin) return;
+      if (ev.data && ev.data.type === "faptool-request-diagnostics") {
+        var ctx = collectRpgmRuntimeContext();
+        forwardBootError("Diagnostics", "即時執行期與漏翻診斷報告", ctx || "(尚無執行期資料)", "", 0, 0);
+      }
+    });
+  } catch (_) {}
 
   function mvIdToSlot(savefileId) {
     if (typeof savefileId === "string") {

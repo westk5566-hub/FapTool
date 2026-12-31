@@ -1963,6 +1963,7 @@ export function renderPlayShellHtml(
       <div class="kbd-hint">
         <strong>電腦鍵盤操作：</strong>方向鍵移動 · <strong>Z / Enter</strong> 確定 · <strong>X / ESC</strong> 選單 · <strong>Shift</strong> 加速 · <strong>Ctrl</strong> 快進 · <strong>Ins / F6~F11</strong> 外掛
       </div>
+      <button class="qol-btn qol-span2" type="button" id="btn-game-diag" title="匯出目前遊戲的錯誤堆疊、外掛清單、檔案結構與未翻譯文字樣本，方便除錯回報">除錯／漏翻診斷報告</button>
       <a class="qol-back" href="/lan/">返回遊戲書庫</a>
     </div>
   </div>
@@ -2212,11 +2213,42 @@ export function renderPlayShellHtml(
       focusGameFrame();
     });
 
+    var DIAG_GAME_ID = ${JSON.stringify(gid)};
     var errBanner = document.getElementById("game-error-banner");
     var errTitleEl = document.getElementById("game-error-title");
     var errDetailEl = document.getElementById("game-error-detail");
     var lastErrorReport = "";
     var errorHistory = [];
+    var cachedServerDiag = "";
+    var serverDiagFetching = false;
+
+    function renderCombinedErrorReport() {
+      if (!errDetailEl) return;
+      var body = errorHistory.join("\\n\\n--- 後續連帶錯誤 ---\\n");
+      if (cachedServerDiag) {
+        body += "\\n\\n=== 伺服器檔案與外掛診斷 ===\\n" + cachedServerDiag;
+      }
+      lastErrorReport = body;
+      errDetailEl.textContent = lastErrorReport;
+    }
+
+    function ensureServerDiagnostics() {
+      if (cachedServerDiag || serverDiagFetching || !DIAG_GAME_ID) return;
+      serverDiagFetching = true;
+      fetch("/api/games/" + encodeURIComponent(DIAG_GAME_ID) + "/diagnostics", {
+        headers: { "X-Requested-With": "FapTool" }
+      }).then(function (r) {
+        return r.ok ? r.json() : null;
+      }).then(function (data) {
+        if (data && typeof data.summary === "string" && data.summary) {
+          cachedServerDiag = data.summary;
+          renderCombinedErrorReport();
+        }
+      }).catch(function () {
+      }).finally(function () {
+        serverDiagFetching = false;
+      });
+    }
 
     function showGameErrorDiagnostic(msg) {
       if (!errBanner || !errTitleEl || !errDetailEl) return;
@@ -2232,15 +2264,38 @@ export function renderPlayShellHtml(
       if (loc) lines.push("來源位置: " + loc);
       if (stack) lines.push(stack);
       var entryReport = lines.join("\\n");
-      if (errorHistory.length === 0) {
+      if (name === "Diagnostics") {
+        errorHistory = [entryReport];
+        errTitleEl.textContent = "遊戲除錯／漏翻診斷報告（可一鍵複製回報）";
+      } else if (errorHistory.length === 0) {
         errorHistory.push(entryReport);
         errTitleEl.textContent = "遊戲啟動／腳本錯誤：" + name + (text ? " (" + text.slice(0, 64) + ")" : "");
       } else if (errorHistory.length < 4 && errorHistory.indexOf(entryReport) === -1) {
         errorHistory.push(entryReport);
       }
-      lastErrorReport = errorHistory.join("\\n\\n--- 後續連帶錯誤 ---\\n");
-      errDetailEl.textContent = lastErrorReport;
+      renderCombinedErrorReport();
       errBanner.classList.add("open");
+      ensureServerDiagnostics();
+    }
+
+    var diagBtn = document.getElementById("btn-game-diag");
+    if (diagBtn) {
+      diagBtn.addEventListener("click", function () {
+        panel.classList.remove("open");
+        cachedServerDiag = "";
+        try {
+          var cw = frame.contentWindow;
+          if (cw && typeof cw.__ftCollectRuntimeDiagnostics === "function") {
+            var ctx = cw.__ftCollectRuntimeDiagnostics();
+            showGameErrorDiagnostic({ name: "Diagnostics", message: "即時執行期與漏翻診斷報告", stack: ctx || "(尚無執行期資料)" });
+            return;
+          }
+          if (cw && cw.postMessage) {
+            cw.postMessage({ type: "faptool-request-diagnostics" }, window.location.origin);
+          }
+        } catch (_) {}
+        showGameErrorDiagnostic({ name: "Diagnostics", message: "即時執行期與漏翻診斷報告", stack: "(正在載入伺服器檔案與外掛結構...)" });
+      });
     }
 
     var copyErrBtn = document.getElementById("btn-copy-game-err");
@@ -2249,7 +2304,7 @@ export function renderPlayShellHtml(
         if (!lastErrorReport) return;
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(lastErrorReport).then(function () {
-            showOuterToast("已複製完整錯誤堆疊");
+            showOuterToast("已複製完整診斷報告");
           }).catch(function () {
             showOuterToast("無法存取剪貼簿，請手動選取文字複製");
           });
@@ -2263,6 +2318,7 @@ export function renderPlayShellHtml(
       reloadGameBtn.addEventListener("click", function () {
         errorHistory = [];
         lastErrorReport = "";
+        cachedServerDiag = "";
         if (errBanner) errBanner.classList.remove("open");
         frame.src = frame.src;
       });

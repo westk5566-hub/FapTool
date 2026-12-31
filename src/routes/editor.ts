@@ -11,10 +11,14 @@ import type { TextEntry } from '../lib/rpgmParser';
 import { polishSingleWithAi } from '../lib/translator';
 import type { ServerContext } from '../server/context';
 
+const HAS_POSSIBLE_CTRL_CODE_RE = /[\\[%]/;
+
 function matchesEditorQuery(text: string, normQuery: string, mode: ControlCodeMode = 'rpgm'): boolean {
   if (!normQuery) return true;
+  if (!text) return false;
   const rawNorm = text.normalize('NFKC').toLowerCase();
   if (rawNorm.includes(normQuery)) return true;
+  if (!HAS_POSSIBLE_CTRL_CODE_RE.test(text)) return false;
   const stripped = protectControlCodes(text, mode)
     .masked.replace(/__TAG_\d+__/g, '')
     .normalize('NFKC')
@@ -75,36 +79,80 @@ export function registerEditorRoutes(app: Express, ctx: ServerContext): void {
     let untranslatedCount = 0;
     let failedCount = 0;
 
-    const allRows: Array<{
-      src: string;
-      dst: string;
-      model: string;
-      category: string;
+    interface CandidateItem {
+      entry: TextEntry;
+      rec: ReturnType<typeof cache.getRecord>;
+      validDst: string | null;
       status: 'translated' | 'untranslated' | 'failed';
-      is_failed: boolean;
-      is_untranslated: boolean;
-      fail_reason: string;
-      main_translation: string;
-      main_model: string;
-      polish_translation: string;
-      polish_model: string;
-      fallback_translation: string;
-      fallback_model: string;
-      final_source: string;
-    }> = [];
+      rank: number;
+    }
+
+    const filtered: CandidateItem[] = [];
 
     for (const e of entries) {
       const rec = cache.getRecord(e.text, lang);
-      const validDst = cache.get(e.text, lang);
-      const stages = resolveStageViews(rec);
+      const validDst = rec ? cache.get(e.text, lang) : null;
+      let status: 'translated' | 'untranslated' | 'failed';
+      let rank: number;
+
       if (validDst !== null && rec) {
         translatedCount++;
-        allRows.push({
+        status = 'translated';
+        rank = 2;
+      } else if (rec && rec.model === '__FAILED__') {
+        failedCount++;
+        untranslatedCount++;
+        status = 'failed';
+        rank = 0;
+      } else {
+        untranslatedCount++;
+        status = 'untranslated';
+        rank = 1;
+      }
+
+      const isUntranslated = status !== 'translated';
+      const isFailed = status === 'failed';
+      if (filter === 'untranslated' && !isUntranslated) continue;
+      if (filter === 'failed' && !isFailed) continue;
+      if (filter === 'translated' && isUntranslated) continue;
+
+      if (q) {
+        const dstText = validDst ?? '';
+        let hit =
+          matchesEditorQuery(e.text, q, editorCodeMode) ||
+          (dstText.length > 0 && matchesEditorQuery(dstText, q, editorCodeMode));
+        if (!hit && rec) {
+          const stages = resolveStageViews(rec);
+          hit = Boolean(
+            (stages.mainTranslation && matchesEditorQuery(stages.mainTranslation, q, editorCodeMode)) ||
+              (stages.polishTranslation && matchesEditorQuery(stages.polishTranslation, q, editorCodeMode)) ||
+              (stages.fallbackTranslation && matchesEditorQuery(stages.fallbackTranslation, q, editorCodeMode)),
+          );
+        }
+        if (!hit) continue;
+      }
+
+      filtered.push({ entry: e, rec, validDst, status, rank });
+    }
+
+    // Sort failed first, then untranslated, then translated (stable within each status)
+    filtered.sort((a, b) => a.rank - b.rank);
+
+    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    const safePage = Math.min(requestedPage, totalPages);
+    const offset = (safePage - 1) * pageSize;
+
+    // Resolve full stage views & build output payloads ONLY for the requested page slice
+    const pageRows = filtered.slice(offset, offset + pageSize).map((item) => {
+      const { entry: e, rec, validDst, status } = item;
+      if (status === 'translated' && validDst !== null && rec) {
+        const stages = resolveStageViews(rec);
+        return {
           src: e.text,
           dst: validDst,
           model: rec.model,
           category: e.category,
-          status: 'translated',
+          status: 'translated' as const,
           is_failed: false,
           is_untranslated: false,
           fail_reason: '',
@@ -115,16 +163,16 @@ export function registerEditorRoutes(app: Express, ctx: ServerContext): void {
           fallback_translation: stages.fallbackTranslation,
           fallback_model: stages.fallbackModel,
           final_source: stages.finalSource,
-        });
-      } else if (rec && rec.model === '__FAILED__') {
-        failedCount++;
-        untranslatedCount++;
-        allRows.push({
+        };
+      }
+      if (status === 'failed' && rec) {
+        const stages = resolveStageViews(rec);
+        return {
           src: e.text,
           dst: '',
           model: '__FAILED__',
           category: e.category,
-          status: 'failed',
+          status: 'failed' as const,
           is_failed: true,
           is_untranslated: true,
           fail_reason: rec.failReason || '翻譯失敗或遭防汙染攔截',
@@ -135,57 +183,31 @@ export function registerEditorRoutes(app: Express, ctx: ServerContext): void {
           fallback_translation: stages.fallbackTranslation,
           fallback_model: stages.fallbackModel,
           final_source: '',
-        });
-      } else {
-        untranslatedCount++;
-        allRows.push({
-          src: e.text,
-          dst: '',
-          model: '',
-          category: e.category,
-          status: 'untranslated',
-          is_failed: false,
-          is_untranslated: true,
-          fail_reason: '尚未翻譯',
-          main_translation: '',
-          main_model: '',
-          polish_translation: '',
-          polish_model: '',
-          fallback_translation: '',
-          fallback_model: '',
-          final_source: '',
-        });
+        };
       }
-    }
-
-    const filtered = allRows.filter((r) => {
-      if (filter === 'untranslated' && !r.is_untranslated) return false;
-      if (filter === 'failed' && !r.is_failed) return false;
-      if (filter === 'translated' && r.is_untranslated) return false;
-      if (q) {
-        return (
-          matchesEditorQuery(r.src, q, editorCodeMode) ||
-          matchesEditorQuery(r.dst, q, editorCodeMode) ||
-          (r.main_translation && matchesEditorQuery(r.main_translation, q, editorCodeMode)) ||
-          (r.polish_translation && matchesEditorQuery(r.polish_translation, q, editorCodeMode)) ||
-          (r.fallback_translation && matchesEditorQuery(r.fallback_translation, q, editorCodeMode))
-        );
-      }
-      return true;
+      return {
+        src: e.text,
+        dst: '',
+        model: '',
+        category: e.category,
+        status: 'untranslated' as const,
+        is_failed: false,
+        is_untranslated: true,
+        fail_reason: '尚未翻譯',
+        main_translation: '',
+        main_model: '',
+        polish_translation: '',
+        polish_model: '',
+        fallback_translation: '',
+        fallback_model: '',
+        final_source: '',
+      };
     });
 
-    // Sort failed first, then untranslated, then translated
-    const rank = { failed: 0, untranslated: 1, translated: 2 };
-    filtered.sort((a, b) => rank[a.status] - rank[b.status]);
-
-    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-    const safePage = Math.min(requestedPage, totalPages);
-    const offset = (safePage - 1) * pageSize;
-
     res.json({
-      rows: filtered.slice(offset, offset + pageSize),
+      rows: pageRows,
       matched_count: filtered.length,
-      total_count: allRows.length,
+      total_count: entries.length,
       translated_count: translatedCount,
       untranslated_count: untranslatedCount,
       failed_in_db: failedCount,

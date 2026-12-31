@@ -71,6 +71,25 @@ const SKIP_WALK_DIRS = new Set([
   'assets',
   'covers',
   'dist',
+  'locales',
+  'pictures',
+  'tilesets',
+  'faces',
+  'characters',
+  'enemies',
+  'sv_actors',
+  'sv_enemies',
+  'battlebacks1',
+  'battlebacks2',
+  'parallaxes',
+  'titles1',
+  'titles2',
+  'bgm',
+  'bgs',
+  'me',
+  'se',
+  'shader',
+  'shaders',
 ]);
 
 const SKIP_EXTRA_JSON_BASENAME_RE =
@@ -83,10 +102,10 @@ const UNSAFE_CELL_VALUE_RE =
   /(?:https?:\/\/|^[A-Za-z0-9_./\\-]+\.(?:png|jpe?g|webp|gif|bmp|ogg|m4a|wav|mp3|mp4|webm|json|csv|tsv|txt|js|css|ttf|otf|woff2?|rpgmvp|rpgmvo|png_|ogg_)$|^\s*(?:function\s*\(|const\s+|let\s+|var\s+|return\s+|if\s*\(|for\s*\(|while\s*\()|\$game[A-Z]|\$data[A-Z]|SceneManager\.|AudioManager\.|PluginManager\.|DataManager\.|ImageManager\.|=>)/i;
 
 const SAFE_TEXT_KEY_RE =
-  /(?:^|_|-)(?:text|txt|message|msg|dialogue|dialog|line|lines|body|content|desc|description|help|name|title|label|caption|ja|jp|jpn|japanese|speech|serif|talk|choice|choices|flavor|story|summary|hint|term|word|speaker|header|footer|display|menu|command|prompt|confirm|cancel|value|str|string)(?:$|_|-)|(?:表示|名前|名称|説明|テキスト|本文|台詞|セリフ|メッセージ|タイトル|見出し|ヘルプ|会話|選択肢|用語|原文|日本語|内容|概要|解説)/i;
+  /(?:^|_|-)(?:text|texts|txt|message|messages|msg|dialogue|dialog|line|lines|body|content|desc|description|help|name|title|subtitle|label|caption|ja|jp|jpn|japanese|speech|serif|talk|choice|choices|flavor|story|summary|hint|tip|tips|term|terms|word|words|speaker|header|footer|display|menu|command|prompt|confirm|cancel|value|str|string|category|subcategory|quest|mission|chapter|section|diary|log|memo|profile|detail|details|info|notice|lore|bio|status|rank|grade|place|area|location|client|reward|effect|explanation|intro|comment|alias|nickname|ruby|tab|tabs|btn|button|page|objective|goal)(?:$|_|-)|(?:表示|名前|名称|説明|テキスト|本文|台詞|セリフ|メッセージ|タイトル|見出し|ヘルプ|会話|選択肢|用語|原文|日本語|内容|概要|解説|詳細|プロフィール|依頼|報酬|場所|地名|項目|分類|カテゴリ|状態|効果|目標|履歴|日記|備考|紹介|特徴|ヒント|通知)/i;
 
 const DANGEROUS_KEY_RE =
-  /(?:^|_|-)(?:id|uid|uuid|key|code|symbol|sym|file|filename|filepath|path|dir|folder|url|uri|img|image|pic|picture|bg|background|icon|face|char|character|sprite|motion|audio|bgm|bgs|me|se|sound|voice|vo|cv|font|switch|sw|var|variable|script|eval|formula|cond|condition|expr|expression|regex|regexp|type|kind|tag|meta|note|command|cmd|event|map|common|flag|color|colour|align|width|height|size|x|y|z|ox|oy|pos|opacity|alpha|vol|volume|pitch|pan|rate|ratio|min|max|num|count|index|idx|order|sort|priority|param|params|anim|animation|effect|se_name|bgm_name)(?:$|_|-)|(?:ファイル|画像|音声|効果音|ボイス|スイッチ|変数|シンボル|タグ|スクリプト|計算式|条件|座標|幅|高さ|番号|識別子)/i;
+  /(?:^|_|-)(?:id|uid|uuid|key|code|symbol|sym|file|filename|filepath|path|dir|folder|url|uri|img|image|pic|picture|bg|background|icon|face|char|character|sprite|motion|audio|bgm|bgs|me|se|sound|voice|vo|cv|font|switch|sw|var|variable|script|eval|formula|cond|condition|expr|expression|regex|regexp|type|kind|tag|meta|note|command|cmd|event|map|common|flag|color|colour|align|width|height|size|x|y|z|ox|oy|pos|opacity|alpha|vol|volume|pitch|pan|rate|ratio|min|max|num|count|index|idx|order|sort|priority|param|params|anim|animation|effect_id|se_name|bgm_name)(?:$|_|-)|(?:ファイル|画像|音声|効果音|ボイス|スイッチ|変数|シンボル|タグ|スクリプト|計算式|条件|座標|幅|高さ|番号|識別子)/i;
 
 // Case-sensitive camelCase/PascalCase suffix check (e.g. MessageID, messageId, textId, voiceFile, bgmName, メッセージID)
 const CAMEL_DANGEROUS_KEY_RE =
@@ -104,6 +123,7 @@ export interface ExtraDocEntry {
 export const COLON_DIRECTIVE_LINE_RE = /^:[A-Za-z_][A-Za-z0-9_-]*(?:[\s:;=(/\[]|$)/;
 export const COLON_SCRIPT_START_RE = /^:(?:script|eval|js)(?:[\s:;=(/\[]|$)/i;
 export const COLON_END_TAG_RE = /^:end(?:[\s:;=(/\[]|$)/i;
+export const HAS_INLINE_COLON_END_RE = /(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i;
 export const HAS_COLON_SCRIPT_TAG_RE = /(?:^|[\s\r\n]):(?:script|eval|js|end)(?:[\s:;=(/\[]|$)/i;
 
 export function isColonDirectiveLine(val: string): boolean {
@@ -499,7 +519,7 @@ export function discoverRpgmExtraDocs(webRoot: string, dataDir: string): ExtraDo
     results.push({ absPath: resolved, relPath, kind });
   };
 
-  const walk = (dir: string, depth: number, insideDataOrTextDir: boolean) => {
+  const walk = (dir: string, depth: number) => {
     if (depth > 4) return;
     let entries: fs.Dirent[] = [];
     try {
@@ -508,28 +528,23 @@ export function discoverRpgmExtraDocs(webRoot: string, dataDir: string): ExtraDo
       return;
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
+    const insideSubdir = depth >= 1 || path.resolve(dir) === normData;
     for (const ent of entries) {
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
         const low = ent.name.toLowerCase();
         if (SKIP_WALK_DIRS.has(low) || low.endsWith('_backup') || low.startsWith('.')) continue;
-        const isTextSubdir =
-          insideDataOrTextDir ||
-          path.resolve(full) === normData ||
-          /^(?:data|csv|text|texts|message|messages|msg|extern|externmessage|external|scenario|scenarios|script|scripts|lang|language|languages|locale|locales|term|terms|story|table|tables|db|database)$/i.test(
-            low,
-          );
-        walk(full, depth + 1, isTextSubdir);
+        walk(full, depth + 1);
         continue;
       }
       if (!ent.isFile()) continue;
       const lowName = ent.name.toLowerCase();
       if (lowName.endsWith('.csv') || lowName.endsWith('.tsv')) {
         pushFile(full, 'csv');
-      } else if (lowName.endsWith('.txt') && insideDataOrTextDir && !SKIP_TXT_BASENAME_RE.test(ent.name)) {
+      } else if (lowName.endsWith('.txt') && insideSubdir && !SKIP_TXT_BASENAME_RE.test(ent.name)) {
         pushFile(full, 'txt');
-      } else if (lowName.endsWith('.json') && (path.resolve(dir) === normData || insideDataOrTextDir)) {
-        // Scan custom JSON inside data/ (or data/**) and explicit text/scenario/lang/csv subdirs,
+      } else if (lowName.endsWith('.json') && insideSubdir) {
+        // Scan custom JSON inside data/ and any non-media game subdirectory (events/, quest/, book/, etc.),
         // skipping standard RPG Maker core JSON files and config/save JSON files.
         if (STANDARD_RPGM_JSON_FILES.has(ent.name)) continue;
         if (/^Map\d+\.json$/i.test(ent.name)) continue;
@@ -539,7 +554,7 @@ export function discoverRpgmExtraDocs(webRoot: string, dataDir: string): ExtraDo
     }
   };
 
-  walk(normWeb, 0, false);
+  walk(normWeb, 0);
   return results;
 }
 
@@ -624,7 +639,7 @@ function visitCustomJsonNode(
           continue;
         }
         if (isColonScriptStartLine(elTrim)) {
-          if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(elTrim)) {
+          if (!HAS_INLINE_COLON_END_RE.test(elTrim)) {
             inColonScriptBlock = true;
           }
           continue;
@@ -854,7 +869,7 @@ function visitCsvDocument(
         continue;
       }
       if (isColonScriptStartLine(subTrim)) {
-        if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(subTrim)) {
+        if (!HAS_INLINE_COLON_END_RE.test(subTrim)) {
           inSubScript = true;
         }
         continue;
@@ -894,19 +909,18 @@ function visitCsvDocument(
     if (isColonScriptStartLine(firstTrim) || (!firstTrim && isColonScriptStartLine(rowProbeTrim))) {
       protectedRowIndices.add(r);
       const scriptLine = firstTrim || rowProbeTrim;
-      if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(scriptLine)) {
+      if (!HAS_INLINE_COLON_END_RE.test(scriptLine)) {
         inRowColonScriptBlock = true;
       }
       continue;
     }
-    if (
-      firstTrim.startsWith('//') ||
-      firstTrim.startsWith('#') ||
-      firstTrim.startsWith('[') ||
-      firstTrim.startsWith('<') ||
-      firstTrim.startsWith(':')
-    ) {
+    if (firstTrim.startsWith('//') || firstTrim.startsWith('#') || firstTrim.startsWith(':')) {
       if (firstTrim.startsWith(':')) protectedRowIndices.add(r);
+      continue;
+    }
+    // Single-column `[MessageID]` or `<tag>` section headers are structural markers — skip row.
+    // Multi-column rows (`row.length >= 2`) skip only column 0 below so dialogue columns 1..N still translate.
+    if (row.length <= 1 && (firstTrim.startsWith('[') || firstTrim.startsWith('<'))) {
       continue;
     }
 
@@ -932,7 +946,7 @@ function visitCsvDocument(
       }
       if (isColonScriptStartLine(valTrim) && !val.includes('\n') && !val.includes('\r')) {
         protectedCells.add(`${r}:${c}`);
-        if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(valTrim)) {
+        if (!HAS_INLINE_COLON_END_RE.test(valTrim)) {
           inColColonScript = true;
         }
         continue;
@@ -1038,7 +1052,7 @@ function visitTxtDocument(
       continue;
     }
     if (isColonScriptStartLine(trimmed)) {
-      if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(trimmed)) {
+      if (!HAS_INLINE_COLON_END_RE.test(trimmed)) {
         inColonScriptBlock = true;
       }
       continue;
@@ -1058,7 +1072,7 @@ function visitTxtDocument(
     }
 
     // Skip comments, labels, command directives (`:`, `@`, `*`, `#`, `;`), ExternMessage `[MessageID]` headers,
-    // `<tag>` headers, and key=value config entries
+    // and `<tag>` headers. For `key: value` / `key=value` lines, translate ONLY when `key` is a safe display text key.
     if (
       trimmed.startsWith('//') ||
       trimmed.startsWith('#') ||
@@ -1067,9 +1081,27 @@ function visitTxtDocument(
       trimmed.startsWith('*') ||
       trimmed.startsWith('[') ||
       trimmed.startsWith('<') ||
-      trimmed.startsWith(':') ||
-      /^[A-Za-z0-9_.-]+\s*[:=]\s*/.test(trimmed)
+      trimmed.startsWith(':')
     ) {
+      continue;
+    }
+    const kvMatch = /^([A-Za-z0-9_.-]+)(\s*[:=]\s*)(.+)$/.exec(trimmed);
+    if (kvMatch) {
+      const kvKey = kvMatch[1];
+      const kvSep = kvMatch[2];
+      const kvVal = kvMatch[3].trim();
+      if (isSafeTextKeyName(kvKey) && isSafeExtraTextValue(kvVal)) {
+        const nextKv = visitor(kvVal, classifyExtraText(kvVal));
+        if (nextKv !== null && nextKv !== kvVal) {
+          const safeKv = sanitizeExtraTxtTranslatedLine(kvVal, nextKv, decoded.eol);
+          if (safeKv !== kvVal) {
+            const lead = line.slice(0, line.indexOf(trimmed));
+            const trail = line.slice(line.indexOf(trimmed) + trimmed.length);
+            lines[i] = `${lead}${kvKey}${kvSep}${safeKv}${trail}`;
+            changed = true;
+          }
+        }
+      }
       continue;
     }
     if (!isSafeExtraTextValue(trimmed)) continue;
@@ -1128,7 +1160,7 @@ export function healMutatedExtraTxtIfNeeded(webRoot: string, absTxtPath: string)
           continue;
         }
         if (isColonScriptStartLine(oTrim)) {
-          if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oTrim)) {
+          if (!HAS_INLINE_COLON_END_RE.test(oTrim)) {
             inOrigColonScript = true;
           }
           if (curLines[i] !== origLines[i]) {
@@ -1263,7 +1295,7 @@ export function healMutatedExtraCsvIfNeeded(webRoot: string, absCsvPath: string)
           hasColonScriptDirective(oLines[li]);
         if (inOrigSubScript) {
           if (isColonEndLine(oTrim)) inOrigSubScript = false;
-        } else if (isColonScriptStartLine(oTrim) && !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oTrim)) {
+        } else if (isColonScriptStartLine(oTrim) && !HAS_INLINE_COLON_END_RE.test(oTrim)) {
           inOrigSubScript = true;
         }
         if (isProtectedSub) {
@@ -1309,8 +1341,8 @@ export function healMutatedExtraCsvIfNeeded(webRoot: string, absCsvPath: string)
             inOrigColonScript = false;
           }
         } else if (
-          (isColonScriptStartLine(oFirstTrim) && !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oFirstTrim)) ||
-          (!oFirstTrim && isColonScriptStartLine(oProbeTrim) && !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oProbeTrim))
+          (isColonScriptStartLine(oFirstTrim) && !HAS_INLINE_COLON_END_RE.test(oFirstTrim)) ||
+          (!oFirstTrim && isColonScriptStartLine(oProbeTrim) && !HAS_INLINE_COLON_END_RE.test(oProbeTrim))
         ) {
           inOrigColonScript = true;
         }
@@ -1340,7 +1372,7 @@ export function healMutatedExtraCsvIfNeeded(webRoot: string, absCsvPath: string)
             isColonScriptStartLine(oCellTrim) &&
             !oCell.includes('\n') &&
             !oCell.includes('\r') &&
-            !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oCellTrim)
+            !HAS_INLINE_COLON_END_RE.test(oCellTrim)
           ) {
             inOrigColScript = true;
           }
@@ -1403,8 +1435,8 @@ export function healMutatedExtraCsvIfNeeded(webRoot: string, absCsvPath: string)
         if (inOrigColonScript) {
           if (isColonEndLine(oFirstTrim) || (!oFirstTrim && isColonEndLine(oProbeTrim))) inOrigColonScript = false;
         } else if (
-          (isColonScriptStartLine(oFirstTrim) && !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oFirstTrim)) ||
-          (!oFirstTrim && isColonScriptStartLine(oProbeTrim) && !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oProbeTrim))
+          (isColonScriptStartLine(oFirstTrim) && !HAS_INLINE_COLON_END_RE.test(oFirstTrim)) ||
+          (!oFirstTrim && isColonScriptStartLine(oProbeTrim) && !HAS_INLINE_COLON_END_RE.test(oProbeTrim))
         ) {
           inOrigColonScript = true;
         }
@@ -1437,7 +1469,7 @@ export function healMutatedExtraCsvIfNeeded(webRoot: string, absCsvPath: string)
             isColonScriptStartLine(oCellTrim) &&
             !oCell.includes('\n') &&
             !oCell.includes('\r') &&
-            !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oCellTrim)
+            !HAS_INLINE_COLON_END_RE.test(oCellTrim)
           ) {
             inOrigColScript = true;
           }
@@ -1529,7 +1561,7 @@ export function healMutatedExtraJsonIfNeeded(webRoot: string, absJsonPath: strin
               hasColonScriptDirective(oEl);
             if (inOrigColonScript) {
               if (isColonEndLine(oTrim)) inOrigColonScript = false;
-            } else if (isColonScriptStartLine(oTrim) && !/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oTrim)) {
+            } else if (isColonScriptStartLine(oTrim) && !HAS_INLINE_COLON_END_RE.test(oTrim)) {
               inOrigColonScript = true;
             }
             if (isProtected) {
@@ -2098,3 +2130,267 @@ export function hasExtraDocsBackup(webRoot: string): boolean {
     return false;
   }
 }
+
+/**
+ * Collects all column-0 / `[MessageID]` identifiers from any `ExternMessage*` CSV/TXT files
+ * inside an RPG Maker game so event text (`code 401/405`) referencing a Japanese `[MessageID]`
+ * is never accidentally translated and broken.
+ */
+export function collectExternMessageIds(webRoot: string, dataDir: string): Set<string> {
+  const ids = new Set<string>();
+  try {
+    const docs = discoverRpgmExtraDocs(webRoot, dataDir);
+    for (const doc of docs) {
+      if (!/extern/i.test(path.basename(doc.absPath))) continue;
+      const buf = readExtraDocSourceBuffer(webRoot, doc);
+      const decoded = decodeExtraDocBuffer(buf);
+      if (doc.kind === 'csv') {
+        const delim = detectDelimiter(doc.absPath, decoded.text);
+        const usesBs = detectBackslashQuoteEscapeInCsv(decoded.text, delim);
+        const rows = parseDelimitedTable(decoded.text, delim, { backslashQuoteEscape: usesBs });
+        for (const r of rows) {
+          const id = (r[0] || '').trim();
+          if (id && !id.startsWith('//') && !id.startsWith('#') && !id.startsWith(':')) {
+            const bare = id.startsWith('[') && id.endsWith(']') ? id.slice(1, -1).trim() : id;
+            if (bare) ids.add(bare);
+          }
+        }
+      } else if (doc.kind === 'txt') {
+        for (const rawLine of decoded.text.split(/\r?\n/)) {
+          const m = /^\[([^\]\r\n]{1,120})\]$/.exec(rawLine.trim());
+          if (m && m[1].trim()) ids.add(m[1].trim());
+        }
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+  return ids;
+}
+
+export interface RpgmGameDiagnosticsReport {
+  active_plugins: string[];
+  extra_docs_discovered: string[];
+  other_non_media_files: string[];
+  unclosed_colon_scripts: string[];
+  menu_hook_info: string;
+  backups: { data_backup: boolean; extra_docs_backup: boolean };
+  summary: string;
+}
+
+const DIAG_MEDIA_EXT_RE =
+  /\.(?:png|jpe?g|webp|gif|bmp|ico|svg|ogg|m4a|wav|mp3|mp4|webm|ogv|ttf|otf|woff2?|rpgmvp|rpgmvo|rpgmvm|png_|ogg_|m4a_|efkefc|efk|dll|exe|pak|bin|dat_cache)$/i;
+
+/**
+ * Produces a concise, read-only disk diagnostic report for an RPG Maker MV/MZ game:
+ * active plugins, discovered extra text files vs other non-media files, backup status,
+ * `FapTool_MenuTranslate.js` status, and any unclosed `:script` without `:end`.
+ */
+export function inspectRpgmGameDiagnostics(webRoot: string, dataDir: string, appVersion = ''): RpgmGameDiagnosticsReport {
+  const normWeb = path.resolve(webRoot);
+  const normData = path.resolve(dataDir);
+  const activePlugins: string[] = [];
+  const otherNonMedia: string[] = [];
+  const unclosedScripts: string[] = [];
+
+  // 1. Active plugins in js/plugins.js
+  try {
+    const pluginsJsPath = path.join(normWeb, 'js', 'plugins.js');
+    if (fs.existsSync(pluginsJsPath)) {
+      const raw = fs.readFileSync(pluginsJsPath, 'utf8');
+      const m = /=\s*(\[[\s\S]*\])\s*;?\s*$/.exec(raw.trim());
+      if (m) {
+        const arr = JSON.parse(m[1]) as Array<{ name?: string; status?: boolean }>;
+        if (Array.isArray(arr)) {
+          for (const p of arr) {
+            if (p && p.status && p.name) activePlugins.push(String(p.name));
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // 2. FapTool_MenuTranslate.js version & DICT entry count
+  let menuHookInfo = '未安裝';
+  try {
+    const mhPath = path.join(normWeb, 'js', 'plugins', 'FapTool_MenuTranslate.js');
+    if (fs.existsSync(mhPath)) {
+      const raw = fs.readFileSync(mhPath, 'utf8');
+      const verMatch = /Auto-generated by FapTool\s*\(([^)]+)\)/.exec(raw);
+      const dictMatch = /var\s+DICT\s*=\s*(\{[\s\S]*?\});\s*\r?\n\s*var\s+HAS_JP\s*=/.exec(raw);
+      let count = 0;
+      if (dictMatch) {
+        try {
+          count = Object.keys(JSON.parse(dictMatch[1]) as Record<string, unknown>).length;
+        } catch {
+          count = -1;
+        }
+      }
+      menuHookInfo = `${verMatch ? verMatch[1] : 'legacy'}, DICT=${count}`;
+    }
+  } catch {
+    menuHookInfo = '讀取失敗';
+  }
+
+  // 3. Discovered extra docs & non-media file inventory
+  const extraDocs = discoverRpgmExtraDocs(normWeb, normData);
+  const discoveredSet = new Set(extraDocs.map((d) => d.relPath.toLowerCase()));
+
+  const walkInventory = (dir: string, depth: number) => {
+    if (depth > 4 || otherNonMedia.length >= 80) return;
+    let ents: fs.Dirent[] = [];
+    try {
+      ents = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    ents.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of ents) {
+      if (otherNonMedia.length >= 80) break;
+      const full = path.join(dir, ent.name);
+      const rel = path.relative(normWeb, full).replace(/\\/g, '/');
+      if (ent.isDirectory()) {
+        const low = ent.name.toLowerCase();
+        if (SKIP_WALK_DIRS.has(low) || low.endsWith('_backup') || low.startsWith('.')) continue;
+        walkInventory(full, depth + 1);
+      } else if (ent.isFile()) {
+        if (DIAG_MEDIA_EXT_RE.test(ent.name)) continue;
+        if (STANDARD_RPGM_JSON_FILES.has(ent.name) || /^Map\d+\.json$/i.test(ent.name)) continue;
+        if (discoveredSet.has(rel.toLowerCase())) continue;
+        try {
+          const kb = Math.max(1, Math.round(fs.statSync(full).size / 1024));
+          otherNonMedia.push(`${rel} (${kb}KB)`);
+        } catch {
+          otherNonMedia.push(rel);
+        }
+      }
+    }
+  };
+  walkInventory(normWeb, 0);
+
+  // 4. Scan extra docs and Map/CommonEvents JSON for unclosed `:script` blocks
+  const checkTextBlock = (label: string, text: string) => {
+    if (unclosedScripts.length >= 12 || !/:script/i.test(text)) return;
+    const lines = text.split(/\r?\n/);
+    let openAt = -1;
+    let openTag = '';
+    for (let i = 0; i < lines.length; i++) {
+      const t = lines[i].trim();
+      if (openAt === -1 && isColonScriptStartLine(t) && !HAS_INLINE_COLON_END_RE.test(t)) {
+        openAt = i + 1;
+        openTag = t.slice(0, 48);
+      } else if (openAt !== -1 && isColonEndLine(t)) {
+        openAt = -1;
+      }
+    }
+    if (openAt !== -1) {
+      unclosedScripts.push(`${label} (line ${openAt}: ${openTag})`);
+    }
+  };
+
+  for (const doc of extraDocs) {
+    if (unclosedScripts.length >= 12) break;
+    try {
+      const decoded = decodeExtraDocBuffer(fs.readFileSync(doc.absPath));
+      if (doc.kind === 'csv') {
+        const delim = detectDelimiter(doc.absPath, decoded.text);
+        const usesBs = detectBackslashQuoteEscapeInCsv(decoded.text, delim);
+        const rows = parseDelimitedTable(decoded.text, delim, { backslashQuoteEscape: usesBs });
+        for (let r = 0; r < rows.length && unclosedScripts.length < 12; r++) {
+          const joined = rows[r].slice(1).join('\n');
+          if (joined.includes(':script')) {
+            checkTextBlock(`${doc.relPath}#row${r + 1}[${(rows[r][0] || '').slice(0, 32)}]`, joined);
+          }
+        }
+      } else if (doc.kind === 'txt') {
+        checkTextBlock(doc.relPath, decoded.text);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  try {
+    const dataFiles = fs.readdirSync(normData).filter((f) => f === 'CommonEvents.json' || /^Map\d+\.json$/i.test(f));
+    const checkEventList = (label: string, list: unknown) => {
+      if (!Array.isArray(list) || unclosedScripts.length >= 12) return;
+      let openIdx = -1;
+      let openSample = '';
+      for (let i = 0; i < list.length; i++) {
+        const cmd = list[i] as { code?: number; parameters?: unknown[] } | null;
+        if (!cmd || typeof cmd !== 'object') continue;
+        if (cmd.code !== 101 && cmd.code !== 401 && cmd.code !== 105 && cmd.code !== 405) {
+          if (openIdx !== -1) {
+            unclosedScripts.push(`${label}#cmd${openIdx} (${openSample})`);
+            openIdx = -1;
+          }
+          continue;
+        }
+        if ((cmd.code === 401 || cmd.code === 405) && Array.isArray(cmd.parameters) && typeof cmd.parameters[0] === 'string') {
+          const s = cmd.parameters[0].trim();
+          if (openIdx === -1 && isColonScriptStartLine(s) && !HAS_INLINE_COLON_END_RE.test(s)) {
+            openIdx = i;
+            openSample = s.slice(0, 48);
+          } else if (openIdx !== -1 && isColonEndLine(s)) {
+            openIdx = -1;
+          }
+        }
+      }
+      if (openIdx !== -1 && unclosedScripts.length < 12) {
+        unclosedScripts.push(`${label}#cmd${openIdx} (${openSample})`);
+      }
+    };
+    for (const f of dataFiles) {
+      if (unclosedScripts.length >= 12) break;
+      try {
+        const raw = fs.readFileSync(path.join(normData, f), 'utf8').replace(/^\uFEFF/, '');
+        if (!raw.includes(':script')) continue;
+        const parsed = JSON.parse(raw) as unknown;
+        if (f === 'CommonEvents.json' && Array.isArray(parsed)) {
+          for (let i = 0; i < parsed.length; i++) {
+            const ev = parsed[i] as { list?: unknown } | null;
+            if (ev?.list) checkEventList(`${f}[CE#${i}]`, ev.list);
+          }
+        } else if (parsed && typeof parsed === 'object' && Array.isArray((parsed as { events?: unknown[] }).events)) {
+          const events = (parsed as { events: Array<{ id?: number; pages?: Array<{ list?: unknown }> } | null> }).events;
+          for (const ev of events) {
+            if (!ev || !Array.isArray(ev.pages)) continue;
+            for (let p = 0; p < ev.pages.length; p++) {
+              checkEventList(`${f}[EV#${ev.id ?? '?'}p${p + 1}]`, ev.pages[p]?.list);
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  const backups = {
+    data_backup: fs.existsSync(path.join(normWeb, 'data_backup', 'System.json')),
+    extra_docs_backup: hasExtraDocsBackup(normWeb),
+  };
+
+  const summaryLines = [
+    `FapTool: ${appVersion || 'unknown'} | MenuHook: ${menuHookInfo} | Backups: data_backup=${backups.data_backup}, extra_backup=${backups.extra_docs_backup}`,
+    `ActivePlugins(${activePlugins.length}): ${activePlugins.join(', ') || '(none)'}`,
+    `DiscoveredExtraDocs(${extraDocs.length}): ${extraDocs.map((d) => d.relPath).slice(0, 40).join(', ') || '(none)'}`,
+    `OtherNonMediaFiles(${otherNonMedia.length}): ${otherNonMedia.slice(0, 40).join(', ') || '(none)'}`,
+    `UnclosedColonScriptsOnDisk(${unclosedScripts.length}): ${unclosedScripts.join(' | ') || '(none detected)'}`,
+  ];
+
+  return {
+    active_plugins: activePlugins,
+    extra_docs_discovered: extraDocs.map((d) => d.relPath),
+    other_non_media_files: otherNonMedia,
+    unclosed_colon_scripts: unclosedScripts,
+    menu_hook_info: menuHookInfo,
+    backups,
+    summary: summaryLines.join('\n'),
+  };
+}
+

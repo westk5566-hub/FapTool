@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.14 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.16 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.14');
-  assert.equal(APP_VERSION, '3.0.14');
+  assert.equal(pkg.version, '3.0.16');
+  assert.equal(APP_VERSION, '3.0.16');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.14/m, 'README.md must include a v3.0.14 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.14-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.16/m, 'README.md must include a v3.0.16 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.16-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -13145,4 +13145,325 @@ test('v3.0.14 ExternMessage.js :script[immediate], multi-column/multi-line CSV c
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('v3.0.15 window.alert & runtime diagnostics, server diagnostics scanner, broadened RPGM extraction, Japanese ExternMessage ID protection, and MenuHook v3.0.15', async () => {
+  const vm = await import('node:vm');
+  const { renderSaveSyncBridgeJs } = await import('./saveSync');
+  const { renderMenuHookPluginJs } = await import('./menuHookPlugin');
+  const { extractSafePluginJsStrings, extractSafePluginsConfigStrings } = await import('./pluginScanner');
+  const { discoverRpgmExtraDocs, inspectRpgmGameDiagnostics } = await import('./rpgmExtraDocs');
+  const { extractEntries, patchGame } = await import('./rpgmParser');
+  const { renderPlayShellHtml } = await import('./lanPortal');
+
+  // 1. Play shell exposes one-click diagnostics button + server diagnostics enrichment
+  const shellHtml = renderPlayShellHtml('test-diag', '迷宮街ダイダレイア', {
+    engine: 'MZ',
+    initialSaveCount: 0,
+  });
+  assert.ok(shellHtml.includes('id="btn-game-diag"'), 'QoL panel must expose diagnostics button');
+  assert.ok(shellHtml.includes('/api/games/'), 'Play shell must fetch server-side diagnostics');
+
+  // 2. window.alert interception captures exact alert text, stack trace, active interpreter commands, ExternMessage unclosed script, and untranslated samples
+  const bridgeJs = renderSaveSyncBridgeJs('test-diag', 'MZ', '');
+  const posted: Array<Record<string, unknown>> = [];
+  const origAlertCalls: string[] = [];
+  const listeners: Record<string, Array<(ev: unknown) => void>> = {};
+  const winObj: Record<string, unknown> = {
+    location: { origin: 'http://127.0.0.1:3000', href: 'http://127.0.0.1:3000/game/test-diag/' },
+    parent: {
+      postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+    },
+    addEventListener: (type: string, fn: (ev: unknown) => void) => {
+      (listeners[type] ||= []).push(fn);
+    },
+    alert: (m: unknown) => origAlertCalls.push(String(m)),
+    SceneManager: { _scene: { constructor: { name: 'Scene_Map' } } },
+    $gameMap: {
+      mapId: () => 12,
+      _interpreter: {
+        _mapId: 12,
+        _eventId: 7,
+        _index: 2,
+        _list: [
+          { code: 101, parameters: ['', 0, 0, 2, ''] },
+          { code: 401, parameters: [':script[immediate]'] },
+          { code: 401, parameters: ['$gameSwitches.setValue(1, true);'] },
+        ],
+      },
+    },
+    $gameMessage: { _speakerName: 'エルフ', _texts: ['こんにちは'] },
+    $externMessage: {
+      CsvFilePath: 'ExternMessage.csv',
+      CsvFileEncode: 'utf-8',
+      _map: { BROKEN_KEY: [':script[immediate]', 'var x = 1;'] },
+    },
+    $plugins: [{ name: 'ExternMessage', status: true }, { name: 'FapTool_MenuTranslate', status: true }],
+    __ftUntranslatedSamples: ['[drawText] 迷宮探索ガイド'],
+    console: { warn: () => {}, log: () => {}, error: () => {} },
+    fetch: () => Promise.resolve({ ok: false, status: 404, json: async () => ({}) }),
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {}, length: 0, key: () => null },
+    document: { addEventListener: () => {}, createElement: () => ({ style: {} }) },
+    setInterval: () => 0,
+    clearInterval: () => {},
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  };
+  winObj.window = winObj;
+  winObj.self = winObj;
+  vm.runInNewContext(bridgeJs, winObj);
+  // Boot-time FailSafe heals pre-existing unclosed _map scripts automatically
+  assert.ok(
+    Array.from(((winObj.$externMessage as { _map: Record<string, string[]> })._map).BROKEN_KEY).includes(':end'),
+    'Boot-time FailSafe must auto-heal pre-existing unclosed _map scripts',
+  );
+  // Inject a post-boot unclosed script entry to verify runtime alert diagnostics catches it
+  ((winObj.$externMessage as { _map: Record<string, string[]> })._map).LATE_BROKEN = [':script[immediate]', 'var y = 2;'];
+  (winObj.alert as (m: string) => void)('スクリプトが :endタグ で閉じられていません。');
+  assert.deepEqual(origAlertCalls, ['スクリプトが :endタグ で閉じられていません。']);
+  const alertEvt = posted.find((p) => p.type === 'faptool-game-error' && p.name === 'Alert');
+  assert.ok(alertEvt, 'window.alert must forward faptool-game-error with name=Alert');
+  assert.equal(alertEvt.message, 'スクリプトが :endタグ で閉じられていません。');
+  const alertStack = String(alertEvt.stack || '');
+  assert.ok(alertStack.includes('ActiveInterpreter(depth=0): mapId=12, eventId=7'), 'Must capture active interpreter');
+  assert.ok(alertStack.includes('LATE_BROKEN'), 'Must flag unclosed ExternMessage _map script');
+  assert.ok(alertStack.includes('迷宮探索ガイド'), 'Must include untranslated UI samples');
+
+  // 3. Broadened pluginScanner (ternary, UI arrays, getter returns, static template literals, multi-line plugin params)
+  const samplePluginJs = `
+    Window_Status.prototype.drawState = function(flag) {
+      this.drawText(flag ? '解放済み' : '未解放', 0, 0, 200);
+      const tabs = ['迷宮探索', 'キャラクター図鑑', '実績一覧'];
+      this.drawLabel(\`ステータス確認\`, 0, 40);
+      if (sym === '内部キー') return;
+      ImageManager.loadPicture('立ち絵_エルフ');
+      return '状態異常なし';
+    };
+  `;
+  const extractedPluginStrs = extractSafePluginJsStrings(samplePluginJs);
+  assert.ok(extractedPluginStrs.includes('解放済み'));
+  assert.ok(extractedPluginStrs.includes('未解放'));
+  assert.ok(extractedPluginStrs.includes('迷宮探索'));
+  assert.ok(extractedPluginStrs.includes('キャラクター図鑑'));
+  assert.ok(extractedPluginStrs.includes('ステータス確認'));
+  assert.ok(extractedPluginStrs.includes('状態異常なし'));
+  assert.equal(extractedPluginStrs.includes('内部キー'), false, 'Must never extract === comparison key');
+  assert.equal(extractedPluginStrs.includes('立ち絵_エルフ'), false, 'Must never extract ImageManager asset filename');
+
+  const multiLinePluginsJs = `var $plugins = [{"name":"CustomHud","status":true,"parameters":{"StatusLabel":"迷宮街ステータス\\n現在フロア"}}];`;
+  const extractedParamStrs = extractSafePluginsConfigStrings(multiLinePluginsJs);
+  assert.ok(extractedParamStrs.includes('迷宮街ステータス\n現在フロア'), 'Must extract multi-line safe plugin param');
+
+  // 4. MenuHook v3.0.15: trailing control codes, bracketed suffix, setSpeakerName, and untranslated sample recording
+  const menuJs = renderMenuHookPluginJs({
+    'ステータス': '狀態',
+    '迷宮街': '迷宮街中文',
+    'エルフの少女': '精靈少女',
+  });
+  const drawn: string[] = [];
+  let speakerOut = '';
+  const mSandbox: Record<string, unknown> = {
+    window: {} as Record<string, unknown>,
+    Bitmap: { prototype: { drawText: function (t: string) { drawn.push(t); } } },
+    Game_Message: {
+      prototype: {
+        add: function () {},
+        setSpeakerName: function (s: string) { speakerOut = s; },
+      },
+    },
+  };
+  mSandbox.window = mSandbox;
+  vm.runInNewContext(menuJs, mSandbox);
+  const bmDraw = (mSandbox.Bitmap as { prototype: { drawText: (t: string) => void } }).prototype.drawText;
+  bmDraw('\\C[2]ステータス\\C[0]');
+  bmDraw('迷宮街 (1F)');
+  bmDraw('未登録のテキスト');
+  (mSandbox.Game_Message as { prototype: { setSpeakerName: (s: string) => void } }).prototype.setSpeakerName('エルフの少女');
+  assert.equal(drawn[0], '\\C[2]狀態\\C[0]', 'Must strip both leading and trailing control codes');
+  assert.equal(drawn[1], '迷宮街中文 (1F)', 'Must translate base label before bracketed suffix');
+  assert.equal(speakerOut, '精靈少女', 'Must translate MZ Game_Message.setSpeakerName');
+  const samples = Array.from(mSandbox.__ftUntranslatedSamples as string[]);
+  assert.ok(samples.some((s) => s.includes('未登録のテキスト')), 'Must record untranslated Japanese sample');
+
+  // 5. Broadened subdir discovery (`events/`, `quests/`), Japanese ExternMessage `[MessageID]` protection, and disk diagnostics
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-v3015-'));
+  try {
+    const dataDir = path.join(tmpRoot, 'data');
+    const eventsDir = path.join(tmpRoot, 'events');
+    const questsDir = path.join(tmpRoot, 'quests');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(eventsDir, { recursive: true });
+    fs.mkdirSync(questsDir, { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'System.json'), JSON.stringify({ gameTitle: '迷宮街ダイダレイア', terms: {} }), 'utf8');
+    fs.writeFileSync(path.join(dataDir, 'ExternMessage.csv'), '導入会話01,ようこそ迷宮街へ！\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dataDir, 'Map001.json'),
+      JSON.stringify({
+        displayName: '迷宮街',
+        events: [
+          null,
+          {
+            id: 1,
+            pages: [
+              {
+                list: [
+                  { code: 101, parameters: ['', 0, 0, 2, ''] },
+                  { code: 401, parameters: ['[導入会話01]'] },
+                  { code: 401, parameters: [':script[immediate]'] },
+                  { code: 401, parameters: ['var dangling = 1;'] },
+                  { code: 0, parameters: [] },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(eventsDir, 'chapter1.txt'), 'title: 第一章の始まり\nここは秘密の部屋です。\n', 'utf8');
+    fs.writeFileSync(path.join(questsDir, 'board.json'), JSON.stringify([{ title: '迷宮の依頼', reward: '金貨100枚' }]), 'utf8');
+
+    const extraDocs = discoverRpgmExtraDocs(tmpRoot, dataDir).map((d) => d.relPath);
+    assert.ok(extraDocs.includes('events/chapter1.txt'), 'Must discover .txt inside arbitrary non-media subdirs like events/');
+    assert.ok(extraDocs.includes('quests/board.json'), 'Must discover custom .json inside arbitrary non-media subdirs like quests/');
+
+    const entries = extractEntries(tmpRoot, false).map((e) => e.text);
+    assert.equal(entries.includes('[導入会話01]'), false, 'Must protect Japanese ExternMessage [MessageID] in Map001.json');
+    assert.ok(entries.includes('ようこそ迷宮街へ！'));
+    assert.ok(entries.includes('第一章の始まり'), 'Must extract safe key: value lines in .txt');
+    assert.ok(entries.includes('ここは秘密の部屋です。'));
+    assert.ok(entries.includes('迷宮の依頼'));
+
+    patchGame(
+      tmpRoot,
+      {
+        '[導入会話01]': '[引導對話01]',
+        'ようこそ迷宮街へ！': '歡迎來到迷宮街！',
+        '第一章の始まり': '第一章的開端',
+        'ここは秘密の部屋です。': '這裡是秘密房間。',
+        '迷宮の依頼': '迷宮的委託',
+      },
+      { createBackup: true, scanPluginsJs: false },
+    );
+    const patchedMap = JSON.parse(fs.readFileSync(path.join(dataDir, 'Map001.json'), 'utf8'));
+    assert.equal(patchedMap.events[1].pages[0].list[1].parameters[0], '[導入会話01]', 'Patched Map001 must keep Japanese ExternMessage [MessageID] intact');
+    const patchedChapter = fs.readFileSync(path.join(eventsDir, 'chapter1.txt'), 'utf8');
+    assert.ok(patchedChapter.includes('title: 第一章的開端'));
+    assert.ok(patchedChapter.includes('這裡是秘密房間。'));
+
+    const diag = inspectRpgmGameDiagnostics(tmpRoot, dataDir, '3.0.16');
+    assert.ok(diag.unclosed_colon_scripts.some((s) => s.includes('Map001.json')), 'Disk diagnostics must detect unclosed :script[immediate] in Map001.json');
+    assert.ok(diag.summary.includes('events/chapter1.txt'));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('v3.0.16 full-stack optimizations: O(1) cache lookup + WeakMap validation, race-free config memoization, dynamic extra-doc fingerprinting, and 60fps MenuHook display memoization', async () => {
+  const vm = await import('node:vm');
+  const { TranslationCache } = await import('./cache');
+  const { loadConfig, saveConfig } = await import('./configManager');
+  const { getCachedGameEntries } = await import('./fastScanner');
+  const { extractEntries } = await import('./rpgmParser');
+  const { renderMenuHookPluginJs, MENU_HOOK_PLUGIN_VERSION } = await import('./menuHookPlugin');
+
+  assert.equal(MENU_HOOK_PLUGIN_VERSION, '3.0.16');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-v3016-'));
+  try {
+    // 1. TranslationCache O(1) direct source lookup + persisted sourceHash compatibility + WeakMap validation invalidation
+    const cacheFile = path.join(tmpRoot, 'translations_cache.json');
+    const cache = new TranslationCache(cacheFile);
+    cache.set('迷宮の入口', '繁體中文', '迷宮的入口', 'gemini-3.8-flash');
+    let hashCalls = 0;
+    const origHash = TranslationCache.hashText;
+    TranslationCache.hashText = (t: string) => {
+      hashCalls++;
+      return origHash(t);
+    };
+    try {
+      for (let i = 0; i < 200; i++) {
+        assert.equal(cache.get('迷宮の入口', '繁體中文'), '迷宮的入口');
+        assert.ok(cache.getRecord('迷宮の入口', '繁體中文')?.sourceHash);
+      }
+      assert.equal(hashCalls, 0, 'In-memory get/getRecord must perform zero SHA-256 hash calculations');
+    } finally {
+      TranslationCache.hashText = origHash;
+    }
+
+    // Verify polluted record sanitization clears WeakMap memoization cleanly
+    cache.set('こんにちは', '繁體中文', 'こんにちは', 'gemini-3.8-flash');
+    assert.equal(cache.sanitizePolluted('繁體中文'), 1);
+    assert.equal(cache.get('こんにちは', '繁體中文'), null);
+    assert.equal(cache.getRecord('こんにちは', '繁體中文')?.model, '__FAILED__');
+
+    // 2. Race-free loadConfig memoization returns isolated clones and reflects saveConfig & external writes
+    const cfgPath = path.join(tmpRoot, 'config.json');
+    saveConfig(cfgPath, { model: 'gemini-3.8-flash', batch_size: 25 });
+    // Backdate mtime by 2 seconds so the >50ms race-free cache path is exercised
+    const pastSec = (Date.now() - 2000) / 1000;
+    fs.utimesSync(cfgPath, pastSec, pastSec);
+    const c1 = loadConfig(cfgPath);
+    c1.model = 'mutated-by-caller';
+    c1.prompt_styles[0].name = 'mutated-style';
+    const c2 = loadConfig(cfgPath);
+    assert.equal(c2.model, 'gemini-3.8-flash', 'Caller mutation must never pollute cached AppConfig');
+    assert.notEqual(c2.prompt_styles[0].name, 'mutated-style', 'Caller mutation must never pollute cached prompt_styles');
+    saveConfig(cfgPath, { batch_size: 32 });
+    assert.equal(loadConfig(cfgPath).batch_size, 32, 'saveConfig must immediately update cached config');
+
+    // 3. Dynamic extra-doc subdirectory fingerprinting (parserVer:4) invalidates entry cache when custom folder files change
+    const gameDir = path.join(tmpRoot, 'game');
+    const dataDir = path.join(gameDir, 'data');
+    const customLoreDir = path.join(gameDir, 'lore');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(customLoreDir, { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'System.json'), JSON.stringify({ gameTitle: '最適化テスト' }), 'utf8');
+    const loreTxt = path.join(customLoreDir, 'world.txt');
+    fs.writeFileSync(loreTxt, '最初の伝承テキストです。\n', 'utf8');
+
+    const firstEntries = getCachedGameEntries(gameDir, false, extractEntries).map((e) => e.text);
+    assert.ok(firstEntries.includes('最初の伝承テキストです。'));
+    fs.writeFileSync(loreTxt, '更新された伝承テキストです！\n', 'utf8');
+    const secondEntries = getCachedGameEntries(gameDir, false, extractEntries).map((e) => e.text);
+    assert.ok(
+      secondEntries.includes('更新された伝承テキストです！'),
+      'computeGameDataFingerprint must detect edits inside custom non-media extra-doc subdirectories',
+    );
+
+    // 4. MenuHook v3.0.16 O(1) 60 FPS display memoization cache
+    const menuJs = renderMenuHookPluginJs({
+      '収集率 %1 %': '收集率 %1 %',
+      'ステータス': '狀態',
+    });
+    const drawn: string[] = [];
+    function Bitmap() {}
+    Bitmap.prototype.drawText = function (t: string) {
+      drawn.push(t);
+    };
+    const sandbox: Record<string, unknown> = {
+      Bitmap,
+      console: { log: () => {}, warn: () => {} },
+    };
+    sandbox.window = sandbox;
+    vm.runInNewContext(menuJs, sandbox);
+
+    const bmp = new (Bitmap as unknown as new () => { drawText: (t: string) => void })();
+    for (let frame = 0; frame < 60; frame++) {
+      bmp.drawText('\\C[2]ステータス\\C[0]');
+      bmp.drawText('収集率 85 %');
+      bmp.drawText('未翻訳のラベル');
+    }
+    assert.equal(drawn[0], '\\C[2]狀態\\C[0]');
+    assert.equal(drawn[1], '收集率 85 %');
+    const stats = sandbox.__ftMenuCacheStats as { hits: number; misses: number };
+    assert.equal(stats.misses, 3, 'Each unique HUD string should execute regex/template translation only once');
+    assert.equal(stats.hits, 177, 'Subsequent 59 frames (3 strings * 59) must hit O(1) DISPLAY_CACHE');
+    const samples = Array.from(sandbox.__ftUntranslatedSamples as string[]);
+    assert.deepEqual(samples, ['[drawText] 未翻訳のラベル']);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+
 

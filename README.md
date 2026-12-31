@@ -1,4 +1,4 @@
-# FapTool v3.0.14
+# FapTool v3.0.16
 
 專為 **RPG Maker MV / MZ**、**WOLF RPG** 與 **ADV 視覺小說／拔作（KiriKiri / XP3、Artemis / PFS、TyranoScript、Ren'Py）** 打造的繁體中文 AI 翻譯工作台、安全外掛與跨裝置遠端遊玩工具（Windows x64 免安裝隨身版）。
 
@@ -6,7 +6,7 @@
 
 ## 快速開始（Windows 免安裝版）
 
-1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.14-win-x64-portable.zip`**。
+1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.16-win-x64-portable.zip`**。
 2. 解壓至任意資料夾（例如 `D:\Tools\FapTool\`），雙擊 **`FapTool.exe`** 啟動。
 3. 所有設定、API Key 與翻譯快取皆保存在同目錄 `./data/`，不寫入系統登錄檔。
 
@@ -35,6 +35,8 @@
 
 ## 更新重點
 
+- **v3.0.16**：**全棧效能與記憶體深度優化**：① **翻譯快取 O(1) 直查與防汙染記憶化**：`TranslationCache` 記憶體改以 `targetLang + sourceText` 直接索引（省去讀取／校對／寫回時成千上萬次重複 SHA-256 雜湊計算，僅於寫入新句子時延遲計算 `sourceHash` 保持磁碟格式 100% 相容），並以 `WeakMap` 快取防汙染正則驗證結果；② **高併發靜態資源驗證零磁碟讀取**：`loadConfig` 新增防競爭條件（50ms racy-filesystem 保護）的 `mtimeMs + size` 記憶體快取與安全複本隔離，大幅降低網頁／手機遊玩載入數百個圖片與音訊請求時的同步 JSON 解析開銷；③ **雙欄校對編輯器極速分頁與檢索**：`/api/editor/search` 改為前置篩選＋僅對當前分頁切片解析多階段譯文（2 萬句大型專案物件配置降低 99%），並為無控制碼字串加入關鍵字檢索短路加速；④ **遊戲內 60 FPS 執行期選單翻譯快取**：`FapTool_MenuTranslate.js`（升級至 `v3.0.16`）新增上限 4,096 筆的 O(1) 顯示結果快取，消除 HUD／狀態列每幀重繪 `drawText`／`drawTextEx` 時的重複正則與 `%1` 樣板掃描；⑤ **動態子目錄指紋與前端智慧輪詢**：`fastScanner` 升級 `parserVer:4` 動態納入任意非媒體自訂文本子目錄指紋，前端狀態輪詢新增背景分頁節流、閒置退避、日誌差異比對與翻譯完成自動刷新。
+- **v3.0.15**：新增 **完整 `window.alert`／執行期／漏翻診斷報告**、**大幅擴充 RPG Maker MV/MZ 文本提取與執行期翻譯覆蓋率**並**全面優化核心效能**：① **一鍵擷取 `window.alert` 精確堆疊與執行期上下文**：攔截插件呼叫 `window.alert(...)`（如 `スクリプトが :endタグ で閉じられていません。`），自動擷取精確插件檔名／行號堆疊、執行中 `$gameMap._interpreter`（含子事件）前後指令、`$externMessage` 未閉合鍵值、啟用外掛清單、螢幕未翻譯日文樣本與伺服器端檔案結構掃描（`GET /api/games/:gid/diagnostics`），並於 `Q` 外掛選單新增「**除錯／漏翻診斷報告**」一鍵複製按鈕；② **全面補齊漏翻文本提取**：放寬外部 `.txt`／自訂 `.json` 掃描至任意非媒體子目錄（不再漏掉 `events/`、`scenes/`、`quest/`、`custom/` 等資料夾）、支援多欄 CSV 帶 `[ID]`／`<tag>` 前綴列的文字欄與 `.txt` 安全 `key: value` 行、擴充插件 JS 唯讀掃描（涵蓋三元運算子、UI 標籤陣列、靜態反引號字串、`return` 字串與多行插件參數）、擴充 MV `356` 文字指令、保護日文 `ExternMessage` `[MessageID]` 避免誤譯導致漏字或殘留 `]`，並升級 `FapTool_MenuTranslate.js` 支援首尾控制碼（`\C[2]...\C[0]`）、括號後綴動態比對與 MZ `setSpeakerName`；③ **全面程式碼優化**：`libraryLan` 靜態資源與檔案自癒新增 `mtimeMs+size` 記憶快取與引擎偵測 TTL 快取大幅降低重複磁碟 I/O，並統一共用 `:end` 冒號指令正則。
 - **v3.0.14**：徹底根治 **RPG Maker MV/MZ `ExternMessage.js`（如《迷宮街ダイダレイア》）進入場景時跳出 `スクリプトが :endタグ で閉じられていません。`** 四大真正根因：① **修正執行期 CSV 解析器誤切 `\"` 導致 `:end` 被截斷**：修正 `__r18_save_sync.js`／`FapTool_MenuTranslate.js` 內建 `parseSafeExternCsv` 在遇到 JavaScript 函式參數 `\",`（如 `callCommand(this, \"A\", \"B\")`）或行尾 `\"\n` 時誤提前結束引號儲存格而把 `:end` 切到下一行的致命錯誤，改為完整相容原生 `ExternMessage.js` `\"` 跳脫；② **完整支援 `:script[immediate]` 與多欄／多行儲存格**：冒號指令正則補齊 `[` 參數語法（完整保護 `:script[immediate]`、`:face[...]`、`:name[...]`、`:page`、`:end`），CSV 解析與寫回支援單行多欄（`id,:script[immediate],code,:end`）、續行與多行儲存格內逐行分離翻譯（僅翻對話行、原樣保留 `:script...`～`:end` 與 JS 雙引號不轉成 `”` 或 `\""`）；③ **強化自癒與快取**：外部檔案自癒新增 `data_backup/` 備援回溯、修正 `libraryLan` 覆寫 `Cache-Control: no-store` 問題；④ **執行期 FailSafe 兜底**：於 `$externMessage.setup` 執行後自動正規化 `this._map` 內 `\r\n` 與 `:script`／`:end` 對齊與閉合，確保永遠不再跳出未閉合腳本警告。
 - **v3.0.13**：徹底修復 **RPG Maker MV/MZ 劇情插件遊玩時跳出 `スクリプトが :endタグ で閉じられていません。` 警告錯誤**：① **全面保護冒號指令與 `:script ... :end` 腳本區塊**：在標準事件指令（`Map*.json`／`CommonEvents.json`／`Troops.json` 跨頁連續 `401`/`405` 顯示文字、`102` 選項、`357` 插件參數與 `note` 備註）、外部 `.txt`／`.csv`／自訂 `.json` 劇本檔與執行期 `FapTool_MenuTranslate.js` 全面排除 `:script`／`:eval`／`:js`～`:end` 區塊及所有 `:tag` 指令行（不再誤將 `:end` 或腳本內日文送出翻譯），同時自動將譯文中意外出現在句首的半形 `:` 轉為全形 `：` 防止誤觸發未閉合指令；② **已寫回遊戲免重翻即時自癒**：新增 `data/*.json`（對照 `data_backup/`）與外部 `.txt`／`.csv`／自訂 `.json`（對照 `faptool_extra_backup/`）網頁啟動即時自癒，更新後重新整理遊戲即可自動還原先前被誤譯的 `:script`／`:end` 標籤並保留原有中文對話翻譯。
 - **v3.0.12**：徹底修復 **Artemis Engine（如《PRISON_ACADEMIA／監獄アカデミア》）可進入主選單但點「開始遊戲」立即閃退**與 **RPG Maker MV/MZ `DRS_AllDataExtractor.js` 網頁啟動 `SyntaxError: Unexpected end of JSON input`**兩項關鍵問題：① **Artemis 開始遊戲閃退根治（補丁版本升級至 v11）**：杜絕下載／寫入 OpenType 可變字型（`NotoSansTC[wght].ttf` 含 `fvar` 表，會在 2015–2018 舊版 Artemis 進入第一句對話渲染字形時閃退），改為優先離線解包 Windows 原生靜態正黑體（`msjh.ttc` → 靜態 `.ttf`）或下載靜態 `NotoSansTC-Regular.ttf` 並嚴格驗證 `.ttf`/`.otf` 格式一致且自動清理舊版可變字型快取；修正 Shift-JIS `.ast` 劇情腳本寫回未經 `0x5C`「ダメ文字」安全解碼導致進入第一章即觸發 Lua 字串語法錯誤問題；嚴格限制 `.ast` 僅翻譯明確對話／選項／人名區塊，杜絕誤譯 `fg`／`vo`／`chara`／`pose` 等日文內部指令參數；修正執行期 `mw_name`／`tag.name` 掛鉤誤覆寫 `a.name`／第一參數角色語音查詢鍵導致 `csv` 查表 `nil` 崩潰問題；並強化 `.asb` 內嵌 Shift-JIS `[lua]` 解碼、移除單段 `[print]` 殘留換行與限制 `.lua`／`.asb` 僅縮放明確字體大小屬性；② **RPG Maker MV/MZ 瀏覽器 `fs.readFileSync` 真實同步載入**：升級 `__r18_save_sync.js` 內建 `require('fs')` 墊片為同源同步 XHR 讀取並回傳支援 `.toString('utf8')` 的類 Node `Buffer` 物件與安全 JSON 回退，徹底解決 `DRS_AllDataExtractor.js` 啟動報 `Unexpected end of JSON input`。

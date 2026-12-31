@@ -12,7 +12,9 @@ import {
 } from './pluginScanner';
 import { isR18Text } from './prompts';
 import {
+  collectExternMessageIds,
   extractRpgmExtraDocEntries,
+  HAS_INLINE_COLON_END_RE,
   hasColonScriptDirective,
   hasExtraDocsBackup,
   isColonDirectiveLine,
@@ -345,7 +347,15 @@ function visitPluginCommandArgs(
   return node;
 }
 
-function visitEventList(commands: unknown, visitor: Visitor): void {
+function isExternMessageIdReference(line: string, externIds?: Set<string>): boolean {
+  if (!externIds || externIds.size === 0) return false;
+  const t = line.trim();
+  if (!t.startsWith('[') || !t.endsWith(']')) return false;
+  const inner = t.slice(1, -1).trim();
+  return inner.length > 0 && externIds.has(inner);
+}
+
+function visitEventList(commands: unknown, visitor: Visitor, externIds?: Set<string>): void {
   if (!Array.isArray(commands)) return;
   let inColonScriptBlock = false;
   for (const cmd of commands) {
@@ -375,12 +385,16 @@ function visitEventList(commands: unknown, visitor: Visitor): void {
         continue;
       }
       if (isColonScriptStartLine(trimmedLine)) {
-        if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(trimmedLine)) {
+        if (!HAS_INLINE_COLON_END_RE.test(trimmedLine)) {
           inColonScriptBlock = true;
         }
         continue;
       }
-      if (isColonDirectiveLine(trimmedLine) || hasColonScriptDirective(rawLine)) {
+      if (
+        isColonDirectiveLine(trimmedLine) ||
+        hasColonScriptDirective(rawLine) ||
+        isExternMessageIdReference(rawLine, externIds)
+      ) {
         continue;
       }
       if (shouldTranslate(rawLine)) {
@@ -394,7 +408,7 @@ function visitEventList(commands: unknown, visitor: Visitor): void {
       const choices = params[0] as unknown[];
       for (let idx = 0; idx < choices.length; idx++) {
         const choice = choices[idx];
-        if (shouldTranslate(choice)) {
+        if (shouldTranslate(choice) && !isExternMessageIdReference(choice, externIds)) {
           const cat: EntryCategory = isR18Text(choice) ? 'r18' : 'ui';
           const newVal = visitor(choice, cat);
           if (newVal !== null) choices[idx] = newVal;
@@ -418,8 +432,10 @@ function visitEventList(commands: unknown, visitor: Visitor): void {
       // 357: RPG Maker MZ Plugin Command (e.g. DTextPicture, TextPicture, custom text/choice plugins)
       visitPluginCommandArgs(params[3], '', visitor, 0);
     } else if (code === 356 && params.length >= 1 && typeof params[0] === 'string') {
-      // 356: RPG Maker MV Plugin Command (only safe explicit text-drawing commands like D_TEXT)
-      const dtextMatch = /^((?:D_TEXT|DText)\s+)(.+?)(\s+\d+)?$/i.exec(params[0]);
+      // 356: RPG Maker MV Plugin Command (only safe explicit text-drawing commands)
+      const dtextMatch = /^((?:D_TEXT|DText|TextPicture|InfoPopup|AddLog|ShowInfo|PopupText)\s+)(.+?)(\s+\d+)?$/i.exec(
+        params[0],
+      );
       if (dtextMatch && isSafeExtraTextValue(dtextMatch[2])) {
         const newVal = visitor(dtextMatch[2], 'ui');
         if (newVal !== null) {
@@ -697,14 +713,14 @@ export function visitNoteTags(note: string, visitor: Visitor): string {
   return out;
 }
 
-function visitJsonData(filename: string, data: unknown, visitor: Visitor): void {
+function visitJsonData(filename: string, data: unknown, visitor: Visitor, externIds?: Set<string>): void {
   if (DB_ARRAY_FILES.has(filename) && Array.isArray(data)) {
     for (const entry of data) {
       if (!entry || typeof entry !== 'object') continue;
       const obj = entry as Record<string, unknown>;
       for (const field of DB_TEXT_FIELDS) {
         const val = obj[field];
-        if (shouldTranslate(val)) {
+        if (shouldTranslate(val) && !isExternMessageIdReference(val, externIds)) {
           const cat: EntryCategory = isR18Text(val) ? 'r18' : 'ui';
           const newVal = visitor(val, cat);
           if (newVal !== null) obj[field] = newVal;
@@ -718,7 +734,7 @@ function visitJsonData(filename: string, data: unknown, visitor: Visitor): void 
   } else if (filename === 'CommonEvents.json' && Array.isArray(data)) {
     for (const event of data) {
       if (event && typeof event === 'object' && 'list' in event) {
-        visitEventList((event as Record<string, unknown>).list, visitor);
+        visitEventList((event as Record<string, unknown>).list, visitor, externIds);
       }
     }
   } else if (filename === 'Troops.json' && Array.isArray(data)) {
@@ -728,7 +744,7 @@ function visitJsonData(filename: string, data: unknown, visitor: Visitor): void 
       if (Array.isArray(pages)) {
         for (const page of pages) {
           if (page && typeof page === 'object' && 'list' in page) {
-            visitEventList((page as Record<string, unknown>).list, visitor);
+            visitEventList((page as Record<string, unknown>).list, visitor, externIds);
           }
         }
       }
@@ -762,7 +778,7 @@ function visitJsonData(filename: string, data: unknown, visitor: Visitor): void 
         if (Array.isArray(pages)) {
           for (const page of pages) {
             if (page && typeof page === 'object' && 'list' in page) {
-              visitEventList((page as Record<string, unknown>).list, visitor);
+              visitEventList((page as Record<string, unknown>).list, visitor, externIds);
             }
           }
         }
@@ -918,10 +934,11 @@ export function extractEntries(gameRoot: string, scanPluginsJs = false): TextEnt
     return null;
   };
 
+  const externIds = collectExternMessageIds(webRoot, liveDataDir);
   for (const jsonPath of iterTargetFiles(dataDir)) {
     try {
       const data = readJsonFile(jsonPath);
-      visitJsonData(path.basename(jsonPath), data, collect);
+      visitJsonData(path.basename(jsonPath), data, collect, externIds);
     } catch {
       // Resilient: skip a single corrupted/obfuscated JSON rather than aborting entire game scan
     }
@@ -1063,6 +1080,9 @@ export function patchGame(
   let filesModified = 0;
   let stringsReplaced = 0;
 
+  const webRoot = path.dirname(dataDir);
+  const externIds = collectExternMessageIds(webRoot, dataDir);
+
   for (const jsonPath of iterTargetFiles(sourceDir)) {
     try {
       const data = readJsonFile(jsonPath);
@@ -1084,7 +1104,7 @@ export function patchGame(
         return null;
       };
 
-      visitJsonData(path.basename(jsonPath), data, replace);
+      visitJsonData(path.basename(jsonPath), data, replace, externIds);
       if (fileReplaced > 0) {
         const outPath = path.join(dataDir, path.basename(jsonPath));
         const serialized = JSON.stringify(data);
@@ -1102,7 +1122,6 @@ export function patchGame(
   }
 
   // Patch external text documents (.csv / .tsv / .txt / custom JSON) with safe backups
-  const webRoot = path.dirname(dataDir);
   const extraStats = patchRpgmExtraDocs(webRoot, dataDir, translations, createBackup);
   filesModified += extraStats.files_modified;
   stringsReplaced += extraStats.strings_replaced;
@@ -1153,6 +1172,7 @@ export function healMutatedRpgmJsonIfNeeded(webRoot: string, absJsonPath: string
 
     const orig = readJsonFile(bakPath);
     const cur = readJsonFile(resolved);
+    const externIds = collectExternMessageIds(normWeb, dataDir);
     let healed = false;
 
     const healArgTree = (oNode: unknown, cNode: unknown, depth = 0): void => {
@@ -1219,7 +1239,7 @@ export function healMutatedRpgmJsonIfNeeded(webRoot: string, absJsonPath: string
             continue;
           }
           if (isColonScriptStartLine(oTrim)) {
-            if (!/(?:^|[\s\r\n]):end(?:[\s:;=(/\[]|$)/i.test(oTrim)) {
+            if (!HAS_INLINE_COLON_END_RE.test(oTrim)) {
               inOrigColonScript = true;
             }
             if (cText !== oText) {
@@ -1228,7 +1248,11 @@ export function healMutatedRpgmJsonIfNeeded(webRoot: string, absJsonPath: string
             }
             continue;
           }
-          if (isColonDirectiveLine(oTrim) || hasColonScriptDirective(oText)) {
+          if (
+            isColonDirectiveLine(oTrim) ||
+            hasColonScriptDirective(oText) ||
+            isExternMessageIdReference(oText, externIds)
+          ) {
             if (cText !== oText) {
               cParams[0] = oText;
               healed = true;

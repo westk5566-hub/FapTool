@@ -39,6 +39,7 @@ import {
   healMutatedExtraCsvIfNeeded,
   healMutatedExtraJsonIfNeeded,
   healMutatedExtraTxtIfNeeded,
+  inspectRpgmGameDiagnostics,
   listPatchedUtf8ExtraDocs,
 } from '../lib/rpgmExtraDocs';
 import { detectRpgmEngine, findDataDir, hasBackupDir, healMutatedRpgmJsonIfNeeded } from '../lib/rpgmParser';
@@ -54,10 +55,42 @@ import {
 } from '../lib/saveSync';
 import { parseGlossaryText } from '../lib/translator';
 import { inspectUnityWebGlGame, isUnityWebGlEngine } from '../lib/unityParser';
+import { APP_VERSION } from '../lib/updater';
 import { hasWolfPatchedFiles, inspectWolfGame, isWolfEngine } from '../lib/wolfParser';
 import type { ServerContext } from '../server/context';
 
 const STATIC_GAME_MEDIA_RE = /\.(png|jpg|jpeg|webp|gif|ogg|m4a|mp3|wav|woff|woff2|ttf|otf|rpgmvp|rpgmvo|ogg_|png_)$/i;
+
+const HEALED_FILE_CHECK_CACHE_MAX = 500;
+const healedFileCheckCache = new Map<string, string>();
+const ENGINE_DETECT_CACHE_TTL_MS = 15_000;
+const engineDetectCache = new Map<string, { engine: ReturnType<typeof detectEngine>; expiresAt: number }>();
+
+function detectEngineCached(gameDir: string): ReturnType<typeof detectEngine> {
+  const now = Date.now();
+  const hit = engineDetectCache.get(gameDir);
+  if (hit && hit.expiresAt > now) return hit.engine;
+  const engine = detectEngine(gameDir);
+  if (engineDetectCache.size >= 200) engineDetectCache.clear();
+  engineDetectCache.set(gameDir, { engine, expiresAt: now + ENGINE_DETECT_CACHE_TTL_MS });
+  return engine;
+}
+
+function runMemoizedFileCheck(filePath: string, checkFn: () => void, cacheKey = filePath): void {
+  try {
+    const st = fs.statSync(filePath);
+    const sig = `${st.mtimeMs}:${st.size}`;
+    if (healedFileCheckCache.get(cacheKey) === sig) return;
+    checkFn();
+    const afterSt = fs.statSync(filePath);
+    if (healedFileCheckCache.size >= HEALED_FILE_CHECK_CACHE_MAX) {
+      healedFileCheckCache.clear();
+    }
+    healedFileCheckCache.set(cacheKey, `${afterSt.mtimeMs}:${afterSt.size}`);
+  } catch {
+    // Non-fatal
+  }
+}
 
 function findLatestNovelPdfInDir(gameDir: string): string | null {
   try {
@@ -996,42 +1029,36 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
     }
 
     if (/\.txt$/i.test(relRaw)) {
-      try {
+      runMemoizedFileCheck(target, () => {
         healMutatedExtraTxtIfNeeded(normalizedRoot, target);
-      } catch {
-        // Non-fatal
-      }
+      });
       res.setHeader('Cache-Control', 'no-store');
     } else if (/\.(?:csv|tsv)$/i.test(relRaw)) {
-      try {
+      runMemoizedFileCheck(target, () => {
         healMutatedExtraCsvIfNeeded(normalizedRoot, target);
-      } catch {
-        // Non-fatal
-      }
+      });
       res.setHeader('Cache-Control', 'no-store');
     } else if (/\.json$/i.test(relRaw)) {
-      try {
+      runMemoizedFileCheck(target, () => {
         healMutatedRpgmJsonIfNeeded(normalizedRoot, target);
         healMutatedExtraJsonIfNeeded(normalizedRoot, target);
-      } catch {
-        // Non-fatal
-      }
+      });
       res.setHeader('Cache-Control', 'no-store');
     }
 
     if (/^js\/plugins\/.+\.js$/i.test(relRaw)) {
-      try {
+      runMemoizedFileCheck(target, () => {
         healMutatedPluginFileIfNeeded(target);
-      } catch {
-        // Non-fatal
-      }
+      });
       const basePluginLow = path.basename(target).toLowerCase();
       if (basePluginLow === 'faptool_menutranslate.js') {
-        try {
-          upgradeMenuHookPluginIfNeeded(normalizedRoot, target);
-        } catch {
-          // Non-fatal
-        }
+        runMemoizedFileCheck(
+          target,
+          () => {
+            upgradeMenuHookPluginIfNeeded(normalizedRoot, target);
+          },
+          `${target}#menuUpgrade`,
+        );
         res.setHeader('Cache-Control', 'no-store');
       } else if (basePluginLow !== 'r18translator_qol.js') {
         try {
@@ -1049,7 +1076,7 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
       }
     }
 
-    const gameEngine = detectEngine(game.game_dir);
+    const gameEngine = detectEngineCached(game.game_dir);
     const isUnityWebGl = isUnityWebGlEngine(gameEngine);
     const isCloudHtml5 = isUnityWebGl || gameEngine === 'TyranoScript';
 
@@ -1118,5 +1145,32 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
       res.setHeader('Cache-Control', 'no-cache');
     }
     res.sendFile(target);
+  });
+
+  // Read-only game diagnostic summary (plugins, non-media file layout, unclosed :script scan)
+  app.get('/api/games/:gid/diagnostics', ctx.requireMobileAuth('json'), (req: Request, res: Response) => {
+    const gid = String(req.params.gid || '');
+    const game = ctx.library.getGame(gid);
+    if (!game || !game.game_dir) {
+      res.status(404).json({ error: 'Game not found' });
+      return;
+    }
+    try {
+      const engine = detectEngineCached(game.game_dir);
+      const dataDir = findDataDir(game.game_dir);
+      const webRoot = path.dirname(dataDir);
+      const report = inspectRpgmGameDiagnostics(webRoot, dataDir, APP_VERSION);
+      res.json({
+        engine,
+        title: game.title || path.basename(game.game_dir),
+        ...report,
+      });
+    } catch (err) {
+      res.json({
+        engine: game.engine || 'Unknown',
+        title: game.title || path.basename(game.game_dir),
+        summary: `Engine: ${game.engine || 'Unknown'} | FapTool: ${APP_VERSION} | Detail: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
   });
 }
