@@ -414,14 +414,14 @@ test('RepairIncidentStore deduplicates bursts and Remote Play-Only firewall isol
       source: 'play_shell_remote',
       game_id: 'g1',
       game_title: '迷宮街ダイダレイア',
-      game_dir: '/tmp/g1',
+      game_dir: '/tmp/g1/.',
       error_title: 'スクリプトが :endタグ で閉じられていません。',
       error_report: 'Error: スクリプトが :endタグ で閉じられていません。',
       untranslated_samples: ['状態'],
     });
     assert.equal(first.id, dup.id);
     assert.deepEqual(dup.untranslated_samples.sort(), ['スタミナ', '状態'].sort());
-    assert.equal(store.countPending(), 1);
+    assert.equal(store.countPending('/tmp/g1'), 1);
 
     // Remote Play-Only firewall checks
     assert.equal(classifyRemotePlayOnlyRequest('POST', '/api/games/g1/incidents'), 'allow');

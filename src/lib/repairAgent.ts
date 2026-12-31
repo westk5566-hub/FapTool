@@ -122,6 +122,11 @@ export class RepairIncidentStore {
     }
   }
 
+  private static normalizeDirKey(dir: string): string {
+    const resolved = path.resolve(String(dir || ''));
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
+
   createIncident(input: {
     source: IncidentSource;
     game_id: string;
@@ -132,6 +137,8 @@ export class RepairIncidentStore {
     untranslated_samples?: string[];
   }): RepairIncident {
     const now = new Date().toISOString();
+    const resolvedGameDir = path.resolve(String(input.game_dir || ''));
+    const normGameDirKey = RepairIncidentStore.normalizeDirKey(resolvedGameDir);
     const samples = Array.isArray(input.untranslated_samples)
       ? input.untranslated_samples
           .map((s) => String(s || '').trim().slice(0, 220))
@@ -145,7 +152,7 @@ export class RepairIncidentStore {
     const existing = this.items.find(
       (it) =>
         it.status === 'pending' &&
-        it.game_dir === input.game_dir &&
+        RepairIncidentStore.normalizeDirKey(it.game_dir) === normGameDirKey &&
         it.error_title === errorTitle &&
         Date.now() - Date.parse(it.updated_at) < 60_000,
     );
@@ -170,7 +177,7 @@ export class RepairIncidentStore {
       source: input.source,
       game_id: String(input.game_id || '').trim().slice(0, 64),
       game_title: String(input.game_title || '未命名遊戲').trim().slice(0, 120),
-      game_dir: path.resolve(String(input.game_dir || '')),
+      game_dir: resolvedGameDir,
       error_title: errorTitle,
       error_report: errorReport,
       untranslated_samples: samples,
@@ -182,16 +189,22 @@ export class RepairIncidentStore {
   }
 
   listIncidents(gameDirFilter?: string): RepairIncident[] {
-    const normFilter = gameDirFilter ? path.resolve(gameDirFilter) : '';
+    const normFilter = gameDirFilter ? RepairIncidentStore.normalizeDirKey(gameDirFilter) : '';
     return this.items
-      .filter((it) => it.status !== 'dismissed' && (!normFilter || path.resolve(it.game_dir) === normFilter))
+      .filter(
+        (it) =>
+          it.status !== 'dismissed' &&
+          (!normFilter || RepairIncidentStore.normalizeDirKey(it.game_dir) === normFilter),
+      )
       .map((it) => ({ ...it }));
   }
 
   countPending(gameDirFilter?: string): number {
-    const normFilter = gameDirFilter ? path.resolve(gameDirFilter) : '';
+    const normFilter = gameDirFilter ? RepairIncidentStore.normalizeDirKey(gameDirFilter) : '';
     return this.items.filter(
-      (it) => it.status === 'pending' && (!normFilter || path.resolve(it.game_dir) === normFilter),
+      (it) =>
+        it.status === 'pending' &&
+        (!normFilter || RepairIncidentStore.normalizeDirKey(it.game_dir) === normFilter),
     ).length;
   }
 
