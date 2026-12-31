@@ -12,6 +12,7 @@ const CONTROL_CODE_PATTERNS = [
   // while deliberately excluding furigana tags (\r[漢字,かな], \rb[...], \ruby[...]) so furigana prose remains translatable.
   String.raw`\\(?!(?:r|rb|ruby)\[)[A-Za-z_]{1,16}\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\]){1,160}\]`,
   String.raw`\\(?:fb|fi|fr|FB|FI|FR)(?![A-Za-z])`, // MessageCore bold/italic/reset toggles
+  String.raw`\\(?:ac|al|ar|AC|AL|AR)(?![A-Za-z])`, // MessageAlignCenter.js center/left/right alignment toggles
   String.raw`\\[!.$|><^{}\\]`, // \!, \., \$, \|, \>, \<, \^, \{, \}, \\
   String.raw`\\[Gg]`, // \G
   String.raw`\\[nrt](?![A-Za-z\[])`, // \n, \r, \t (never split \r[...] furigana or \tx[...] tags)

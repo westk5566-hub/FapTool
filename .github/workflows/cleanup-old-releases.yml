@@ -204,13 +204,16 @@ jobs:
             let deletedRuns = 0;
             if (deleteOldRuns) {
               try {
-                const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+                const rawRuns = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
                   owner,
                   repo,
                   per_page: 100,
                 });
+                const runs = Array.isArray(rawRuns)
+                  ? rawRuns.flatMap((item) => (item && Array.isArray(item.workflow_runs) ? item.workflow_runs : [item]))
+                  : [];
                 for (const run of runs) {
-                  if (run.id === context.runId) continue;
+                  if (!run || run.id === context.runId) continue;
                   if (run.status !== 'completed') continue;
                   if (dryRun) {
                     core.info(`[DRY RUN] Would delete workflow run: ${run.name} (#${run.id})`);

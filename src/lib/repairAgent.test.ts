@@ -433,3 +433,45 @@ test('RepairIncidentStore deduplicates bursts and Remote Play-Only firewall isol
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('POST SSE diagnose_stream route uses res.on(close) instead of req.on(close) to avoid premature abort on Node 20/22', async () => {
+  const routeSrc = fs.readFileSync(path.resolve(process.cwd(), 'src', 'routes', 'repairAgent.ts'), 'utf8');
+  assert.equal(routeSrc.includes("req.on('close'"), false, 'Must not attach abort handler to req close on POST SSE');
+  assert.ok(routeSrc.includes("res.on('close'"), 'Must monitor res close for real client disconnects');
+  assert.ok(routeSrc.includes('!res.writableEnded'), 'Must check !res.writableEnded before setting stopSignal');
+
+  // Verify live Express POST SSE behavior on the current Node runtime
+  const express = (await import('express')).default;
+  const app = express();
+  app.use(express.json());
+  let stoppedMidStream = false;
+  app.post('/sse-test', async (_req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.flushHeaders?.();
+    const stopSignal = { stopped: false };
+    res.on('close', () => {
+      if (!res.writableEnded) stopSignal.stopped = true;
+    });
+    res.write('event: step\ndata: {"turn":1}\n\n');
+    await new Promise((r) => setTimeout(r, 40));
+    stoppedMidStream = stopSignal.stopped;
+    res.write(`event: result\ndata: ${JSON.stringify({ ok: !stopSignal.stopped })}\n\n`);
+    res.end();
+  });
+
+  const server = app.listen(0);
+  try {
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const resp = await fetch(`http://127.0.0.1:${port}/sse-test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'test multi-turn' }),
+    });
+    const text = await resp.text();
+    assert.equal(stoppedMidStream, false, 'res.on(close) must NOT fire while POST SSE response is still streaming');
+    assert.ok(text.includes('"ok":true'));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

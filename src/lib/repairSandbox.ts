@@ -102,6 +102,10 @@ const EDITABLE_TEXT_EXTENSIONS = new Set([
   '.tjs',
   '.scn',
   '.ast',
+  '.iet',
+  '.ipt',
+  '.tbl',
+  '.art',
   '.lua',
   '.rpy',
   '.ini',
@@ -870,7 +874,7 @@ export function runStaticIssuePreScan(opts: {
   // 1. Check RPG Maker diagnostics (unclosed `:script` blocks on disk)
   if (detectRpgmEngine(normRoot) !== 'Unknown') {
     try {
-      const diag = inspectRpgmGameDiagnostics(webRoot, opts.appVersion || '3.0.17');
+      const diag = inspectRpgmGameDiagnostics(webRoot, opts.appVersion || '3.0.18');
       for (const item of diag.unclosed_colon_scripts) {
         const filePart = item.split(/(?:#|\s+\(line)/)[0].trim();
         const relFromRoot =

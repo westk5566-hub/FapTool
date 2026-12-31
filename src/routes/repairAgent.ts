@@ -314,6 +314,8 @@ export function registerRepairAgentRoutes(app: Express, ctx: ServerContext): voi
     const tCfg = ctx.buildTranslatorConfig(mergedCfg);
     const userPrompt = String(req.body?.prompt || '').trim();
 
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -328,9 +330,23 @@ export function registerRepairAgentRoutes(app: Express, ctx: ServerContext): voi
     activeAgentStopSignal = stopSignal;
     activeAgentRunning = true;
 
-    req.on('close', () => {
-      stopSignal.stopped = true;
+    // Node 16+/20+/22+ emits `req` 'close' as soon as `express.json()` finishes reading
+    // the POST body (before the SSE response completes). Always detect genuine client
+    // disconnect via `res.on('close')` while `!res.writableEnded`.
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        stopSignal.stopped = true;
+      }
     });
+
+    const keepAliveTimer = setInterval(() => {
+      if (res.writableEnded) return;
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        stopSignal.stopped = true;
+      }
+    }, 15_000);
 
     try {
       const cache = ctx.getGameCache(gameDir);
@@ -366,6 +382,7 @@ export function registerRepairAgentRoutes(app: Express, ctx: ServerContext): voi
       const message = err instanceof Error ? err.message : String(err);
       sendEvent('error', { error: message });
     } finally {
+      clearInterval(keepAliveTimer);
       activeAgentRunning = false;
       activeAgentStopSignal = null;
       if (!res.writableEnded) {

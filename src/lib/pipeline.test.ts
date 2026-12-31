@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.17 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.18 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.17');
-  assert.equal(APP_VERSION, '3.0.17');
+  assert.equal(pkg.version, '3.0.18');
+  assert.equal(APP_VERSION, '3.0.18');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.17/m, 'README.md must include a v3.0.17 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.17-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.18/m, 'README.md must include a v3.0.18 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.18-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -13139,7 +13139,7 @@ test('v3.0.14 ExternMessage.js :script[immediate], multi-column/multi-line CSV c
     assert.ok(upgradedPlugin.includes('"ステータス":"狀態"'), 'Must preserve safe menu translation entries');
     assert.equal(upgradedPlugin.includes(':script[immediate]'), false, 'Must strip legacy :script keys from DICT');
     assert.equal(upgradedPlugin.includes('：結束'), false, 'Must strip legacy :end keys from DICT');
-    assert.ok(upgradedPlugin.includes('GUARD_VER = 3014'), 'Must embed v3.0.14 ExternMessage guard');
+    assert.ok(upgradedPlugin.includes('GUARD_VER = 3018'), 'Must embed v3.0.18 ExternMessage guard');
     assert.equal(upgradeMenuHookPluginIfNeeded(tmpRoot, menuPluginPath), false, 'Second upgrade pass must be idempotent');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -13366,7 +13366,7 @@ test('v3.0.16 full-stack optimizations: O(1) cache lookup + WeakMap validation, 
   const { extractEntries } = await import('./rpgmParser');
   const { renderMenuHookPluginJs, MENU_HOOK_PLUGIN_VERSION } = await import('./menuHookPlugin');
 
-  assert.equal(MENU_HOOK_PLUGIN_VERSION, '3.0.17');
+  assert.equal(MENU_HOOK_PLUGIN_VERSION, '3.0.18');
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-v3016-'));
   try {
@@ -13460,6 +13460,224 @@ test('v3.0.16 full-stack optimizations: O(1) cache lookup + WeakMap validation, 
     assert.equal(stats.hits, 177, 'Subsequent 59 frames (3 strings * 59) must hit O(1) DISPLAY_CACHE');
     const samples = Array.from(sandbox.__ftUntranslatedSamples as string[]);
     assert.deepEqual(samples, ['[drawText] 未翻訳のラベル']);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('ExternMessage.js + UskCsvLoader.js runtime command101 guard (GUARD_VER 3018), cross-column/column-drift/data_backup CSV self-heal, and MessageAlignCenter MenuHook translation', async () => {
+  const vm = await import('node:vm');
+  const {
+    extractRpgmExtraDocEntries,
+    patchRpgmExtraDocs,
+    healMutatedExtraCsvIfNeeded,
+    hasUnclosedColonScriptInRow,
+    inspectRpgmGameDiagnostics,
+    renderExternMessageRuntimeGuardSnippet,
+  } = await import('./rpgmExtraDocs');
+  const { protectControlCodes, restoreControlCodes } = await import('./controlCodes');
+  const { renderMenuHookPluginJs, upgradeMenuHookPluginIfNeeded, MENU_HOOK_PLUGIN_VERSION } = await import(
+    './menuHookPlugin'
+  );
+
+  // 1. Simulate UskCsvLoader.js populating $externMessage._map AFTER boot (never calling $externMessage.setup())
+  //    followed by ExternMessage.js Game_Interpreter.prototype.command101 -> convertScript!
+  const guardCode = renderExternMessageRuntimeGuardSnippet(['data/unique/eventsOpening.csv']);
+  const alerts: string[] = [];
+  function FakeGameInterpreter() {}
+  FakeGameInterpreter.prototype.command101 = function (this: { _targetId: string }) {
+    const val = (sandbox.$externMessage as { _map: Record<string, string[]> })._map[this._targetId];
+    // Simulate ExternMessage.js convertScript: reads val[0] (multi-line) or joined lines, alerts if :script lacks :end
+    const body = Array.isArray(val) ? String(val[0] || '') : String(val || '');
+    const lines = body.split('\n');
+    let inScript = false;
+    for (const line of lines) {
+      if (!inScript && /^:script/i.test(line)) {
+        inScript = true;
+      } else if (inScript && line === ':end') {
+        inScript = false;
+      } else if (inScript && /^:face/i.test(line)) {
+        alerts.push('SyntaxError: :face reached inside :script');
+      }
+    }
+    if (inScript) {
+      alerts.push('スクリプトが :endタグ で閉じられていません。');
+    }
+  };
+
+  const sandbox: Record<string, unknown> = {
+    Game_Interpreter: FakeGameInterpreter,
+    $externMessage: {
+      CsvFilePath: '',
+      CsvFileEncode: 'utf-8',
+      _map: {} as Record<string, string[]>,
+      getValue(id: string) {
+        return (this as { _map: Record<string, string[]> })._map[id];
+      },
+    },
+    console: { log: () => {}, warn: () => {} },
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(guardCode, sandbox);
+
+  // Async late population by UskCsvLoader.js (bypassing $externMessage.setup())
+  const emMap = (sandbox.$externMessage as { _map: Record<string, string[]> })._map;
+  emMap.town_op01 = ['ようこそ！\n:script\nES.sv(31, 0);', '備考メモ'];
+  emMap.guild_redlightUnlock = [':script\nES.sv(32, 1);\n:face[mira, 1]\n開放されたよ！'];
+  emMap.otherEro_grope01 = [':script[immediate]\nES.sv(33, 2);\n：結束\n次へ'];
+
+  const interp = new (FakeGameInterpreter as unknown as new () => { _targetId: string; command101: () => void })();
+  for (const id of ['town_op01', 'guild_redlightUnlock', 'otherEro_grope01']) {
+    interp._targetId = id;
+    interp.command101();
+  }
+  assert.deepEqual(
+    alerts,
+    [],
+    'GUARD_VER 3018 command101 pre-hook must close all late UskCsvLoader :script entries before convertScript runs',
+  );
+  assert.ok(emMap.town_op01[0].endsWith('\n:end'), 'Multi-line cell with comment col 2 must close :end inside val[0]');
+  assert.equal(emMap.town_op01[1], '備考メモ', 'Comment column must remain untouched');
+  assert.ok(
+    emMap.guild_redlightUnlock[0].includes('ES.sv(32, 1);\n:end\n:face[mira, 1]'),
+    'Must close unclosed :script right before :face directive',
+  );
+  assert.ok(emMap.otherEro_grope01[0].includes('ES.sv(33, 2);\n:end\n次へ'), 'Must repair translated ：結束 to :end');
+
+  // 2. On-disk CSV patching + self-healing: cross-column :script, column-count drift, and corrupted faptool_extra_backup -> data_backup preference
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-em-3018-'));
+  try {
+    const dataDir = path.join(tmpRoot, 'data');
+    const uniqueDir = path.join(dataDir, 'unique');
+    fs.mkdirSync(uniqueDir, { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'System.json'), JSON.stringify({ gameTitle: '迷宮街テスト' }), 'utf8');
+
+    // Cross-column multi-line :script: col 1 opens `:script`, col 2 has JS code, col 3 closes `:end` and has dialogue
+    const pristineCsv = [
+      'ID,Col1,Col2,Col3',
+      'town_op01,"プロローグ開始\n:script\nES.sv(1, 0);","const x = ""日本語変数"";",":end\nダイダレイアへようこそ！"',
+      'guild_01,"こんにちは！",":script",":end"',
+      '',
+    ].join('\n');
+    const csvPath = path.join(uniqueDir, 'eventsOpening.csv');
+    fs.writeFileSync(csvPath, pristineCsv, 'utf8');
+
+    const extracted = extractRpgmExtraDocEntries(tmpRoot, dataDir).map((e) => e.text);
+    assert.ok(extracted.includes('プロローグ開始'), 'Must extract dialogue before :script in col 1');
+    assert.ok(extracted.includes('ダイダレイアへようこそ！'), 'Must extract dialogue after :end in col 3');
+    assert.equal(
+      extracted.includes('const x = "日本語変数";'),
+      false,
+      'Must keep col 2 JS protected while cross-column :script is open',
+    );
+
+    const patchRes = patchRpgmExtraDocs(tmpRoot, dataDir, {
+      'プロローグ開始': '序章開始',
+      'ダイダレイアへようこそ！': '歡迎來到戴達萊亞！',
+      'こんにちは！': '你好！',
+    });
+    assert.equal(patchRes.files_modified, 1);
+    const patchedText = fs.readFileSync(csvPath, 'utf8');
+    assert.ok(patchedText.includes('序章開始'));
+    assert.ok(patchedText.includes('歡迎來到戴達萊亞！'));
+    assert.ok(patchedText.includes('日本語変数'), 'Protected JS in col 2 must survive patching untouched');
+    assert.equal(hasUnclosedColonScriptInRow(['town_op01', '序章開始\n:script\nES.sv(1, 0);', 'x', ':end']), false);
+    assert.equal(hasUnclosedColonScriptInRow(['town_op01', '序章開始\n:script\nES.sv(1, 0);']), true);
+
+    // Simulate column-count drift where col 3 (`:end`) was dropped in live CSV while row count stayed equal
+    const driftedCsv = [
+      'ID,Col1,Col2,Col3',
+      'town_op01,"序章開始\n:script\nES.sv(1, 0);","const x = ""日本語変数"";"',
+      'guild_01,"你好！",":script",":end"',
+      '',
+    ].join('\n');
+    fs.writeFileSync(csvPath, driftedCsv, 'utf8');
+    assert.equal(
+      inspectRpgmGameDiagnostics(tmpRoot, dataDir, '3.0.17').unclosed_colon_scripts.length,
+      1,
+      'Diagnostics scanner must detect unclosed :script before heal',
+    );
+    assert.equal(healMutatedExtraCsvIfNeeded(tmpRoot, csvPath), true, 'Must heal row with column-count drift');
+    assert.equal(
+      inspectRpgmGameDiagnostics(tmpRoot, dataDir, '3.0.17').unclosed_colon_scripts.length,
+      0,
+      'Zero unclosed :script rows must remain after heal',
+    );
+
+    // Simulate polluted faptool_extra_backup (missing :end) while data_backup is pristine
+    const extraBakPath = path.join(tmpRoot, 'faptool_extra_backup', 'data', 'unique', 'eventsOpening.csv');
+    const dataBakDir = path.join(tmpRoot, 'data_backup', 'unique');
+    fs.mkdirSync(dataBakDir, { recursive: true });
+    fs.writeFileSync(path.join(dataBakDir, 'eventsOpening.csv'), pristineCsv, 'utf8');
+    fs.writeFileSync(extraBakPath, driftedCsv, 'utf8');
+    fs.writeFileSync(csvPath, driftedCsv, 'utf8');
+    assert.equal(
+      healMutatedExtraCsvIfNeeded(tmpRoot, csvPath),
+      true,
+      'Must prefer pristine data_backup over corrupted faptool_extra_backup',
+    );
+    assert.equal(
+      inspectRpgmGameDiagnostics(tmpRoot, dataDir, '3.0.17').unclosed_colon_scripts.length,
+      0,
+      'Healing via data_backup preference must resolve all unclosed :script rows',
+    );
+
+    // 3. Control code protection for MessageAlignCenter (\ac/\al/\ar) + MenuHook translation of `​】 ac- ダイダレイアの迷宮 0階 -`
+    const { masked, tags } = protectControlCodes('\\ac- ダイダレイアの迷宮 0階 -');
+    assert.ok(tags.includes('\\ac'), 'controlCodes must mask \\ac alignment code');
+    assert.equal(
+      restoreControlCodes(masked.replace('ダイダレイアの迷宮', '戴達萊亞的迷宮'), tags),
+      '\\ac- 戴達萊亞的迷宮 0階 -',
+    );
+
+    const menuJs = renderMenuHookPluginJs({
+      'ダイダレイアの迷宮': '戴達萊亞的迷宮',
+    });
+    const drawnEx: string[] = [];
+    function Window_Base() {}
+    Window_Base.prototype.drawTextEx = function (t: string) {
+      drawnEx.push(t);
+    };
+    const menuSandbox: Record<string, unknown> = {
+      Window_Base,
+      console: { log: () => {}, warn: () => {} },
+    };
+    menuSandbox.window = menuSandbox;
+    vm.runInNewContext(menuJs, menuSandbox);
+
+    const win = new (Window_Base as unknown as new () => { drawTextEx: (t: string) => void })();
+    win.drawTextEx('\u200b】 ac- ダイダレイアの迷宮 0階 -');
+    win.drawTextEx('】ac- ダイダレイアの迷宮 1階 -');
+    win.drawTextEx('\\ac- ダイダレイアの迷宮 B2階 -');
+    assert.equal(drawnEx[0], '\u200b】 ac- 戴達萊亞的迷宮 0階 -');
+    assert.equal(drawnEx[1], '】ac- 戴達萊亞的迷宮 1階 -');
+    assert.equal(drawnEx[2], '\\ac- 戴達萊亞的迷宮 B2階 -');
+
+    // 4. Verify auto-upgrade of existing v3.0.17 FapTool_MenuTranslate.js containing legacy GUARD_VER = 3014
+    const pluginsDir = path.join(tmpRoot, 'js', 'plugins');
+    fs.mkdirSync(pluginsDir, { recursive: true });
+    const menuPluginPath = path.join(pluginsDir, 'FapTool_MenuTranslate.js');
+    fs.writeFileSync(
+      menuPluginPath,
+      [
+        `// FapTool_MenuTranslate.js - Auto-generated by FapTool (v${MENU_HOOK_PLUGIN_VERSION})`,
+        '(function() {',
+        '    var DICT = {"ダイダレイアの迷宮":"戴達萊亞的迷宮"};',
+        '    var HAS_JP = /[\\u3040-\\u30ff\\u4e00-\\u9fff]/;',
+        '    var GUARD_VER = 3014;',
+        '})();',
+      ].join('\n'),
+      'utf8',
+    );
+    assert.equal(
+      upgradeMenuHookPluginIfNeeded(tmpRoot, menuPluginPath),
+      true,
+      'Must auto-upgrade v3.0.17 MenuHook plugin from GUARD_VER 3014 to GUARD_VER 3018',
+    );
+    const nextMenuPlugin = fs.readFileSync(menuPluginPath, 'utf8');
+    assert.ok(nextMenuPlugin.includes('GUARD_VER = 3018'));
+    assert.ok(nextMenuPlugin.includes('DECOR_WRAP_RE'));
+    assert.equal(upgradeMenuHookPluginIfNeeded(tmpRoot, menuPluginPath), false, 'Second upgrade pass must be idempotent');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

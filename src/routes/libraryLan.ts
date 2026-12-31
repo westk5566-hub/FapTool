@@ -811,7 +811,7 @@ export function registerLibraryAndLanRoutes(app: Express, ctx: ServerContext): v
       res.flushHeaders?.();
 
       let closed = false;
-      req.on('close', () => {
+      res.on('close', () => {
         closed = true;
       });
 

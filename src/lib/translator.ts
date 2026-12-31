@@ -767,7 +767,7 @@ export async function callAgentCompletion(opts: AgentCompletionOptions): Promise
     reasoningEffort: opts.reasoningEffort,
     temperature: opts.temperature ?? 0.15,
     maxRetries: opts.maxRetries ?? 2,
-    timeoutSec: opts.timeoutSec ?? 75,
+    timeoutSec: opts.timeoutSec ?? 120,
     systemPrompt: opts.systemPrompt,
     userText: opts.userText,
     jsonMode: opts.jsonMode ?? true,
