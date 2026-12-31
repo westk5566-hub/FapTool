@@ -1782,7 +1782,7 @@ export function renderExternMessageRuntimeGuardSnippet(utf8ExtraPaths: string[] 
   ).replace(/<\//g, '<\\/');
   return `
     (function() {
-      var GUARD_VER = 3018;
+      var GUARD_VER = 3019;
       if (typeof window.__ftExternMessageGuardVer === "number" && window.__ftExternMessageGuardVer >= GUARD_VER) {
         if (typeof window.__ftInstallExternMessageGuards === "function") window.__ftInstallExternMessageGuards();
         return;
@@ -2085,24 +2085,31 @@ export function renderExternMessageRuntimeGuardSnippet(utf8ExtraPaths: string[] 
         }
       }
 
-      function installCommand101ExternGuard() {
+      // Hook Game_Interpreter.prototype.executeCommand (NEVER command101!) because ExternMessage.js:346
+      // strictly asserts Game_Interpreter.prototype.command101 === _myCommand101 inside DataManager.createGameObjects.
+      function installExecuteCommandExternGuard() {
         try {
           var GI = (typeof Game_Interpreter !== "undefined" ? Game_Interpreter : window.Game_Interpreter);
-          if (GI && GI.prototype && typeof GI.prototype.command101 === "function" && !GI.prototype.command101.__faptoolEmGuarded) {
-            var _origCmd101 = GI.prototype.command101;
-            var guardedCmd101 = function() {
-              ensureExternMessageMapSanitized();
-              return _origCmd101.apply(this, arguments);
+          if (GI && GI.prototype && typeof GI.prototype.executeCommand === "function" && !GI.prototype.executeCommand.__faptoolEmGuarded) {
+            var _origExecCmd = GI.prototype.executeCommand;
+            var guardedExecCmd = function() {
+              try {
+                var cmd = typeof this.currentCommand === "function" ? this.currentCommand() : null;
+                if (cmd && cmd.code === 101) {
+                  ensureExternMessageMapSanitized();
+                }
+              } catch (_) {}
+              return _origExecCmd.apply(this, arguments);
             };
-            guardedCmd101.__faptoolEmGuarded = true;
-            GI.prototype.command101 = guardedCmd101;
+            guardedExecCmd.__faptoolEmGuarded = true;
+            GI.prototype.executeCommand = guardedExecCmd;
           }
         } catch (_) {}
       }
 
       function installExternMessageGuards() {
         try {
-          installCommand101ExternGuard();
+          installExecuteCommandExternGuard();
 
           var ci = (typeof CsvImportor !== "undefined" ? CsvImportor : window.CsvImportor);
           if (ci && typeof ci.parseFromCSV === "function" && !ci.parseFromCSV.__faptoolGuarded) {

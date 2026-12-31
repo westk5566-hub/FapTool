@@ -1636,16 +1636,16 @@ test('switching translation styles takes effect end-to-end across Pass 1, Pass 2
   }
 });
 
-test('v3.0.18 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
+test('v3.0.19 release readiness: version alignment, concise 5-chapter Usage Guide, README, and GitHub Release + Actions run cleanup', async () => {
   const { APP_VERSION, RUNTIME_VERSION } = await import('./updater');
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '3.0.18');
-  assert.equal(APP_VERSION, '3.0.18');
+  assert.equal(pkg.version, '3.0.19');
+  assert.equal(APP_VERSION, '3.0.19');
   assert.equal(RUNTIME_VERSION, '2');
 
   const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
-  assert.match(readme, /^\s*-\s+.*v3\.0\.18/m, 'README.md must include a v3.0.18 bullet for automatic Release Notes extraction');
-  assert.ok(readme.includes('FapTool-v3.0.18-win-x64-portable.zip'));
+  assert.match(readme, /^\s*-\s+.*v3\.0\.19/m, 'README.md must include a v3.0.19 bullet for automatic Release Notes extraction');
+  assert.ok(readme.includes('FapTool-v3.0.19-win-x64-portable.zip'));
 
   const webUi = readModularWebUi();
   const html = webUi.combined;
@@ -13139,7 +13139,7 @@ test('v3.0.14 ExternMessage.js :script[immediate], multi-column/multi-line CSV c
     assert.ok(upgradedPlugin.includes('"ステータス":"狀態"'), 'Must preserve safe menu translation entries');
     assert.equal(upgradedPlugin.includes(':script[immediate]'), false, 'Must strip legacy :script keys from DICT');
     assert.equal(upgradedPlugin.includes('：結束'), false, 'Must strip legacy :end keys from DICT');
-    assert.ok(upgradedPlugin.includes('GUARD_VER = 3018'), 'Must embed v3.0.18 ExternMessage guard');
+    assert.ok(upgradedPlugin.includes('GUARD_VER = 3019'), 'Must embed v3.0.19 ExternMessage guard');
     assert.equal(upgradeMenuHookPluginIfNeeded(tmpRoot, menuPluginPath), false, 'Second upgrade pass must be idempotent');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -13366,7 +13366,7 @@ test('v3.0.16 full-stack optimizations: O(1) cache lookup + WeakMap validation, 
   const { extractEntries } = await import('./rpgmParser');
   const { renderMenuHookPluginJs, MENU_HOOK_PLUGIN_VERSION } = await import('./menuHookPlugin');
 
-  assert.equal(MENU_HOOK_PLUGIN_VERSION, '3.0.18');
+  assert.equal(MENU_HOOK_PLUGIN_VERSION, '3.0.19');
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faptool-v3016-'));
   try {
@@ -13465,7 +13465,7 @@ test('v3.0.16 full-stack optimizations: O(1) cache lookup + WeakMap validation, 
   }
 });
 
-test('ExternMessage.js + UskCsvLoader.js runtime command101 guard (GUARD_VER 3018), cross-column/column-drift/data_backup CSV self-heal, and MessageAlignCenter MenuHook translation', async () => {
+test('ExternMessage.js + UskCsvLoader.js runtime executeCommand guard (GUARD_VER 3019, never overrides command101), cross-column/column-drift/data_backup CSV self-heal, and MessageAlignCenter MenuHook translation', async () => {
   const vm = await import('node:vm');
   const {
     extractRpgmExtraDocEntries,
@@ -13481,11 +13481,11 @@ test('ExternMessage.js + UskCsvLoader.js runtime command101 guard (GUARD_VER 301
   );
 
   // 1. Simulate UskCsvLoader.js populating $externMessage._map AFTER boot (never calling $externMessage.setup())
-  //    followed by ExternMessage.js Game_Interpreter.prototype.command101 -> convertScript!
+  //    followed by ExternMessage.js:346 strict command101 identity check + Game_Interpreter.prototype.executeCommand -> command101 -> convertScript!
   const guardCode = renderExternMessageRuntimeGuardSnippet(['data/unique/eventsOpening.csv']);
   const alerts: string[] = [];
   function FakeGameInterpreter() {}
-  FakeGameInterpreter.prototype.command101 = function (this: { _targetId: string }) {
+  const origCommand101 = function (this: { _targetId: string }) {
     const val = (sandbox.$externMessage as { _map: Record<string, string[]> })._map[this._targetId];
     // Simulate ExternMessage.js convertScript: reads val[0] (multi-line) or joined lines, alerts if :script lacks :end
     const body = Array.isArray(val) ? String(val[0] || '') : String(val || '');
@@ -13503,6 +13503,14 @@ test('ExternMessage.js + UskCsvLoader.js runtime command101 guard (GUARD_VER 301
     if (inScript) {
       alerts.push('スクリプトが :endタグ で閉じられていません。');
     }
+    return true;
+  };
+  FakeGameInterpreter.prototype.command101 = origCommand101;
+  FakeGameInterpreter.prototype.currentCommand = function () {
+    return { code: 101, parameters: ['', 0, 0, 2, ''] };
+  };
+  FakeGameInterpreter.prototype.executeCommand = function (this: { command101: () => boolean }) {
+    return this.command101();
   };
 
   const sandbox: Record<string, unknown> = {
@@ -13520,21 +13528,28 @@ test('ExternMessage.js + UskCsvLoader.js runtime command101 guard (GUARD_VER 301
   sandbox.window = sandbox;
   vm.runInNewContext(guardCode, sandbox);
 
+  // CRITICAL: ExternMessage.js:346 checks `Game_Interpreter.prototype.command101 === _myCommand101` inside DataManager.createGameObjects!
+  assert.equal(
+    FakeGameInterpreter.prototype.command101,
+    origCommand101,
+    'GUARD_VER 3019 MUST NEVER override Game_Interpreter.prototype.command101 (prevents ExternMessage.js:346 alert)',
+  );
+
   // Async late population by UskCsvLoader.js (bypassing $externMessage.setup())
   const emMap = (sandbox.$externMessage as { _map: Record<string, string[]> })._map;
   emMap.town_op01 = ['ようこそ！\n:script\nES.sv(31, 0);', '備考メモ'];
   emMap.guild_redlightUnlock = [':script\nES.sv(32, 1);\n:face[mira, 1]\n開放されたよ！'];
   emMap.otherEro_grope01 = [':script[immediate]\nES.sv(33, 2);\n：結束\n次へ'];
 
-  const interp = new (FakeGameInterpreter as unknown as new () => { _targetId: string; command101: () => void })();
+  const interp = new (FakeGameInterpreter as unknown as new () => { _targetId: string; executeCommand: () => boolean })();
   for (const id of ['town_op01', 'guild_redlightUnlock', 'otherEro_grope01']) {
     interp._targetId = id;
-    interp.command101();
+    interp.executeCommand();
   }
   assert.deepEqual(
     alerts,
     [],
-    'GUARD_VER 3018 command101 pre-hook must close all late UskCsvLoader :script entries before convertScript runs',
+    'GUARD_VER 3019 executeCommand pre-hook must close all late UskCsvLoader :script entries before convertScript runs',
   );
   assert.ok(emMap.town_op01[0].endsWith('\n:end'), 'Multi-line cell with comment col 2 must close :end inside val[0]');
   assert.equal(emMap.town_op01[1], '備考メモ', 'Comment column must remain untouched');
@@ -13653,7 +13668,7 @@ test('ExternMessage.js + UskCsvLoader.js runtime command101 guard (GUARD_VER 301
     assert.equal(drawnEx[1], '】ac- 戴達萊亞的迷宮 1階 -');
     assert.equal(drawnEx[2], '\\ac- 戴達萊亞的迷宮 B2階 -');
 
-    // 4. Verify auto-upgrade of existing v3.0.17 FapTool_MenuTranslate.js containing legacy GUARD_VER = 3014
+    // 4. Verify auto-upgrade of existing v3.0.18 FapTool_MenuTranslate.js containing GUARD_VER = 3018 -> GUARD_VER = 3019
     const pluginsDir = path.join(tmpRoot, 'js', 'plugins');
     fs.mkdirSync(pluginsDir, { recursive: true });
     const menuPluginPath = path.join(pluginsDir, 'FapTool_MenuTranslate.js');
@@ -13664,7 +13679,8 @@ test('ExternMessage.js + UskCsvLoader.js runtime command101 guard (GUARD_VER 301
         '(function() {',
         '    var DICT = {"ダイダレイアの迷宮":"戴達萊亞的迷宮"};',
         '    var HAS_JP = /[\\u3040-\\u30ff\\u4e00-\\u9fff]/;',
-        '    var GUARD_VER = 3014;',
+        '    var DECOR_WRAP_RE = /^$/;',
+        '    var GUARD_VER = 3018;',
         '})();',
       ].join('\n'),
       'utf8',
@@ -13672,11 +13688,12 @@ test('ExternMessage.js + UskCsvLoader.js runtime command101 guard (GUARD_VER 301
     assert.equal(
       upgradeMenuHookPluginIfNeeded(tmpRoot, menuPluginPath),
       true,
-      'Must auto-upgrade v3.0.17 MenuHook plugin from GUARD_VER 3014 to GUARD_VER 3018',
+      'Must auto-upgrade MenuHook plugin from GUARD_VER 3018 to GUARD_VER 3019',
     );
     const nextMenuPlugin = fs.readFileSync(menuPluginPath, 'utf8');
-    assert.ok(nextMenuPlugin.includes('GUARD_VER = 3018'));
+    assert.ok(nextMenuPlugin.includes('GUARD_VER = 3019'));
     assert.ok(nextMenuPlugin.includes('DECOR_WRAP_RE'));
+    assert.equal(nextMenuPlugin.includes('GI.prototype.command101 ='), false, 'Must never override Game_Interpreter.prototype.command101');
     assert.equal(upgradeMenuHookPluginIfNeeded(tmpRoot, menuPluginPath), false, 'Second upgrade pass must be idempotent');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

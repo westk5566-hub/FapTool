@@ -1,4 +1,4 @@
-# FapTool v3.0.18
+# FapTool v3.0.19
 
 專為 **RPG Maker MV / MZ**、**WOLF RPG** 與 **ADV 視覺小說／拔作（KiriKiri / XP3、Artemis / PFS、TyranoScript、Ren'Py）** 打造的繁體中文 AI 翻譯工作台、本機 AI 診斷修復 Agent、安全外掛與跨裝置遠端遊玩工具（Windows x64 免安裝隨身版）。
 
@@ -6,7 +6,7 @@
 
 ## 快速開始（Windows 免安裝版）
 
-1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.18-win-x64-portable.zip`**。
+1. 至右側 **Releases** 下載最新 **`FapTool-v3.0.19-win-x64-portable.zip`**。
 2. 解壓至任意資料夾（例如 `D:\Tools\FapTool\`），雙擊 **`FapTool.exe`** 啟動。
 3. 所有設定、API Key 與翻譯快取皆保存在同目錄 `./data/`，不寫入系統登錄檔。
 
@@ -36,6 +36,7 @@
 
 ## 更新重點
 
+- **v3.0.19**：緊急修復 **v3.0.18 執行期防護覆寫 `Game_Interpreter.prototype.command101` 觸發 `ExternMessage.js:346` 啟動檢查警告（`Game_Interpreter.prototype.command101が別のプラグインによってオーバーライドされています。`）**：將 `GUARD_VER` 升級至 `3019`，改為掛載於 **`Game_Interpreter.prototype.executeCommand`**（於 `cmd.code === 101` 執行前自動檢查並就地閉合 `UskCsvLoader.js` 非同步寫入 `$externMessage._map` 的未配對 `:script`/`:end`），完全不改動 `Game_Interpreter.prototype.command101` 函式參照；並升級 `FapTool_MenuTranslate.js` 至 `v3.0.19` 自動無損替換舊版外掛。
 - **v3.0.18**：徹底根治 **RPG Maker MZ `UskCsvLoader.js`＋`ExternMessage.js` 跳出 `スクリプトが :endタグ で閉じられていません。`**、**`MessageAlignCenter.js` 樓層標題漏翻**與 **本機 AI 診斷 SSE 提早中斷**三大實測問題：① **執行期 `UskCsvLoader` 動態防呆升級（`GUARD_VER = 3018`）**：針對透過 `UskCsvLoader.js` 繞過 `$externMessage.setup()` 非同步寫入 `$externMessage._map` 的外部 CSV（如《迷宮街ダイダレイア》`data/unique/*.csv`），於 `Game_Interpreter.prototype.command101` 與 `getValue`/`add` 階段自動檢查並就地閉合未配對的 `:script`/`:end`（即使遇到後續 `:face`／`:page` 等指令也會精準插入 `:end`，並修正多行儲存格於原欄位收尾），完全杜絕執行期跳窗報錯；② **磁碟 CSV 跨欄 `:script` 保護與深層自癒**：修復多行儲存格跨欄開啟 `:script` 狀態遺失、列欄位數偏移未整列還原與缺少寫回後 `:script`/`:end` 成對驗證問題，且當 `faptool_extra_backup/` 曾留存舊版瑕疵時自動優先改採乾淨的 `data_backup/` 自我修復；③ **`MessageAlignCenter.js` 控制碼與動態樓層標題翻譯**：保護 `\ac`/`\al`/`\ar` 對齊控制碼，並升級 `FapTool_MenuTranslate.js`（v3.0.18 自動無損升級）支援剝離 `】ac`/`\ac` 與 `- ... -` 裝飾框後遞迴比對樓層數字（如 `ダイダレイアの迷宮 0階`）；④ **修正 Node 20/22 本機 AI 診斷 SSE 誤中止**：改監聽 `res.on('close')`（非 `req.on('close')`）並加入 15 秒 SSE 心跳保活、拉長代理推理逾時至 120 秒，同步補齊 Artemis 文本副檔名（`.iet`/`.ipt`/`.tbl`/`.art`）至 AI 修復沙盒。
 - **v3.0.17**：新增 **本機 AI 診斷與修復 Agent（雙入口觸發、差異預覽、語法安全閘門與一鍵無損回滾）**：① **全方位問題排查與修補**：支援多輪唯讀沙盒探勘（比對原始備份、跨檔案關鍵字檢索、檢查外掛與翻譯快取），自動診斷並修復遊戲崩潰與 `:script`／`:end` 標籤未閉合報錯、補齊畫面與外掛硬編碼漏翻字串（自動持久化至 `faptool_agent_runtime_dict.json` 並跨版本保留於 `FapTool_MenuTranslate.js` v3.0.17）、修復控制碼／動態變數佔位符錯位，以及精準錨點修補資料檔或外掛 JS；② **零 Token 靜態快速健檢**：免消耗 API 額度即可掃描 JSON 損毀、外掛 JS 語法錯誤與未閉合 `:script`／`:end` 區塊，若存在乾淨備份更可直接產出快速修復差異預覽；③ **雙入口一鍵串接與遠端安全隔離**：於遊戲遊玩報錯橫幅與串流 `Q` 選單新增「**AI 診斷與修復**」（本機一鍵帶入執行期報錯堆疊與未譯日文樣本跳轉至工作台「**AI 修復**」分頁；手機／遠端裝置回報則安全排入主機待處理佇列，嚴格隔離遠端寫檔權限）；④ **共用金鑰池＋高推理模型＋原子快照回滾**：直接共用現有主力／潤色／備援金鑰池（支援自動繼承或指定專用高推理模型與思考強度），所有修補提案皆先通過 `JSON.parse`、`vm.Script`、`:end` 成對與控制碼預檢，經使用者檢視繁體中文根因與 Unified Diff 勾選確認後，自動建立 `.faptool_repair_snapshots/` 備份快照並支援隨時一鍵無損回滾。
 - **v3.0.16**：**全棧效能與記憶體深度優化**：① **翻譯快取 O(1) 直查與防汙染記憶化**：`TranslationCache` 記憶體改以 `targetLang + sourceText` 直接索引（省去讀取／校對／寫回時成千上萬次重複 SHA-256 雜湊計算，僅於寫入新句子時延遲計算 `sourceHash` 保持磁碟格式 100% 相容），並以 `WeakMap` 快取防汙染正則驗證結果；② **高併發靜態資源驗證零磁碟讀取**：`loadConfig` 新增防競爭條件（50ms racy-filesystem 保護）的 `mtimeMs + size` 記憶體快取與安全複本隔離，大幅降低網頁／手機遊玩載入數百個圖片與音訊請求時的同步 JSON 解析開銷；③ **雙欄校對編輯器極速分頁與檢索**：`/api/editor/search` 改為前置篩選＋僅對當前分頁切片解析多階段譯文（2 萬句大型專案物件配置降低 99%），並為無控制碼字串加入關鍵字檢索短路加速；④ **遊戲內 60 FPS 執行期選單翻譯快取**：`FapTool_MenuTranslate.js`（升級至 `v3.0.16`）新增上限 4,096 筆的 O(1) 顯示結果快取，消除 HUD／狀態列每幀重繪 `drawText`／`drawTextEx` 時的重複正則與 `%1` 樣板掃描；⑤ **動態子目錄指紋與前端智慧輪詢**：`fastScanner` 升級 `parserVer:4` 動態納入任意非媒體自訂文本子目錄指紋，前端狀態輪詢新增背景分頁節流、閒置退避、日誌差異比對與翻譯完成自動刷新。

@@ -486,7 +486,7 @@ function executeReadOnlyAgentTool(
       if (rpgm !== 'Unknown') {
         try {
           const webRoot = path.dirname(findDataDir(env.gameDir));
-          rpgmDiag = inspectRpgmGameDiagnostics(webRoot, env.appVersion || '3.0.18');
+          rpgmDiag = inspectRpgmGameDiagnostics(webRoot, env.appVersion || '3.0.19');
         } catch {
           rpgmDiag = null;
         }
